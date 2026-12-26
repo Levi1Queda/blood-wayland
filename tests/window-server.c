@@ -1,5 +1,5 @@
 // A single-window Wayland peer for CI. Verify actual shared memory, drive a
-// resize, and keep each buffer busy until a later commit replaces it.
+// resize, and retain the last buffer until the client destroys the surface.
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdio.h>
@@ -44,16 +44,16 @@ static void commit(struct wl_client *client, struct wl_resource *resource) {
         configure();
         return;
     }
+    if (!attached) {
+        assert(frames == 2 && busy);
+        detached++;
+        return;
+    }
     if (busy) {
         assert(busy != attached);
         wl_buffer_send_release(busy);
     }
     busy = attached;
-    if (!attached) {
-        assert(frames == 2);
-        detached++;
-        return;
-    }
     assert(frames < 2 && pongs == 1 && acks == frames+1 && damaged == acks && callback);
     check_pixels();
     wl_callback_send_done(callback, ++frames);
@@ -85,6 +85,11 @@ static void frame(struct wl_client *c, struct wl_resource *r, uint32_t id) {
 static void destroy(struct wl_client *c, struct wl_resource *r) {
     struct wl_resource *order[] = { top, role, surface, wm };
     assert(c && detached && destroyed < 4 && r == order[destroyed]);
+    if (r == surface) {
+        assert(busy);
+        wl_buffer_send_release(busy);
+        busy = NULL;
+    }
     destroyed++;
     wl_resource_destroy(r);
 }
