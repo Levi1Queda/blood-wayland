@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Optional, offline cross-test. The two implementations run in separate processes.
+# The two implementations run in separate processes over private sockets.
 set -euo pipefail
-if [[ $# != 1 ]]; then echo 'usage: tests/interop.sh PATH_TO_BWL_CHECKOUT' >&2; exit 2; fi
-peer=$(realpath "$1")
+if [[ $# != 1 ]]; then echo 'usage: tests/interop.sh PATH_TO_BWL_CHECKOUT | --fetch' >&2; exit 2; fi
+if [[ $1 == --fetch ]]; then peer=; else peer=$(realpath "$1"); fi
 revision=61fefe76a2be861da8c8dadbf5ef705277ae30a8
 cd "$(dirname "$0")/.."
 root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DBUS_SESSION_BUS_ADDRESS
+if [[ -z $peer ]]; then
+    peer="$tmp/upstream"
+    git init -q "$peer"
+    git -C "$peer" fetch -q --no-tags --depth=1 https://github.com/ribelo/bwl.git "$revision"
+fi
 mkdir "$tmp/bwl"
 # Use the upstream transport and runtime verbatim. Omit its XML tool and
 # test suite, which have additional package dependencies.

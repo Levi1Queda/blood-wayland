@@ -5,11 +5,13 @@ root=$PWD
 profile=--dev
 live=0
 headless=0
+weston=0
 for option in "$@"; do
     case "$option" in
         --release) profile=--release ;;
         --live) live=1 ;;
         --headless) headless=1 ;;
+        --weston) weston=1 ;;
         *) echo "unknown option: $option" >&2; exit 2 ;;
     esac
 done
@@ -226,6 +228,7 @@ if [[ $status != 1 ]]; then
 fi
 echo "missing display: connection rejected"
 if (( headless )); then "$root/tests/headless.sh" "$tmp/sunset"; fi
+if (( weston )); then "$root/tests/weston.sh" "$tmp/sunset"; fi
 if (( live )); then
     timeout 5 "$tmp/inspect" >"$tmp/globals"
     grep -qx wl_compositor "$tmp/globals"

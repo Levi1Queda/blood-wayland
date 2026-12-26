@@ -20,7 +20,7 @@ jobs:
       - name: Install build tools in Fedora 45
         run: |
           dnf install -y --setopt=install_weak_deps=False git-core clang lld gcc pkgconf-pkg-config \
-            wayland-devel wayland-protocols-devel gawk diffutils findutils tar gzip
+            wayland-devel wayland-protocols-devel weston gawk diffutils findutils tar gzip
           archive=blood-0.0.23-linux-x86_64.tar.gz
           curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.23/$archive"
           echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $archive" | sha256sum -c -
@@ -30,7 +30,7 @@ jobs:
           echo /opt/blood >> "$GITHUB_PATH"
 
       - name: Check out source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -51,7 +51,10 @@ jobs:
         run: tests/verify.sh
 
       - name: Check all protocols and optimized examples
-        run: BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release
+        run: BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release --weston
+
+      - name: Verify two-way interoperability with pinned bwl
+        run: tests/interop.sh --fetch
 
       - name: Verify reproducible local Git distribution
         run: scripts/test-distribution.sh
