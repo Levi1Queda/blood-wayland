@@ -1,0 +1,111 @@
+namespace wlgen
+
+priv fn object_for(c: Connection, ptr: u64) -> Proxy fails { Error } {
+    for obj in c.objects { if obj.ptr == ptr && ptr != 0 { return obj.handle } }
+    fail .Protocol
+}
+
+priv fn checked(c: Connection, target: Proxy) -> u64 fails { Error } {
+    if c.failed || target.owner != c.queue || target.slot >= c.objects.len() { fail .Closed }
+    let obj = c.objects[target.slot]
+    if obj.ptr == 0 || obj.handle != target { fail .Closed }
+    target.slot
+}
+
+priv fn resolve(types: Tables, name: str) -> u64 fails { Error } {
+    types.names.get(name) catch { _ => { fail .Unsupported } }
+}
+
+priv fn track(mut c: Connection, ptr: u64, schema: u64, version: u32) -> Proxy needs { Native } fails { Error } {
+    if ptr == 0 { c.failed = true; fail .Transport }
+    if Native.version(ptr) != version || Native.listen(ptr,Native.callback(),c.queue,0) != 0 {
+        Native.destroy(ptr)
+        c.failed = true
+        fail .Transport
+    }
+    remember(mut c,ptr,schema,version)
+}
+
+priv fn remember(mut c: Connection, ptr: u64, schema: u64, version: u32) -> Proxy {
+    let slot = c.objects.len()
+    let generation: u64 = 1
+    for i in 0..c.objects.len() {
+        if c.objects[i].ptr == 0 {
+            slot = i
+            generation = c.objects[i].handle.generation + 1
+            break
+        }
+    }
+    let handle = Proxy { owner: c.queue, opened: c.opened, slot, version, generation }
+    let obj = Bound { ptr, handle, schema }
+    if slot == c.objects.len() { c.objects.push(move obj) }
+    else { c.objects[slot] = move obj }
+    handle
+}
+
+pub fn Connection.bind(mut c: Connection, id: u32, move api: Interface, ceiling: u32) -> Proxy needs { Native } fails { Error } {
+    if c.failed { fail .Closed }
+    let advertised: u32 = 0
+    for g in c.globals {
+        if g.id == id && g.name == api.name { advertised = g.version; break }
+    }
+    if advertised == 0 { fail .MissingGlobal }
+    let v = negotiate(advertised,api.version,ceiling)?
+    let schema = resolve(c.types,api.name)?
+    let ty = c.types.pointers[schema]
+    let args = wl_registry_request_bind_args(id,load_word(ty),v)
+    let ptr = Native.request(c.registry,wl_registry_request_bind_opcode,ty,v,0,args)
+    track(mut c,ptr,schema,v)?
+}
+
+priv fn wire_object(c: Connection, _client: u64, other: Proxy, want: str) -> u64 fails { Error } {
+    let obj = c.objects[checked(c,other)?]
+    if !want.is_empty() && c.types.schemas[obj.schema].name != want { fail .Argument }
+    obj.ptr
+}
+
+priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>, construct: bool) -> Option<Proxy> needs { Native } fails { Error } {
+    let slot = checked(c,target)?
+    let obj = c.objects[slot]
+    let api = c.types.schemas[obj.schema]
+    if op.to_u64() >= api.requests.len() { fail .Argument }
+    let m = api.requests[op.to_u64()]
+    if target.version < m.since { fail .Version }
+    let kinds = arguments(m.signature).replace("?","")
+    if kinds.contains("n") != construct { fail .Argument }
+    let child: u64 = 0
+    if construct {
+        let idx = kinds.find("n") ?? kinds.len()
+        let refs = m.refs.split(",")
+        if idx >= refs.len() || refs[idx].is_empty() { fail .Unsupported }
+        child = resolve(c.types,refs[idx])?
+    }
+    let temp = Storage {}
+    defer release(temp)
+    let words = encode(c,0,mut temp,m,args)?
+    let flags = if m.destructor { 1u32 } else { 0u32 }
+    let ty = if construct { c.types.pointers[child] } else { 0u64 }
+    let ptr = Native.request(obj.ptr,op,ty,target.version,flags,words)
+    if flags == 1 { c.objects[slot].ptr = 0 }
+    if construct { return .Some(track(mut c,ptr,child,target.version)?) }
+    .None
+}
+
+pub fn Connection.construct(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>) -> Proxy needs { Native } fails { Error } {
+    let .Some(child) = marshal(mut c,target,op,args,true)? else { fail .Protocol }
+    child
+}
+
+pub fn Connection.send(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>) needs { Native } fails { Error } {
+    let _ = marshal(mut c,target,op,args,false)?
+}
+
+/// Wire IDs may be reused. Keep the Proxy for lifetime checks.
+pub fn Connection.object_id(c: Connection, target: Proxy) -> u32 needs { Native } fails { Error } {
+    Native.object_id(c.objects[checked(c,target)?].ptr)
+}
+
+pub fn Connection.interface_name(c: Connection, target: Proxy) -> str fails { Error } {
+    let slot = checked(c,target)?
+    c.types.schemas[c.objects[slot].schema].name.clone()
+}

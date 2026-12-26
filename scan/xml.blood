@@ -1,0 +1,172 @@
+namespace scan
+
+pub struct Invalid { pub offset: u64, pub reason: str }
+
+priv struct Tag {
+    name: str
+    at: u64
+    close: bool
+    empty: bool
+    attrs: Map<str,str>
+}
+
+priv fn space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+priv fn skip(s: str, mut i: u64) {
+    while i < s.len() && space(s.byte(i)) { i += 1 }
+}
+priv fn word(c: u8) -> bool {
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95
+}
+priv fn token(s: str, mut i: u64) -> str fails { Invalid } {
+    let a = i
+    while i < s.len() && (word(s.byte(i)) || s.byte(i) == 45) { i += 1 }
+    if i == a { fail Invalid { offset: i, reason: "expected XML name" } }
+    s[a..i].clone()
+}
+priv fn starts(s: str, i: u64, text: str) -> bool {
+    i <= s.len() && s[i..s.len()].starts_with(text)
+}
+priv fn tag(s: str, mut i: u64) -> Tag fails { Invalid } {
+    let at = i
+    i += 1
+    let close = starts(s,i,"/")
+    if close { i += 1 }
+    let name = token(s,mut i)?
+    let attrs: Map<str,str> = Map.new()
+    let bad = Invalid { offset: at, reason: "invalid <$name> tag" }
+    loop {
+        let before = i
+        skip(s,mut i)
+        let empty = starts(s,i,"/>")
+        if empty || starts(s,i,">") {
+            if close && empty { fail bad }
+            i += if empty { 2 } else { 1 }
+            return Tag { name, at, close, empty, attrs }
+        }
+        if close || before == i { fail bad }
+        let key = token(s,mut i)?
+        if attrs.contains(key) { fail bad }
+        skip(s,mut i)
+        if !starts(s,i,"=") { fail bad }
+        i += 1
+        skip(s,mut i)
+        if i >= s.len() { fail bad }
+        let q = s.byte(i)
+        if q != 34 && q != 39 { fail bad }
+        i += 1
+        let a = i
+        while i < s.len() && s.byte(i) != q {
+            if s.byte(i) == 60 { fail bad }
+            i += 1
+        }
+        if i == s.len() { fail bad }
+        attrs.insert(move key,s[a..i].clone())
+        i += 1
+    }
+}
+
+priv fn attr(t: Tag, key: str) -> str { t.attrs.get_cloned(key) ?? "" }
+priv fn ident(t: Tag, key: str) -> str fails { Invalid } {
+    let v = attr(t,key)
+    let err = Invalid { offset: t.at, reason: "missing or invalid $key on <${t.name}>" }
+    if v.is_empty() || v.len() > 160 { fail err }
+    for i in 0..v.len() { if !word(v.byte(i)) { fail err } }
+    v
+}
+priv fn number(t: Tag, key: str, fallback: u64) -> u64 fails { Invalid } {
+    let v = if t.attrs.contains(key) { std.num.parse_u64(attr(t,key)) ?? 0 } else { fallback }
+    if v == 0 || v > 2147483647 { fail Invalid { offset: t.at, reason: "invalid $key" } }
+    v
+}
+priv fn child(p: str, n: str) -> bool {
+    match p {
+        "" => n == "protocol"
+        "protocol" => n == "copyright" || n == "description" || n == "interface"
+        "interface" => n == "request" || n == "event" || n == "enum" || n == "description"
+        "enum" => n == "entry" || n == "description"
+        "request" | "event" => n == "arg" || n == "description"
+        "entry" | "arg" => n == "description"
+        _ => false
+    }
+}
+
+// Resolve character references once, before joining text and literal CDATA.
+// XML declarations and DTD-defined entities never supply replacements.
+priv fn notice_text(text: str, at: u64, mut out: str) fails { Invalid } {
+    let pos: u64 = 0
+    while pos < text.len() {
+        let i = text.find_from("&",pos) ?? text.len()
+        if i == text.len() { break }
+        out.push(text[pos..i])
+        let bad = Invalid { offset: at+i, reason: "invalid copyright character reference" }
+        let end = text.find_from(";",i+1) catch { _ => { fail bad } }
+        let name = text[i+1..end].clone()
+        match name {
+            "amp" => out.push("&")
+            "lt" => out.push("<")
+            "gt" => out.push(">")
+            "quot" => out.push("\"")
+            "apos" => out.push("'")
+            _ => {
+                if !name.starts_with("#") { fail bad }
+                let hex = name.starts_with("#x")
+                let start: u64 = if hex { 2 } else { 1 }
+                let radix: u8 = if hex { 16 } else { 10 }
+                let n = std.num.parse_u64_radix(name[start..name.len()],radix) catch { _ => { fail bad } }
+                if (n < 32 && n != 9 && n != 10 && n != 13) || (n >= 55296 && n <= 57343)
+                    || n == 65534 || n == 65535 || n > 1114111 { fail bad }
+                out.push(std.text.from_scalar(n.to_u32()))
+            }
+        }
+        pos = end+1
+    }
+    out.push(text[pos..text.len()])
+}
+
+priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
+    let stack: Vec<str> = []
+    let out: Vec<Tag> = []
+    let i: u64 = 0
+    let root = false
+    while i < s.len() {
+        let parent = if stack.is_empty() { "" } else { stack[stack.len()-1].clone() }
+        if s.byte(i) != 60 {
+            let start = i
+            while i < s.len() && s.byte(i) != 60 { i += 1 }
+            let text = s[start..i].clone()
+            if parent == "copyright" { notice_text(text,start,mut license)? }
+            else if parent != "description" && !text.trim().is_empty() {
+                fail Invalid { offset: start, reason: "unexpected text" }
+            }
+            continue
+        }
+        if (parent == "description" || parent == "copyright") && starts(s,i,"<![CDATA[") {
+            let end = s.find_from("]]>",i+9) catch { _ => { fail Invalid { offset: i, reason: "unterminated CDATA" } } }
+            if parent == "copyright" { license.push(s[i+9..end]) }
+            i = end+3
+            continue
+        }
+        let comment = starts(s,i,"<!--")
+        let declaration = i == 0 && starts(s,i,"<?xml") && s.len() > 5 && space(s.byte(5))
+        if comment || declaration {
+            let end = if comment { "-->" } else { "?>" }
+            let pos = s.find_from(end,i+4) catch { _ => { fail Invalid { offset: i, reason: "unterminated XML block" } } }
+            i = pos + end.len()
+            continue
+        }
+        let t = tag(s,mut i)?
+        if t.close {
+            if parent != t.name { fail Invalid { offset: t.at, reason: "unmatched closing ${t.name}" } }
+            let _ = stack.pop() ?? ""
+        } else {
+            if !child(parent,t.name) || (parent == "" && root) {
+                fail Invalid { offset: t.at, reason: "unexpected <${t.name}> in $parent" }
+            }
+            root = true
+            if !t.empty { stack.push(t.name.clone()) }
+            out.push(move t)
+        }
+    }
+    if !root || !stack.is_empty() { fail Invalid { offset: i, reason: "missing or incomplete protocol" } }
+    out
+}

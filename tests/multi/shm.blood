@@ -1,0 +1,28 @@
+namespace multi
+
+priv fn shm(mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    let file = host.memory_file([0u8,0,0,0,1,2,3,4,0,0,0,0,5,6,7,8,0,0,0,0])?
+    let fmt = wlserver.wl_shm_enum_format_entry_argb8888
+    let layout = host.shm_buffer(file,20,4,1,2,8,fmt)?
+    assert layout.format() == fmt
+    let p: [u8; 4] = [0; 4]
+    host.read_pixels(layout,0,1,mut p)?
+    assert p[0] == 5 && p[3] == 8
+    let padding = try host.read_pixels(layout,1,0,mut p)
+    let row = try host.read_pixels(layout,0,2,mut p)
+    let bad = try host.shm_buffer(file,19,4,1,2,8,fmt)
+    let huge = try host.shm_buffer(file,20,0,2147483647,2,8,fmt)
+    let negative = try host.shm_buffer(file,20,-1,1,2,8,fmt)
+    let format = try host.shm_buffer(file,20,4,1,2,8,999)
+    assert padding is .Err(.Argument) && row is .Err(.Argument)
+    assert bad is .Err(.Argument) && huge is .Err(.Argument) && negative is .Err(.Argument)
+    assert format is .Err(.Unsupported)
+    let short = host.shm_buffer(file,28,4,1,3,8,fmt)?
+    let eof = try host.read_pixels(short,0,2,mut p)
+    assert eof is .Err(.Transport)
+    host.close_fd(file)?
+    let reused = host.memory_file([1u8])?
+    let stale = try host.read_pixels(layout,0,0,mut p)
+    assert stale is .Err(.Closed)
+    host.close_fd(reused)?
+}

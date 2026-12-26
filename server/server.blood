@@ -1,0 +1,253 @@
+namespace wlserver
+
+/// Handles in a dispatch batch are snapshots. The peer may have disconnected
+/// by the end of the batch. No public handle contains a native pointer.
+@derive(Copy, Eq, Show)
+pub struct Client { priv owner: u64, pub id: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Global { priv owner: u64, priv index: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Resource {
+    pub client: Client
+    pub id: u32
+    pub version: u32
+    priv schema: u64
+    priv serial: u64
+}
+
+@derive(Show, Eq)
+pub enum Value { Uint(u32), Int(i32), Fixed(i32), Text(str), Array(Vec<u8>), Object(Resource), Fd(Descriptor), Null }
+
+pub enum Event {
+    Ready { source: Source, mask: u32 }
+    Connected(Client)
+    Bound { global: Global, resource: Resource }
+    Request { target: Resource, opcode: u32, args: Vec<Value> }
+    Released(Resource)
+    Disconnected(Client)
+}
+
+@derive(Copy)
+priv struct Publication { global: u64, data: u64, removed: bool }
+
+pub linear struct Server {
+    priv display: u64
+    priv queue: u64
+    priv opened: u64
+    priv types: Tables
+    priv globals: Vec<Publication>
+    priv files: Vec<FileSlot>
+    priv failed: bool
+    priv listening: bool
+    priv sources: Vec<Registration> = []
+}
+
+/// Open a display without creating a socket. The caller owns the event loop.
+pub fn Server.open() -> Server needs { Native } fails { Error } {
+    let display = Native.create()
+    if display == 0 { fail .Connect }
+    errdefer Native.destroy(display)
+    let types = tables(protocol_interfaces())?
+    errdefer release(types.storage)
+    for i in 0..types.schemas.len() {
+        let requests = types.schemas[i].requests
+        let flags: Vec<u64> = [if m.destructor { 1u64 } else { 0u64 } for m in requests]
+        let ptr = allocate(mut types.storage,8*std.num.max(1u64,flags.len()))?
+        if !flags.is_empty() { store_words(ptr,flags) }
+        store_words(types.pointers[i]+40,[i,ptr])
+    }
+    let q = Native.calloc(QUEUE_WORDS+3,8)
+    if q == 0 { fail .Memory }
+    // A wl_listener is a wl_list link followed by a callback pointer.
+    let listener = q + QUEUE_WORDS*8
+    store_words(listener+16,[Native.connected().raw()])
+    Native.set_filter(display,Native.global_filter(),q)
+    Native.on_connect(display,listener)
+    Server { display, queue: q, opened: std.perf.now_ns(), types, globals: [], files: [], failed: false, listening: false }
+}
+
+pub fn Server.close(move s: Server) needs { Native } {
+    let Server { display, queue, globals, files, types, sources, .. } = move s
+    store_words(queue+32,[1u64])
+    Native.unlink(queue+QUEUE_WORDS*8)
+    for row in sources { if row.ptr != 0 { unregister(row) } }
+    Native.destroy_clients(display)
+    for g in globals {
+        Native.unpublish(g.global)
+        Native.free(g.data)
+    }
+    Native.destroy(display)
+    free_queue(queue)
+    for file in files { if file.fd >= 0 { let _ = Native.close_fd(file.fd) } }
+    release(types.storage)
+}
+
+/// Let libwayland select an unused socket under XDG_RUNTIME_DIR.
+pub fn Server.listen_auto(mut s: Server) -> str needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    if s.listening { fail .Argument }
+    let name = Native.socket_auto(s.display)
+    if name == 0 { fail .Connect }
+    s.listening = true
+    read_text(name)?
+}
+
+/// Adopt a connected Unix socket. Its ownership passes to the display.
+pub fn Server.attach(mut s: Server, move socket: std.os.Fd) -> Client needs { Native } fails { Error } {
+    let fd = std.os.into_raw(move socket)
+    if s.failed { let _ = Native.close_fd(fd); fail .Closed }
+    let peer = Native.client(s.display,fd)
+    if peer == 0 { let _ = Native.close_fd(fd); fail .Connect }
+    let data = Native.data(peer)
+    if data == 0 { fail .Memory }
+    Client { owner: s.opened, id: load_word(data+8) }
+}
+
+/// The returned fd is borrowed. Never close it or read it directly.
+pub fn Server.poll_fd(s: Server) -> i32 needs { Native } {
+    Native.event_fd(Native.event_loop(s.display))
+}
+
+/// Lifecycle notifications can be queued even when poll_fd is idle.
+pub fn Server.has_pending(s: Server) -> bool needs { Native } {
+    load_word(s.queue) != 0
+}
+
+pub fn Server.next_serial(mut s: Server) -> u32 needs { Native } { Native.serial(s.display) }
+pub fn Server.flush(mut s: Server) needs { Native } { Native.flush(s.display) }
+
+/// Advertise an interface at a supported version. Publishing the same
+/// interface multiple times creates distinct globals (e.g. outputs).
+pub fn Server.publish(mut s: Server, move api: Interface, version: u32) -> Global needs { Native } fails { Error } {
+    publish_global(mut s,move api,version,0)?
+}
+
+/// Restrict both registry announcements and binds to one live client.
+pub fn Server.publish_for(mut s: Server, client: Client, move api: Interface, version: u32) -> Global needs { Native } fails { Error } {
+    let _ = peer_ptr(s,client)?
+    publish_global(mut s,move api,version,client.id)?
+}
+
+priv fn publish_global(mut s: Server, move api: Interface, version: u32, allowed: u64) -> Global needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    if version == 0 || version > api.version { fail .Version }
+    if api.name == "wl_display" || api.name == "wl_registry" { fail .Unsupported }
+    let index = s.types.names.get(api.name) catch { _ => { fail .Unsupported } }
+    let data = Native.calloc(4,8)
+    if data == 0 { fail .Memory }
+    let ty = s.types.pointers[index]
+    let slot = s.globals.len()
+    store_words(data,[s.queue,ty,slot,allowed])
+    let global = Native.publish(s.display,ty,version.to_i32(),data,Native.binder())
+    if global == 0 { Native.free(data); fail .Transport }
+    s.globals.push(Publication { global, data, removed: false })
+    Global { owner: s.opened, index: slot }
+}
+
+/// Withdraw a global. Bindings that already exist remain usable.
+pub fn Server.remove(mut s: Server, g: Global) needs { Native } fails { Error } {
+    if s.failed || g.owner != s.opened || g.index >= s.globals.len() || s.globals[g.index].removed { fail .Closed }
+    Native.remove(s.globals[g.index].global)
+    s.globals[g.index].removed = true
+}
+
+// Resolve through the live display on every use. Disconnected client pointers
+// and resource IDs can be recycled before a dispatch batch is drained.
+priv fn peer_ptr(s: Server, client: Client) -> u64 needs { Native } fails { Error } {
+    if s.failed || client.owner != s.opened { fail .Closed }
+    let head = Native.clients(s.display)
+    let link = load_word(head+8)
+    while link != head {
+        let peer = Native.from_link(link)
+        let data = Native.data(peer)
+        if data != 0 && load_word(data+8) == client.id { return peer }
+        link = load_word(link+8)
+    }
+    fail .Closed
+}
+
+priv fn resource_ptr(s: Server, resource: Resource) -> u64 needs { Native } fails { Error } {
+    let client = peer_ptr(s,resource.client)?
+    let r = Native.lookup(client,resource.id)
+    if r == 0 || Native.ours(r,s.types.pointers[resource.schema],s.queue) == 0 { fail .Closed }
+    if snapshot(s.opened,Native.resource_data(r)+8) != resource { fail .Closed }
+    r
+}
+
+pub fn Server.alive(s: Server, resource: Resource) -> bool needs { Native } {
+    let result = try resource_ptr(s,resource)
+    result.is_ok()
+}
+
+pub fn Server.interface_name(s: Server, resource: Resource) -> str fails { Error } {
+    if resource.client.owner != s.opened || resource.schema >= s.types.schemas.len() { fail .Closed }
+    s.types.schemas[resource.schema].name.clone()
+}
+
+pub fn Server.disconnect(mut s: Server, client: Client) needs { Native } fails { Error } {
+    Native.disconnect(peer_ptr(s,client)?)
+}
+
+pub fn Server.destroy(mut s: Server, resource: Resource) needs { Native } fails { Error } {
+    Native.release(resource_ptr(s,resource)?)
+}
+
+/// Dispatch pending lifecycle notifications first. An idle timeout returns
+/// an empty batch. Requests and new objects keep their wire order.
+pub fn Server.dispatch(mut s: Server, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    if timeout_ms > 2147483647 { fail .Argument }
+    errdefer { s.failed = true }
+    Native.flush(s.display)
+    if !s.has_pending() {
+        if Native.pump(Native.event_loop(s.display),timeout_ms.to_i32()) < 0 { fail .Transport }
+    }
+    if load_word(s.queue+16) != 0 { fail .Memory }
+    drain(mut s)?
+}
+
+priv fn wire_object(s: Server, client: u64, other: Resource, want: str) -> u64 needs { Native } fails { Error } {
+    if client != other.client.id { fail .Argument }
+    let ptr = resource_ptr(s,other)?
+    if !want.is_empty() && s.types.schemas[other.schema].name != want { fail .Argument }
+    ptr
+}
+
+priv fn emit(mut s: Server, target: Resource, op: u32, args: Vec<Value>, spawn: bool) -> Option<Resource> needs { Native } fails { Error } {
+    let r = resource_ptr(s,target)?
+    let api = s.types.schemas[target.schema]
+    if op.to_u64() >= api.events.len() { fail .Argument }
+    let m = api.events[op.to_u64()]
+    if m.since > target.version { fail .Version }
+    let kinds = arguments(m.signature).replace("?","")
+    if kinds.contains("n") != spawn { fail .Argument }
+    let temp = Storage {}
+    defer release(temp)
+    let words = encode(s,target.client.id,mut temp,m,args)?
+    let child: Option<Resource> = .None
+    if spawn {
+        let idx = kinds.find("n") ?? kinds.len()
+        if idx >= kinds.len() || kinds[idx+1..kinds.len()].contains("n") { fail .Unsupported }
+        let refs = m.refs.split(",")
+        let schema = s.types.names.get(refs[idx]) catch { _ => { fail .Unsupported } }
+        let ptr = install(Native.owner(r),s.types.pointers[schema],target.version,0)?
+        words[idx] = ptr
+        child = .Some(snapshot(s.opened,Native.resource_data(ptr)+8))
+    }
+    Native.post(r,op,words)
+    if m.destructor { Native.release(r) }
+    child
+}
+
+/// Queue an event for this client's resource. Flush after a batch of replies.
+pub fn Server.send(mut s: Server, target: Resource, opcode: u32, args: Vec<Value>) needs { Native } fails { Error } {
+    let _ = emit(mut s,target,opcode,args,false)?
+}
+
+/// Create the event's new_id resource and send the announcement atomically.
+pub fn Server.spawn(mut s: Server, target: Resource, opcode: u32, args: Vec<Value>) -> Resource needs { Native } fails { Error } {
+    let .Some(child) = emit(mut s,target,opcode,args,true)? else { fail .Protocol }
+    child
+}

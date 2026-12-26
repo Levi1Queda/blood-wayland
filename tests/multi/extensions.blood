@@ -1,0 +1,60 @@
+namespace multi
+
+pub extern service TestSignal {
+    priv fn raise_signal(n: i32) -> i32 = "raise"
+}
+priv fn expect_ready(mut host: wlserver.Server, source: wlserver.Source, mask: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    let batch = host.dispatch(500)?
+    assert batch.len() == 1
+    let .Ready { source: actual, mask: bits } = batch[0] else { fail .Protocol }
+    assert actual == source && bits == mask
+}
+
+priv fn server_extensions() needs { wlserver.Native, wlgen.Native, TestSignal } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let timer = host.add_timer()?
+    host.update_timer(timer,1)?
+    expect_ready(mut host,timer,0)?
+    host.update_timer(timer,10)?
+    host.update_timer(timer,0)?
+    assert host.dispatch(15)?.is_empty()
+    host.remove_source(timer)?
+    let signal = host.add_signal(10)?
+    let stale = try host.update_timer(timer,1)
+    assert stale is .Err(.Closed)
+    assert TestSignal.raise_signal(10) == 0
+    expect_ready(mut host,signal,0)?
+    host.remove_source(signal)?
+    let _ = host.publish(wlserver.demo_echo_v1_interface(),2)?
+    let socket = host.listen_auto()?
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let (_,r) = bind(mut host,mut c,2)?
+    assert host.credentials(r.client)?.pid > 0
+    let private = host.publish_for(r.client,wlserver.demo_echo_v1_interface(),1)?
+    host.flush()
+    let _ = c.dispatch(100)?
+    assert c.globals().len() == 2
+    let other = wlgen.Connection.open_named(socket)?
+    defer other.close()
+    let (_,survivor) = bind(mut host,mut other,2)?
+    assert other.globals().len() == 1
+    let fd = host.add_fd(c.poll_fd(),0)?
+    host.update_fd(fd,wlserver.READABLE)?
+    host.remove(private)?
+    host.flush()
+    expect_ready(mut host,fd,wlserver.READABLE)?
+    host.remove_source(fd)?
+    let _ = c.dispatch(100)?
+    assert c.globals().len() == 1
+    let nul = try host.post_error(r,1,"bad\0input")
+    assert nul is .Err(.Argument)
+    host.post_error(r,73,"invalid %s at 100%")?
+    host.flush()
+    let rejected = try c.dispatch(500)
+    assert rejected is .Err(.Protocol)
+    let .Some(detail) = c.protocol_error() else { fail wlgen.Error.Protocol }
+    assert detail.interface == "demo_echo_v1" && detail.code == 73 && detail.id == r.id
+    assert host.alive(survivor)
+}

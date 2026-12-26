@@ -1,0 +1,35 @@
+namespace multi
+
+// One iteration of a single-threaded application loop. The caller services
+// its own readable fd and recomputes the remaining budget after every wakeup.
+pub extern service Poller {
+    priv fn poll(mut fds: std.os.PollBatch, count: u64, timeout: i32) -> i32 fails { std.os.Errno } = "poll"
+}
+
+priv struct Step {
+    events: Vec<wlgen.Event>
+    app_ready: bool = false
+}
+
+priv fn step(mut c: wlgen.Connection, app_fd: i32, timeout_ms: i32) -> Step needs { wlgen.Native, Poller } fails { wlgen.Error } {
+    if timeout_ms < 0 { fail .Argument }
+    if !c.prepare_read()? { return Step { events: c.dispatch_pending()? } }
+    let flushed = c.flush()?
+    let mask = if flushed { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+    let fds = std.os.poll_batch(c.poll_fd(),mask)
+    fds.items[1] = std.os.PollFd { fd: app_fd, events: std.os.POLLIN, revents: 0 }
+    let result = try Poller.poll(mut fds,2,timeout_ms)
+    if result is .Err(e) {
+        c.cancel_read()?
+        if e.code == std.os.EINTR { return Step { events: [] } }
+        fail .Transport
+    }
+    let ready = fds.items[0].revents
+    if (ready & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0 {
+        c.read_events()?
+    } else {
+        c.cancel_read()?
+        if (ready & std.os.POLLOUT) != 0 { let _ = c.flush()? }
+    }
+    Step { events: c.dispatch_pending()?, app_ready: fds.items[1].revents != 0 }
+}

@@ -1,0 +1,149 @@
+namespace window
+
+priv struct Window {
+    wm: wlgen.Proxy
+    surface: wlgen.Proxy
+    role: wlgen.Proxy
+    top: wlgen.Proxy
+    shm: wlgen.Proxy
+}
+
+priv fn lookup(c: wlgen.Connection, name: str) -> u32 fails { wlgen.Error } {
+    for g in c.globals() {
+        if g.name == name { return g.id }
+    }
+    fail .MissingGlobal
+}
+
+priv fn open_window(mut c: wlgen.Connection) -> Window needs { wlgen.Native } fails { wlgen.Error } {
+    let _ = c.roundtrip(1500)?
+    let comp = c.bind(lookup(c,"wl_compositor")?,wlgen.wl_compositor_interface(),4)?
+    let wm = c.bind(lookup(c,"xdg_wm_base")?,wlgen.xdg_wm_base_interface(),1)?
+    let shm = c.bind(lookup(c,"wl_shm")?,wlgen.wl_shm_interface(),1)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,wm,surface)?
+    let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
+    wlgen.xdg_toplevel_request_set_title_send(mut c,top,"Wayland in Blood")?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    Window { wm, surface, role, top, shm }
+}
+
+@derive(Copy) priv struct State {
+    width: i32 = 800
+    height: i32 = 480
+    configured: bool = false
+    got_size: bool = false
+    next_width: i32 = 800
+    next_height: i32 = 480
+    closing: bool = false
+}
+
+priv fn handle(mut c: wlgen.Connection, win: Window, mut state: State, e: wlgen.Event) needs { wlgen.Native } fails { wlgen.Error } {
+    if e.source == win.wm && e.opcode == wlgen.xdg_wm_base_event_ping_opcode {
+        c.send(win.wm,wlgen.xdg_wm_base_request_pong_opcode,e.args)?
+    } else if e.source == win.top && e.opcode == wlgen.xdg_toplevel_event_close_opcode {
+        state.closing = true
+    } else if e.source == win.top && e.opcode == wlgen.xdg_toplevel_event_configure_opcode {
+        let .Int(w) = e.args[0] else { fail .Protocol }
+        let .Int(h) = e.args[1] else { fail .Protocol }
+        let .Array(states) = e.args[2] else { fail .Protocol }
+        if states.len()%4 != 0 { fail .Protocol }
+        if w > 0 && w <= 4096 { state.next_width = w }
+        if h > 0 && h <= 4096 { state.next_height = h }
+        state.got_size = true
+    } else if e.source == win.role && e.opcode == wlgen.xdg_surface_event_configure_opcode {
+        c.send(win.role,wlgen.xdg_surface_request_ack_configure_opcode,e.args)?
+        state.width = state.next_width
+        state.height = state.next_height
+        state.configured = true
+    }
+}
+
+priv fn make_buffer(mut c: wlgen.Connection, shm: wlgen.Proxy, width: i32, height: i32) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
+    let pixels = draw(width.to_u64(),height.to_u64())
+    let file = c.memory_file(pixels)?
+    let pool = wlgen.wl_shm_request_create_pool_construct(mut c,shm,file,pixels.len().to_i32())?
+    c.close_fd(file)?
+    let buffer = wlgen.wl_shm_pool_request_create_buffer_construct(mut c,pool,0,width,height,width*4,.Entry_xrgb8888)?
+    wlgen.wl_shm_pool_request_destroy_send(mut c,pool)?
+    buffer
+}
+
+// Damage only when the compositor gives us a new size. Until release a
+// buffer belongs to the compositor, even if its frame callback already ran.
+priv fn present(mut c: wlgen.Connection, win: Window, state: State, mut pending: Vec<wlgen.Proxy>) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
+    let buffer = make_buffer(mut c,win.shm,state.width,state.height)?
+    pending.push(buffer)
+    let callback = wlgen.wl_surface_request_frame_construct(mut c,win.surface)?
+    wlgen.wl_surface_request_attach_send(mut c,win.surface,.Some(buffer),0,0)?
+    wlgen.wl_surface_request_damage_send(mut c,win.surface,0,0,state.width,state.height)?
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    callback
+}
+
+priv fn release_buffer(mut c: wlgen.Connection, mut pending: Vec<wlgen.Proxy>, e: wlgen.Event) needs { wlgen.Native } fails { wlgen.Error } {
+    if e.opcode == wlgen.wl_buffer_event_release_opcode && pending.contains(e.source) {
+        wlgen.wl_buffer_request_destroy_send(mut c,e.source)?
+        pending.retain { b => b != e.source }
+    }
+}
+
+priv fn run(mut c: wlgen.Connection, once: bool, capture: bool) needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    let win = open_window(mut c)?
+    let state = State {}
+    let pending: Vec<wlgen.Proxy> = []
+    let callback: Option<wlgen.Proxy> = .None
+    let drawn_w: i32 = 0
+    let drawn_h: i32 = 0
+    let start = std.perf.now_ns()
+    while !state.closing {
+        if once && std.perf.now_ns()-start > 5000000000 { fail wlgen.Error.Timeout }
+        for e in c.dispatch(500)? {
+            handle(mut c,win,mut state,e)?
+            release_buffer(mut c,mut pending,e)?
+            if callback is .Some(frame) && e.source == frame && e.opcode == wlgen.wl_callback_event_done_opcode {
+                callback = .None
+                std.sys.Stdio.write_out("frame ${drawn_w}x${drawn_h} XRGB8888\n")?
+                if capture {
+                    // The isolated test sends a byte after capturing this exact frame.
+                    let ack = std.bytes.Bytes.new()
+                    let _ = std.sys.Stdio.read_in(mut ack)?
+                }
+                if once { state.closing = true }
+            }
+        }
+        if state.closing { break }
+        if state.configured && state.got_size && callback is .None && pending.len() < 2
+            && (state.width != drawn_w || state.height != drawn_h) {
+            callback = .Some(present(mut c,win,state,mut pending)?)
+            drawn_w = state.width
+            drawn_h = state.height
+        }
+    }
+
+    wlgen.wl_surface_request_attach_send(mut c,win.surface,.None,0,0)?
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    let detached = std.perf.now_ns()
+    while !pending.is_empty() {
+        if std.perf.now_ns()-detached > 3000000000 { fail wlgen.Error.Timeout }
+        for e in c.dispatch(500)? {
+            handle(mut c,win,mut state,e)?
+            release_buffer(mut c,mut pending,e)?
+        }
+    }
+    wlgen.xdg_toplevel_request_destroy_send(mut c,win.top)?
+    wlgen.xdg_surface_request_destroy_send(mut c,win.role)?
+    wlgen.wl_surface_request_destroy_send(mut c,win.surface)?
+    wlgen.xdg_wm_base_request_destroy_send(mut c,win.wm)?
+    let _ = c.roundtrip(1500)?
+    std.sys.Stdio.write_out("buffers released, window closed\n")?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    provide { wlgen.Native } {
+        let c = wlgen.Connection.open()?
+        defer c.close()
+        run(mut c,mode == "--once" || mode == "--capture",mode == "--capture")?
+    }
+}

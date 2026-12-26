@@ -1,0 +1,119 @@
+namespace window
+
+// A small, deterministic sunset. Draw directly into XRGB8888 little-endian
+// pixels so a swapped red/blue channel or wrong stride is easy to spot.
+priv fn blend(a: u32, b: u32, amount: f64) -> u32 {
+    let k = (std.num.clamp(amount,0.0,1.0)*255.0).to_u32()
+    let rb = ((a & 0xff00ff)*(255-k) + (b & 0xff00ff)*k + 0x800080) >> 8
+    let g = ((a & 0xff00)*(255-k) + (b & 0xff00)*k + 0x8000) >> 8
+    (rb & 0xff00ff) | (g & 0xff00)
+}
+
+priv fn noise(x: u64, y: u64) -> f64 {
+    let n = (x*393241 + y*65539 + 1729) % 1048573
+    n = (n*n+73471) % 1048573
+    ((n*n+313) % 65521).to_f64()/65521.0
+}
+
+// Coordinates are in units of 1/360 of the image height.
+priv fn sky(x: f64, y: f64, grain: f64) -> u32 {
+    let d = x*x+(y-149.0)*(y-149.0)
+    let t = y + grain*5.0
+    let dusk = blend(0x141632,0x784478,t/151.0)
+    let c = blend(dusk,0xff705e,(t-82.0)/106.0)
+    c = blend(c,0xffb05b,(t-184.0)/38.0)
+    c = blend(c,0xff603e,0.57*std.f64.exp(-d/16200.0))
+    if grain > 0.997 && y < 109.0 { c = blend(c,0xffedd6,(grain-0.997)*285.0) }
+    if d < 50.0*50.0 { c = blend(0xfff4ba,0xffad49,(y-104.0)/96.0) }
+    let band = y + 1.9*std.f64.sin(x*0.017)
+    let cloud = std.f64.sin(x*0.025+band*0.32) + 0.45*std.f64.sin(x*0.09-band*1.4)
+        + 0.6*std.f64.sin(band*0.631)+0.3*std.f64.sin(x*0.13+band*0.9)
+    if y > 64.0 && y < 200.0 && cloud > 1.24 + 0.55*std.f64.exp(-d/4500.0) {
+        c = blend(c,0xff8f79,0.24+(cloud-1.2)*0.47)
+    }
+    c
+}
+
+priv fn coast(x: f64, edge: f64, phase: f64) -> f64 {
+    let q = x+phase
+    let ridge = 0.44 + 0.16*std.f64.sin(q*0.031)+0.19*std.f64.sin(q*0.019)
+        + 0.09*std.f64.sin(q*0.064)+0.038*std.f64.sin(q*0.154)+0.019*std.f64.sin(q*0.35)
+    ridge * edge
+}
+
+priv fn sea(x: f64, y: f64, row: f64, grain: f64) -> u32 {
+    let t = (y-218.0)/142.0
+    let offset = 15.0*std.f64.sin(1.3*y)+row*(35.0+50.0*t)
+    let streak = std.f64.sin(x*0.092-1.73*y)+0.45*std.f64.sin(x*0.25+1.26*y)+row
+    let shimmer = (x+offset)/(42.0-22.0*t)
+    let light = std.f64.exp(-shimmer*shimmer)
+    let far = blend(0xb74663,0xff9162,std.f64.exp(-x*x/17000.0))
+    let deep = blend(0x483569,0x101833,t*1.25)
+    let c = blend(far,deep,t*2.75+row*0.23+grain*0.04)
+    if streak < -0.78 { c = blend(c,0x171835,0.43) }
+    if streak > 1.08 { c = blend(c,0xf46468,0.32*(1.0-t)) }
+    c = blend(c,0xff6252,light*0.87*(1.0-0.62*t))
+    if light+0.44*streak > 0.91+t*0.21 {
+        c = blend(0xffdc81,0xff805a,t)
+    }
+    c
+}
+
+priv fn draw(w: u64, h: u64) -> Vec<u8> {
+    let pixels = std.bytes.Bytes.with_capacity(w*h*4)
+    let step = std.num.max(1u64,h/360)
+    let unit = 360.0/h.to_f64()
+    // Calculate each pixel-art cell once, including the partial last row/column.
+    let py: u64 = 0
+    while py < h {
+        let line = std.bytes.Bytes.with_capacity(w*4)
+        let y = py.to_f64()*unit
+        let row = noise(0,py/step)-0.5
+        let px: u64 = 0
+        while px < w {
+            let x = (px.to_f64()-w.to_f64()*0.5)*unit
+            let grain = noise(px/step,py/step)
+            let edge = std.f64.abs(x)
+            let color = if y < 218.0 { sky(x,y,grain) } else { sea(x,y,row,grain) }
+            if y < 218.0 && y > 206.0-coast(x,0.34*edge+22.0,83.0)-grain*2.0 {
+                color = blend(0x774066,0xeb6666,(y-140.0)/100.0)
+            }
+            if y < 218.0 && y > 215.0-coast(x,0.27*edge+12.0,0.0)-grain*1.3 {
+                color = blend(0x46275a,0xb4475a,(y-170.0)/95.0)
+            }
+            if edge > 55.0 {
+                let slope = coast(x,(edge-55.0)*0.47,226.0)
+                let base = 218.0 + 0.068*(edge-55.0)
+                let trees = grain*2.0 + noise(px/step,1)*std.num.min(8.0,slope*0.09)
+                if y >= 219.0-slope-trees && y <= base+row*6.0 { color = 0x2f2049 }
+                if y > base && y < base+slope*0.56+row*10.0 { color = blend(color,0x231633,0.68) }
+            }
+            if edge > 169.0 {
+                let slope = coast(x,(edge-169.0)*0.92,31.0)
+                let base = 243.0 + 0.26*(edge-169.0)
+                if y >= 246.0-slope-noise(px/step,2)*slope*0.21 && y < base+row*6.0 {
+                    color = 0x15152e
+                } else if y >= base && y < base+row*11.0+slope*0.8 {
+                    color = blend(color,0x121326,0.75)
+                }
+            }
+            for _ in 0..std.num.min(step,w-px) { line.push_u32_le(0xff000000 | color) }
+            px += step
+        }
+        for _ in 0..std.num.min(step,h-py) { pixels.push_bytes(line.view_of()) }
+        py += step
+    }
+    pixels.into_vec()
+}
+
+
+test "odd sizes keep exact SHM stride and warm sun above dark water" {
+    let w: u64 = 641
+    let h: u64 = 721
+    let pixels = draw(w,h)
+    assert pixels.len() == w*h*4
+    let sun = (298*w+320)*4
+    let water = (700*w+320)*4
+    assert pixels[sun+2] > 220 && pixels[sun] < 190
+    assert pixels[water+2] < 100 && pixels[water+3] == 255
+}

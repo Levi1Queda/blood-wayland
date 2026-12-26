@@ -1,0 +1,5 @@
+Package {
+    name: "demo"
+    entry: "demo.main"
+    deps: [Dep { name: "wlserver", allow_ffi: true }]
+}

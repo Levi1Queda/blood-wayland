@@ -1,0 +1,128 @@
+namespace multi
+
+priv fn wait_input(fd: i32, timeout: i32) -> i32 needs { Poller } {
+    let fds = std.os.poll_batch(fd,std.os.POLLIN)
+    Poller.poll(mut fds,1,timeout) ?? -1
+}
+
+// Read a single socket into two native queues without running either listener.
+priv fn queues(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.Proxy, r: wlserver.Resource) needs { wlserver.Native, wlgen.Native, Poller } fails { wlserver.Error, wlgen.Error } {
+    let timeout = step(mut c,host.poll_fd(),1)?
+    assert !timeout.app_ready && timeout.events.is_empty()
+    c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(44),.Text("poll")])?
+    let woke = step(mut c,host.poll_fd(),100)?
+    assert woke.app_ready && woke.events.is_empty()
+    let batch = host.dispatch(0)?
+    let .Request { target, args, .. } = batch[0] else { fail wlserver.Error.Protocol }
+    host.send(target,wlserver.demo_echo_v1_event_reply_opcode,args)?
+    host.flush()
+    let reply = step(mut c,host.poll_fd(),100)?
+    assert reply.events.len() == 1 && reply.events[0].args[0] == wlgen.Value.Uint(44)
+
+    assert c.interface_name(proxy)? == "demo_echo_v1"
+    let mismatch = try wlgen.wl_surface_request_commit_send(mut c,proxy)
+    assert mismatch is .Err(.Argument)
+    let wrong = try wlserver.wl_buffer_event_release_send(mut host,r)
+    assert wrong is .Err(.Argument)
+    let q = c.create_queue()?
+    let other = c.create_queue()?
+    assert c.poll_fd() >= 0 && c.protocol_error().is_none()
+    assert c.prepare_read()?
+    let twice = try c.prepare_read()
+    assert twice is .Err(.Argument)
+    let busy = try c.dispatch_pending()
+    assert busy is .Err(.Argument)
+    let barrier = try c.roundtrip(0)
+    assert barrier is .Err(.Argument)
+    assert c.flush()?
+    assert wait_input(c.poll_fd(),1) == 0
+    c.cancel_read()?
+    let extra = try c.cancel_read()
+    let unexpected = try c.read_events()
+    assert extra is .Err(.Argument) && unexpected is .Err(.Argument)
+    assert c.dispatch(1)?.is_empty()
+
+    c.set_queue(proxy,.Some(q))?
+    let child = wlserver.demo_echo_v1_event_child_spawn(mut host,r)?
+    wlserver.demo_child_v1_event_done_send(mut host,child,9)?
+    let released = host.dispatch(0)?
+    assert released.len() == 1 && released[0] is .Released(_)
+    host.flush()
+    assert c.prepare_read_queue(q)?
+    assert wait_input(c.poll_fd(),100) == 1
+    c.read_events()?
+    assert !c.prepare_read_queue(q)?
+    assert c.dispatch_pending()?.is_empty() && c.dispatch_queue_pending(other)?.is_empty()
+    c.set_queue(proxy,.Some(other))?
+    host.send(r,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(1),.Text("later")])?
+    host.flush()
+    assert c.prepare_read()?
+    c.read_events()?
+    assert !c.prepare_read_queue(other)?
+    let later = c.dispatch_queue_pending(other)?
+    assert later.len() == 1 && later[0].source == proxy
+    let earlier = c.dispatch_queue_pending(q)?
+    assert earlier.len() == 2
+    let .Object(new_proxy) = earlier[0].args[0] else { fail wlgen.Error.Protocol }
+    assert earlier[1].source == new_proxy && earlier[1].args[0] == wlgen.Value.Uint(9)
+    c.set_queue(proxy,.None)?
+    assert c.prepare_read_queue(q)?
+    c.cancel_read()?
+}
+
+// Stop servicing the server until the client's nonblocking send buffer fills.
+priv fn pressure(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.Proxy) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let text = ""
+    while text.len() < 4000 { text.push("x") }
+    let sent: u32 = 0
+    loop {
+        sent += 1
+        assert sent < 4096
+        c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(sent),.Text(text.clone())])?
+        if !c.flush()? { break }
+    }
+    assert c.dispatch(2)?.is_empty()
+    assert !c.flush()?
+    let received: u32 = 0
+    while received < sent {
+        let batch = host.dispatch(100)?
+        assert !batch.is_empty()
+        for ev in batch {
+            received += 1
+            let .Request { args, .. } = ev else { fail wlserver.Error.Protocol }
+            assert args[0] == wlserver.Value.Uint(received)
+        }
+        let _ = c.flush()?
+    }
+    assert c.flush()?
+}
+
+// Leave a descriptor on a native queue, then close with another read prepared.
+// The runner limits open files so a leak exhausts the process during this test.
+priv fn abandon(mut host: wlserver.Server, socket: str) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let (proxy,r) = bind(mut host,mut c,2)?
+    let q = c.create_queue()?
+    c.set_queue(proxy,.Some(q))?
+    let file = host.memory_file([1u8])?
+    host.send(r,wlserver.demo_echo_v1_event_transferred_opcode,[.Object(r),.Array([]),.Fd(file)])?
+    host.close_fd(file)?
+    host.flush()
+    assert c.prepare_read()?
+    c.read_events()?
+    assert !c.prepare_read_queue(q)?
+    assert c.prepare_read()?
+}
+
+priv fn reconnect() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.demo_echo_v1_interface(),2)?
+    let socket = host.listen_auto()?
+    for _ in 0..128 {
+        abandon(mut host,socket)?
+        let batch = host.dispatch(100)?
+        assert batch.len() == 2
+    }
+}

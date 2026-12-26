@@ -1,0 +1,55 @@
+namespace demo
+
+// This executable consumes only the public API. No native callback or
+// pointer is exposed to the app.
+priv fn respond(mut server: wlserver.Server, target: wlserver.Resource, opcode: u32, args: Vec<wlserver.Value>) needs { wlserver.Native } fails { wlserver.Error } {
+    if opcode == wlserver.demo_echo_v1_request_transfer_opcode {
+        let .Fd(file) = args[2] else { fail .Protocol }
+        let .Object(source) = args[0] else { fail .Protocol }
+        if server.alive(target) && server.alive(source) {
+            server.send(target,wlserver.demo_echo_v1_event_transferred_opcode,args)?
+        }
+        server.close_fd(file)?
+    } else if opcode == wlserver.demo_echo_v1_request_echo_opcode && server.alive(target) {
+        server.send(target,wlserver.demo_echo_v1_event_reply_opcode,args)?
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let server = wlserver.Server.open()?
+        defer server.close()
+        let global = server.publish(wlserver.demo_echo_v1_interface(),2)?
+        let once = (std.sys.Env.arg(0) ?? "") == "--fd3"
+        let remaining: u32 = 0
+        if once {
+            let _ = server.attach(std.os.from_raw(3))?
+            remaining = 1
+            if (std.sys.Env.arg(1) ?? "") == "--fd4" {
+                let _ = server.attach(std.os.from_raw(4))?
+                remaining = 2
+            }
+        } else {
+            let socket = server.listen_auto()?
+            std.sys.Stdio.write_out("$socket\n")?
+        }
+        loop {
+            let batch = server.dispatch(1000)?
+            for ev in batch {
+                match ev {
+                    .Bound { global: g, resource } => {
+                        assert g == global
+                        assert server.interface_name(resource)? == "demo_echo_v1"
+                    }
+                    .Request { target, opcode, args } => respond(mut server,target,opcode,args)?
+                    .Disconnected(_) if once => {
+                        remaining -= 1
+                        if remaining == 0 { return }
+                    }
+                    _ => ()
+                }
+            }
+            server.flush()
+        }
+    }
+}

@@ -1,0 +1,36 @@
+namespace wlserver
+
+/// A checked layout over a borrowed descriptor. Keep the file alive while
+/// any buffer references it, even after the client destroys its pool.
+@derive(Copy)
+pub struct ShmBuffer {
+    priv file: Descriptor
+    priv offset: u32
+    priv width: u32
+    priv height: u32
+    priv stride: u32
+    priv format: u32
+}
+
+/// Validate the declared pool extent. Arithmetic is widened before multiplying
+/// signed 32-bit protocol values. The backing file may still shrink later.
+pub fn Server.shm_buffer(s: Server, file: Descriptor, pool_size: i32, offset: i32, width: i32, height: i32, stride: i32, format: u32) -> ShmBuffer fails { Error } {
+    let _ = file_number(s,file)?
+    if format != wl_shm_enum_format_entry_argb8888 && format != wl_shm_enum_format_entry_xrgb8888 { fail .Unsupported }
+    if pool_size <= 0 || offset < 0 || width <= 0 || height <= 0 || stride <= 0 { fail .Argument }
+    if stride.to_u64() < width.to_u64()*4 || offset.to_u64()+height.to_u64()*stride.to_u64() > pool_size.to_u64() {
+        fail .Argument
+    }
+    ShmBuffer { file, offset: offset.to_u32(), width: width.to_u32(), height: height.to_u32(), stride: stride.to_u32(), format }
+}
+
+pub fn ShmBuffer.format(b: ShmBuffer) -> u32 { b.format }
+
+/// Copy whole pixels from one row, excluding stride padding. Linux little-endian
+/// byte order is B,G,R,A or B,G,R,X. Short reads fail without mapping peer memory.
+pub fn Server.read_pixels(s: Server, b: ShmBuffer, x: u32, y: u32, mut bytes: [u8]) needs { Native } fails { Error } {
+    let n = bytes.len()
+    if n == 0 || n%4 != 0 || y >= b.height || x.to_u64()+n/4 > b.width.to_u64() { fail .Argument }
+    let pos = b.offset.to_u64()+y.to_u64()*b.stride.to_u64()+x.to_u64()*4
+    if s.read_at(b.file,pos,mut bytes)? != n { fail .Transport }
+}

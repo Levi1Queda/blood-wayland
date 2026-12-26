@@ -1,0 +1,43 @@
+namespace bench
+
+// Same XML, payload, batch boundaries and checks as the C reference client.
+priv fn run(mut c: wlgen.Connection, proxy: wlgen.Proxy, batch: u32, count: u32) needs { wlgen.Native } fails { wlgen.Error } {
+    let sent: u32 = 0
+    let received: u32 = 0
+    while sent < count {
+        for _ in 0..batch {
+            sent += 1
+            c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(sent),.Text("wayland")])?
+        }
+        while received < sent {
+            let events = c.dispatch(1000)?
+            if events.is_empty() { fail .Timeout }
+            for event in events {
+                received += 1
+                if received > sent || event.source != proxy || event.opcode != wlgen.demo_echo_v1_event_reply_opcode
+                    || event.args[0] != wlgen.Value.Uint(received) || event.args[1] != wlgen.Value.Text("wayland") {
+                    fail .Protocol
+                }
+            }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, wlgen.Error } {
+    provide { wlgen.Native } {
+        let batch = if (std.sys.Env.arg(0) ?? "") == "32" { 32u32 } else { 1u32 }
+        let c = wlgen.Connection.open()?
+        defer c.close()
+        let _ = c.roundtrip(1000)?
+        let globals = c.globals()
+        if globals.len() != 1 { fail wlgen.Error.MissingGlobal }
+        let obj = c.bind(globals[0].id,wlgen.demo_echo_v1_interface(),2)?
+        run(mut c,obj,batch,1024)?
+        let start = std.perf.now_ns()
+        run(mut c,obj,batch,8192)?
+        let elapsed = std.perf.now_ns()-start
+        c.send(obj,wlgen.demo_echo_v1_request_destroy_opcode,[])?
+        let _ = c.roundtrip(1000)?
+        std.sys.Stdio.write_out("$elapsed\n")?
+    }
+}

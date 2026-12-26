@@ -1,0 +1,152 @@
+namespace wlgen
+
+/// A native queue lives as long as its connection. Only one reader at a time.
+@derive(Copy, Eq, Show)
+pub struct EventQueue { priv owner: u64, priv opened: u64, priv index: u64 }
+
+@derive(Show, Eq)
+pub struct ProtocolError { pub interface: str, pub id: u32, pub code: u32 }
+
+pub fn Connection.protocol_error(c: Connection) -> Option<ProtocolError> needs { Native } {
+    if Native.display_error(c.display) != std.os.EPROTO { return .None }
+    let ty: Vec<u64> = [0]
+    let id: Vec<u32> = [0]
+    let code = Native.protocol_error(c.display,mut ty,mut id)
+    let name = if ty[0] == 0 { "" } else { read_text(load_word(ty[0])) ?? "" }
+    .Some(ProtocolError { interface: name, id: id[0], code })
+}
+
+priv fn idle(c: Connection) fails { Error } {
+    if c.failed { fail .Closed }
+    if c.prepared { fail .Argument }
+}
+
+pub fn Connection.create_queue(mut c: Connection) -> EventQueue needs { Native } fails { Error } {
+    idle(c)?
+    let q = Native.new_queue(c.display)
+    if q == 0 { fail .Memory }
+    c.queues.push(q)
+    EventQueue { owner: c.queue, opened: c.opened, index: c.queues.len()-1 }
+}
+
+priv fn queue_ptr(c: Connection, q: EventQueue) -> u64 fails { Error } {
+    if q.owner != c.queue || q.opened != c.opened || q.index >= c.queues.len() { fail .Closed }
+    c.queues[q.index]
+}
+
+/// Already queued events stay on the previous queue. None selects the default.
+pub fn Connection.set_queue(mut c: Connection, proxy: Proxy, queue: Option<EventQueue>) needs { Native } fails { Error } {
+    idle(c)?
+    let ptr = c.objects[checked(c,proxy)?].ptr
+    let q = match queue { .Some(handle) => queue_ptr(c,handle)?, .None => 0u64 }
+    Native.set_queue(ptr,q)
+}
+
+/// Borrowed for polling only. Never perform I/O on this descriptor.
+pub fn Connection.poll_fd(c: Connection) -> i32 needs { Native } { Native.fd(c.display) }
+
+priv fn broken(mut c: Connection) -> Error needs { Native } {
+    if c.prepared {
+        Native.cancel(c.display)
+        c.prepared = false
+    }
+    c.failed = true
+    if Native.display_error(c.display) == std.os.EPROTO { .Protocol } else { .Transport }
+}
+
+/// False means EAGAIN. Keep polling for input and add writable interest.
+pub fn Connection.flush(mut c: Connection) -> bool needs { Native } fails { Error } {
+    if c.failed { fail .Closed }
+    loop {
+        let result = try Native.flush(c.display)
+        match result {
+            .Ok(_) => return true
+            .Err(e) if e.code == std.os.EAGAIN => return false
+            .Err(e) if e.code == std.os.EINTR => continue
+            _ => fail broken(mut c)
+        }
+    }
+}
+
+priv fn prepare(mut c: Connection, q: u64) -> bool needs { Native } fails { Error } {
+    idle(c)?
+    let result = if q == 0 { try Native.prepare(c.display) } else { try Native.prepare_queue(c.display,q) }
+    match result {
+        .Ok(_) => { c.prepared = true; true }
+        .Err(e) if e.code == std.os.EAGAIN => false
+        _ => fail broken(mut c)
+    }
+}
+
+/// False means dispatch pending events and retry. True requires read or cancel.
+pub fn Connection.prepare_read(mut c: Connection) -> bool needs { Native } fails { Error } {
+    prepare(mut c,0)?
+}
+
+pub fn Connection.prepare_read_queue(mut c: Connection, q: EventQueue) -> bool needs { Native } fails { Error } {
+    let ptr = queue_ptr(c,q)?
+    prepare(mut c,ptr)?
+}
+
+pub fn Connection.cancel_read(mut c: Connection) needs { Native } fails { Error } {
+    if !c.prepared { fail .Argument }
+    Native.cancel(c.display)
+    c.prepared = false
+}
+
+pub fn Connection.read_events(mut c: Connection) needs { Native } fails { Error } {
+    if !c.prepared { fail .Argument }
+    c.prepared = false
+    if Native.read(c.display) < 0 { fail broken(mut c) }
+}
+
+priv fn pending(mut c: Connection, q: u64) needs { Native } fails { Error } {
+    idle(c)?
+    let n = if q == 0 { Native.pending(c.display) } else { Native.pending_queue(c.display,q) }
+    if load_word(c.queue+32) != 0 { c.failed = true; fail .Protocol }
+    if n < 0 { fail broken(mut c) }
+}
+
+priv fn dispatch_ready(mut c: Connection, q: u64) -> Vec<Event> needs { Native } fails { Error } {
+    pending(mut c,q)?
+    errdefer c.failed = true
+    drain(mut c)?
+}
+
+pub fn Connection.dispatch_pending(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } {
+    dispatch_ready(mut c,0)?
+}
+
+pub fn Connection.dispatch_queue_pending(mut c: Connection, q: EventQueue) -> Vec<Event> needs { Native } fails { Error } {
+    let ptr = queue_ptr(c,q)?
+    dispatch_ready(mut c,ptr)?
+}
+
+// Absolute monotonic deadline, including interrupted waits and write retries.
+// Always allow the first nonblocking poll, including dispatch(0).
+priv fn pump(mut c: Connection, deadline: u64) needs { Native } fails { Error } {
+    if !c.prepare_read()? { pending(mut c,0)?; return }
+    let flushed = c.flush()?
+    loop {
+        let mask = if flushed { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+        let fds = std.os.poll_batch(c.poll_fd(),mask)
+        let now = std.perf.now_ns()
+        let ms = if now >= deadline { 0u64 } else { (deadline-now+999999)/1000000 }
+        let ready = try Native.poll(mut fds,1,std.num.min(ms,2147483647u64).to_i32())
+        match ready {
+            .Err(e) if e.code == std.os.EINTR => ()
+            .Err(_) => fail broken(mut c)
+            .Ok(n) if n > 0 => {
+                if fds.items[0].revents == std.os.POLLOUT {
+                    flushed = c.flush()?
+                } else {
+                    c.read_events()?
+                    pending(mut c,0)?
+                    return
+                }
+            }
+            _ => ()
+        }
+        if std.perf.now_ns() >= deadline { c.cancel_read()?; return }
+    }
+}

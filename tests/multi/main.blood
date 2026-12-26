@@ -1,0 +1,183 @@
+namespace multi
+
+// Run both ends on one thread in a private XDG_RUNTIME_DIR. Each deadline
+// is bounded by the surrounding test runner.
+priv fn bind(mut host: wlserver.Server, mut c: wlgen.Connection, version: u32) -> (wlgen.Proxy, wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let _ = c.dispatch(0)?
+    let connections = host.dispatch(100)?
+    assert connections.len() == 1
+    let .Connected(peer) = connections[0] else { fail wlserver.Error.Protocol }
+    let _ = host.dispatch(100)?
+    host.flush()
+    let _ = c.dispatch(100)?
+    let globals = c.globals()
+    assert globals.len() == 1
+    let proxy = c.bind(globals[0].id,wlgen.demo_echo_v1_interface(),version)?
+    let _ = c.dispatch(0)?
+    let batch = host.dispatch(100)?
+    assert batch.len() == 1
+    let .Bound { resource, .. } = batch[0] else { fail wlserver.Error.Protocol }
+    assert resource.client == peer && resource.version == version
+    (proxy,resource)
+}
+
+priv fn check_first(mut host: wlserver.Server, socket: str, other: wlserver.Resource, foreign: wlgen.EventQueue) -> wlserver.Resource needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let first = wlgen.Connection.open_named(socket)?
+    defer first.close()
+    let (proxy,resource) = bind(mut host,mut first,1)?
+    let invalid = try first.set_queue(proxy,.Some(foreign))
+    assert invalid is .Err(.Closed)
+    assert resource.client != other.client && resource.id == other.id
+    let old = try host.spawn(resource,wlserver.demo_echo_v1_event_child_opcode,[])
+    assert old is .Err(wlserver.Error.Version)
+    let file = host.memory_file([1u8])?
+    let wrong = try host.send(other,wlserver.demo_echo_v1_event_transferred_opcode,[.Object(resource),.Array([]),.Fd(file)])
+    host.close_fd(file)?
+    assert wrong is .Err(wlserver.Error.Argument)
+    host.send(resource,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(11),.Text("first")])?
+    host.flush()
+    let replies = first.dispatch(100)?
+    assert replies.len() == 1 && replies[0].source == proxy && replies[0].args[0] == wlgen.Value.Uint(11)
+    // Drop the connection with a live resource, without a destructor request.
+    assert first.prepare_read()?
+    resource
+}
+
+// libwayland can recycle an ID after delete_id. The stale resource must
+// stay unusable even when its client, interface and wire ID match again.
+priv fn recycle(mut host: wlserver.Server, mut c: wlgen.Connection, marker: wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let global = c.globals()[0].id
+    let previous: Option<wlserver.Resource> = .None
+    for _ in 0..10000 {
+        let proxy = c.bind(global,wlgen.demo_echo_v1_interface(),2)?
+        let _ = c.dispatch(0)?
+        let batch = host.dispatch(100)?
+        let .Bound { resource, .. } = batch[0] else { fail wlserver.Error.Protocol }
+        assert host.alive(resource)
+        if previous is .Some(old) {
+            assert old.id == resource.id && old.client == resource.client && old != resource
+            assert !host.alive(old)
+            let stale = try host.destroy(old)
+            assert stale is .Err(wlserver.Error.Closed) && host.alive(resource)
+        }
+        c.send(proxy,wlgen.demo_echo_v1_request_destroy_opcode,[])?
+        let _ = c.dispatch(0)?
+        let end = host.dispatch(100)?
+        assert end.len() == 2 && !host.alive(resource)
+        let .Request { target, .. } = end[0] else { fail wlserver.Error.Protocol }
+        let .Released(released) = end[1] else { fail wlserver.Error.Protocol }
+        assert target == resource && released == resource
+        // A posted event flushes libwayland's queued delete_id before reuse.
+        host.send(marker,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(7),.Text("barrier")])?
+        host.flush()
+        assert c.dispatch(100)?.len() == 1
+        previous = .Some(resource)
+    }
+}
+
+// Header, uint and string length use 16 bytes. The remaining 4080
+// include a terminating NUL. Reject oversized messages without losing the peer.
+priv fn limits(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.Proxy, r: wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let body = ""
+    while body.len() < 4079 { body.push("x") }
+    let large = try c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(0),.Text("${body}x")])
+    assert large is .Err(wlgen.Error.Argument)
+    let oversized = try host.send(r,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(0),.Text("${body}x")])
+    assert oversized is .Err(wlserver.Error.Argument)
+    c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(1),.Text(body.clone())])?
+    let _ = c.dispatch(0)?
+    let batch = host.dispatch(100)?
+    assert batch.len() == 1
+    let .Request { target, args, .. } = batch[0] else { fail wlserver.Error.Protocol }
+    assert target == r && args[1] == wlserver.Value.Text(body.clone())
+    host.send(r,wlserver.demo_echo_v1_event_reply_opcode,args)?
+    host.flush()
+    let events = c.dispatch(100)?
+    assert events.len() == 1 && events[0].args[1] == wlgen.Value.Text(body)
+    // An fd occupies no inline bytes. The array has no NUL terminator.
+    let file = host.memory_file([1u8])?
+    let bytes: Vec<u8> = [7 for _ in 0..4080]
+    let too_many = bytes.clone()
+    too_many.push(0)
+    let over = try host.send(r,wlserver.demo_echo_v1_event_transferred_opcode,[.Object(r),.Array(too_many),.Fd(file)])
+    assert over is .Err(wlserver.Error.Argument)
+    host.send(r,wlserver.demo_echo_v1_event_transferred_opcode,[.Object(r),.Array(bytes.clone()),.Fd(file)])?
+    host.close_fd(file)?
+    host.flush()
+    let transferred = c.dispatch(100)?
+    assert transferred.len() == 1 && transferred[0].args[1] == wlgen.Value.Array(bytes)
+    let .Fd(received) = transferred[0].args[2] else { fail wlgen.Error.Protocol }
+    c.close_fd(received)?
+}
+
+priv fn run() needs { wlserver.Native, wlgen.Native, Poller } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    assert host.poll_fd() >= 0
+    shm(mut host)?
+    assert host.next_serial() != host.next_serial()
+    let invalid_timeout = try host.dispatch(2147483648u32)
+    assert invalid_timeout is .Err(wlserver.Error.Argument)
+    assert host.dispatch(1)?.is_empty()
+    let high = try host.publish(wlserver.demo_echo_v1_interface(),3)
+    assert high is .Err(wlserver.Error.Version)
+    let global = host.publish(wlserver.demo_echo_v1_interface(),2)?
+    let socket = host.listen_auto()?
+    let second = wlgen.Connection.open_named(socket)?
+    defer second.close()
+    let (proxy,r) = bind(mut host,mut second,2)?
+    queues(mut host,mut second,proxy,r)?
+    pressure(mut host,mut second,proxy)?
+    limits(mut host,mut second,proxy,r)?
+    let foreign = second.create_queue()?
+    let gone = check_first(mut host,socket,r,foreign)?
+    let batch = host.dispatch(100)?
+    assert batch.len() == 2
+    let releases: u32 = 0
+    let disconnected: u32 = 0
+    for ev in batch {
+        match ev {
+            .Released(obj) if obj == gone => releases += 1
+            .Disconnected(client) if client == gone.client => disconnected += 1
+            _ => fail wlserver.Error.Protocol
+        }
+    }
+    assert releases == 1 && disconnected == 1
+    let stale = try host.send(gone,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(3),.Text("gone")])
+    assert stale is .Err(wlserver.Error.Closed)
+    assert host.alive(r)
+    recycle(mut host,mut second,r)?
+    host.remove(global)?
+    let removed = try host.remove(global)
+    assert removed is .Err(wlserver.Error.Closed)
+    let child = host.spawn(r,wlserver.demo_echo_v1_event_child_opcode,[])?
+    host.send(child,wlserver.demo_child_v1_event_done_opcode,[.Uint(42)])?
+    assert !host.alive(child)
+    host.send(r,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(22),.Text("second")])?
+    host.flush()
+    let replies = second.dispatch(100)?
+    assert second.globals().is_empty() && replies.len() == 3
+    let .Object(obj) = replies[0].args[0] else { fail wlserver.Error.Protocol }
+    assert replies[1].source == obj && replies[1].args[0] == wlgen.Value.Uint(42)
+    assert replies[2].source == proxy && replies[2].args[0] == wlgen.Value.Uint(22)
+    host.destroy(r)?
+    assert !host.alive(r)
+    host.disconnect(r.client)?
+    assert host.has_pending()
+    let done = host.dispatch(0)?
+    assert done.len() == 3 && !host.has_pending()
+    let lost = try second.dispatch(100)
+    assert lost is .Err(.Transport)
+    let closed = try second.prepare_read()
+    assert closed is .Err(.Closed)
+    assert host.dispatch(0)?.is_empty()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    provide { wlserver.Native, wlgen.Native, Poller, TestSignal } {
+        run()?
+        reconnect()?
+        server_extensions()?
+    }
+    std.sys.Stdio.write_out("multi: client isolation, recycled IDs, disconnect and global removal verified\n")?
+}

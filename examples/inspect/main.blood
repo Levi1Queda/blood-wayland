@@ -1,0 +1,12 @@
+namespace inspect
+
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    provide { wlgen.Native } {
+        let conn = wlgen.Connection.open()?
+        defer conn.close()
+        let _ = conn.roundtrip(1500)?
+        for g in conn.globals() {
+            std.sys.Stdio.write_out("${g.id} ${g.name} v${g.version}\n")?
+        }
+    }
+}

@@ -1,0 +1,146 @@
+namespace wlserver
+
+// All callbacks run synchronously inside libwayland. Only owned snapshots
+// cross into the next Blood dispatch batch. Linux x86-64, offsets in words.
+// Queue: head, tail, failure, next token, closing, then the client listener.
+// Resource data: queue, token, client token, wire ID, version, schema.
+// Node: next, kind, detail, argc, resource snapshot (5), then (kind,value) pairs.
+priv const QUEUE_WORDS: u64 = 5
+priv const NODE: u64 = 9
+priv const CONNECT: u64 = 1
+priv const BIND: u64 = 2
+priv const REQUEST: u64 = 3
+priv const RELEASE: u64 = 4
+priv const DISCONNECT: u64 = 5
+priv const REJECT: u64 = 6
+priv const OBJECT: u64 = 111
+priv const STRING: u64 = 115
+priv const ARRAY: u64 = 97
+priv const FD: u64 = 104
+priv const NEW_ID: u64 = 110
+
+priv fn token(q: u64) -> u64 needs { Native } {
+    let id = load_word(q+24)+1
+    store_words(q+24,[id])
+    id
+}
+
+priv fn push(q: u64, node: u64) needs { Native } {
+    let tail = load_word(q+8)
+    if tail == 0 { store_words(q,[node,node]) }
+    else {
+        store_words(tail,[node])
+        store_words(q+8,[node])
+    }
+}
+
+priv fn notify(q: u64, kind: u64, detail: u64, data: u64) needs { Native } {
+    if load_word(q+32) != 0 { return }
+    let node = Native.calloc(NODE,8)
+    if node == 0 { store_words(q+16,[1u64]); return }
+    store_words(node+8,[kind,detail])
+    if data != 0 { let _ = Native.copy_raw(node+32,data+8,40) }
+    push(q,node)
+}
+
+priv fn free_node(node: u64) needs { Native } {
+    let n = load_word(node+24)
+    let data = load_words(node+NODE*8,n*2)
+    for i in 0..n {
+        let kind = data[2*i]
+        let value = data[2*i+1]
+        if kind == FD { let _ = Native.close_fd((value & 4294967295u64).to_i32()) }
+        if kind == STRING || kind == ARRAY || kind == OBJECT || kind == NEW_ID { Native.free(value) }
+    }
+    Native.free(node)
+}
+
+priv fn free_queue(q: u64) needs { Native } {
+    let node = load_word(q)
+    while node != 0 {
+        let next = load_word(node)
+        free_node(node)
+        node = next
+    }
+    Native.free(q)
+}
+
+priv fn snapshot(owner: u64, data: u64) -> Resource needs { Native } {
+    let words: [u64; 5] = [0; 5]
+    read_words(mut words,data)
+    Resource {
+        client: Client { owner, id: words[1] }
+        serial: words[0], id: words[2].to_u32(), version: words[3].to_u32(), schema: words[4]
+    }
+}
+
+priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
+    let words = load_words(node+NODE*8,count*2)
+    let args: Vec<Value> = []
+    errdefer {
+        // An earlier fd may have moved out of the node before a later
+        // string failed UTF-8 validation.
+        for arg in args {
+            if arg is .Fd(file) { let _ = try s.close_fd(file) }
+        }
+    }
+    for i in 0..count {
+        let kind = words[2*i]
+        let raw = words[2*i+1]
+        if kind == FD {
+            let file = adopt(mut s,(raw & 4294967295u64).to_i32())
+            store_words(node+(NODE+2*i)*8,[0u64])
+            args.push(.Fd(file))
+        } else if kind == OBJECT || kind == NEW_ID {
+            if raw == 0 { args.push(.Null) }
+            else { args.push(.Object(snapshot(s.opened,raw))) }
+        } else { args.push(decode_scalar(kind,raw)?) }
+    }
+    args
+}
+
+priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
+    let events: Vec<Event> = []
+    let rejected: Vec<Client> = []
+    let node = load_word(s.queue)
+    while node != 0 {
+        let h: [u64; 4] = [0; 4]
+        read_words(mut h,node)
+        let kind = h[1]
+        let detail = h[2]
+        if kind == READY {
+            let source = Source { owner: s.opened, id: detail }
+            events.push(.Ready { source, mask: load_word(node+32).to_u32() })
+        } else if kind == CONNECT || kind == DISCONNECT || kind == REJECT {
+            let client = Client { owner: s.opened, id: detail }
+            if kind == CONNECT { events.push(.Connected(client)) }
+            else if kind == REJECT { rejected.push(client) }
+            else { events.push(.Disconnected(client)) }
+        } else {
+            let target = snapshot(s.opened,node+32)
+            if kind == BIND {
+                let global = Global { owner: s.opened, index: detail }
+                events.push(.Bound { global, resource: target })
+            } else if kind == RELEASE { events.push(.Released(target)) }
+            else {
+                let valid = true
+                let args = decode_args(mut s,node,h[3]) catch {
+                    Error.Protocol => { valid = false; [] }
+                    reason => { fail reason }
+                }
+                if valid { events.push(.Request { target, opcode: detail.to_u32(), args: move args }) }
+                else { rejected.push(target.client) }
+            }
+        }
+        store_words(s.queue,[h[0]])
+        free_node(node)
+        node = h[0]
+    }
+    store_words(s.queue,[0u64,0u64])
+    // Disconnect only after unlinking the batch. Destruction callbacks
+    // append lifecycle events, and the peer may already have disconnected.
+    for client in rejected {
+        s.disconnect(client) catch { Error.Closed => { continue }, reason => { fail reason } }
+    }
+    events
+}

@@ -1,0 +1,30 @@
+namespace wlgen
+
+// Linux x86-64. A union wl_argument, a pointer and a size_t each occupy one word.
+pub extern service Native {
+    priv fn connect(name: u64) -> u64 = "wl_display_connect"
+    priv fn connect_fd(fd: i32) -> u64 = "wl_display_connect_to_fd"
+    priv fn disconnect(d: u64) = "wl_display_disconnect"
+    priv fn fd(d: u64) -> i32 = "wl_display_get_fd"
+    priv fn flush(d: u64) -> i32 fails { std.os.Errno } = "wl_display_flush"
+    priv fn prepare(d: u64) -> i32 fails { std.os.Errno } = "wl_display_prepare_read"
+    priv fn prepare_queue(d: u64, q: u64) -> i32 fails { std.os.Errno } = "wl_display_prepare_read_queue"
+    priv fn cancel(d: u64) = "wl_display_cancel_read"
+    priv fn read(d: u64) -> i32 = "wl_display_read_events"
+    priv fn pending(d: u64) -> i32 = "wl_display_dispatch_pending"
+    priv fn pending_queue(d: u64, q: u64) -> i32 = "wl_display_dispatch_queue_pending"
+    priv fn new_queue(d: u64) -> u64 = "wl_display_create_queue"
+    priv fn free_queue(q: u64) = "wl_event_queue_destroy"
+    priv fn set_queue(p: u64, q: u64) = "wl_proxy_set_queue"
+    priv fn display_error(d: u64) -> i32 = "wl_display_get_error"
+    priv fn protocol_error(d: u64, @ptr mut interface: [u64], @ptr mut id: [u32]) -> u32 = "wl_display_get_protocol_error"
+    priv fn poll(mut fds: std.os.PollBatch, count: u64, timeout: i32) -> i32 fails { std.os.Errno } = "poll"
+    priv fn destroy(p: u64) = "wl_proxy_destroy"
+    priv fn request(p: u64, op: u32, ty: u64, version: u32, flags: u32, @ptr args: [u64]) -> u64 = "wl_proxy_marshal_array_flags"
+    priv fn listen(p: u64, cb: std.ffi.CFn<fn(u64,u64,u32,u64,u64) -> i32>, data: u64, user: u64) -> i32 = "wl_proxy_add_dispatcher"
+    @c_symbol("wlgen_dispatch") priv fn callback() -> std.ffi.CFn<fn(u64,u64,u32,u64,u64) -> i32>
+    priv fn class_name(p: u64) -> u64 = "wl_proxy_get_class"
+    priv fn version(p: u64) -> u32 = "wl_proxy_get_version"
+    priv fn object_id(p: u64) -> u32 = "wl_proxy_get_id"
+    // @memory
+}

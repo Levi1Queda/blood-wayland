@@ -1,0 +1,126 @@
+namespace headless
+
+// A deliberately small compositor for the bundled sunset client. One toplevel,
+// one XRGB8888 buffer per pool, no input devices or physical display.
+priv struct Scene {
+    role: Option<wlserver.Resource> = .None
+    top: Option<wlserver.Resource> = .None
+    frame: Option<wlserver.Resource> = .None
+    file: Option<wlserver.Descriptor> = .None
+    layout: Option<wlserver.ShmBuffer> = .None
+    buffer: Option<wlserver.Resource> = .None
+    serial: u32 = 0
+    configured: bool = false
+    acknowledged: bool = false
+    presented: bool = false
+    attached: bool = false
+}
+
+priv const WIDTH: i32 = 640
+priv const HEIGHT: i32 = 360
+
+priv fn object(arg: wlserver.Value) -> wlserver.Resource fails { wlserver.Error } {
+    let .Object(r) = arg else { fail .Protocol }
+    r
+}
+
+priv fn commit(mut host: wlserver.Server, mut scene: Scene) needs { wlserver.Native } fails { wlserver.Error } {
+    let .Some(top) = scene.top else { fail .Protocol }
+    let .Some(role) = scene.role else { fail .Protocol }
+    if !scene.configured {
+        scene.serial = host.next_serial()
+        host.send(top,wlserver.xdg_toplevel_event_configure_opcode,[.Int(WIDTH),.Int(HEIGHT),.Array([])])?
+        host.send(role,wlserver.xdg_surface_event_configure_opcode,[.Uint(scene.serial)])?
+        scene.configured = true
+        return
+    }
+    if !scene.attached { return }
+    if scene.presented || !scene.acknowledged { fail .Protocol }
+    let .Some(callback) = scene.frame else { fail .Protocol }
+    let .Some(buffer) = scene.buffer else { fail .Protocol }
+    let .Some(file) = scene.file else { fail .Protocol }
+    // Check two pixels in the submitted memory, independently of the client.
+    let .Some(layout) = scene.layout else { fail .Protocol }
+    let pixel: [u8; 4] = [0; 4]
+    host.read_pixels(layout,0,0,mut pixel)?
+    if pixel[2] >= 120 { fail .Protocol }
+    host.read_pixels(layout,(WIDTH/2).to_u32(),149,mut pixel)?
+    if pixel[2] <= 220 || pixel[0] >= 190 { fail .Protocol }
+    host.close_fd(file)?
+    scene.file = .None
+    let time = ((std.perf.now_ns()/1000000) & 4294967295u64).to_u32()
+    host.send(callback,wlserver.wl_callback_event_done_opcode,[.Uint(time)])?
+    if host.alive(callback) { fail .Protocol }
+    host.send(buffer,wlserver.wl_buffer_event_release_opcode,[])?
+    host.send(top,wlserver.xdg_toplevel_event_close_opcode,[])?
+    scene.presented = true
+}
+
+priv fn handle(mut host: wlserver.Server, mut scene: Scene, target: wlserver.Resource, opcode: u32, args: Vec<wlserver.Value>) needs { wlserver.Native } fails { wlserver.Error } {
+    match host.interface_name(target)? {
+        "xdg_wm_base" if opcode == wlserver.xdg_wm_base_request_get_xdg_surface_opcode => {
+            scene.role = .Some(object(args[0])?)
+        }
+        "xdg_surface" if opcode == wlserver.xdg_surface_request_get_toplevel_opcode => {
+            scene.top = .Some(object(args[0])?)
+        }
+        "xdg_surface" if opcode == wlserver.xdg_surface_request_ack_configure_opcode => {
+            if args[0] != wlserver.Value.Uint(scene.serial) { fail .Protocol }
+            scene.acknowledged = true
+        }
+        "wl_shm" if opcode == wlserver.wl_shm_request_create_pool_opcode => {
+            let .Fd(fd) = args[1] else { fail .Protocol }
+            if args[2] != wlserver.Value.Int(WIDTH*HEIGHT*4) { fail .Protocol }
+            scene.file = .Some(fd)
+        }
+        "wl_shm_pool" if opcode == wlserver.wl_shm_pool_request_create_buffer_opcode => {
+            if args[1] != wlserver.Value.Int(0) || args[2] != wlserver.Value.Int(WIDTH)
+                || args[3] != wlserver.Value.Int(HEIGHT) || args[4] != wlserver.Value.Int(WIDTH*4)
+                || args[5] != wlserver.Value.Uint(wlserver.wl_shm_enum_format_entry_xrgb8888) { fail .Protocol }
+            let .Some(file) = scene.file else { fail .Protocol }
+            scene.layout = .Some(host.shm_buffer(file,WIDTH*HEIGHT*4,0,WIDTH,HEIGHT,WIDTH*4,wlserver.wl_shm_enum_format_entry_xrgb8888)?)
+            scene.buffer = .Some(object(args[0])?)
+        }
+        "wl_surface" if opcode == wlserver.wl_surface_request_attach_opcode => {
+            scene.attached = !(args[0] is .Null)
+            if scene.attached && scene.buffer != .Some(object(args[0])?) { fail .Protocol }
+        }
+        "wl_surface" if opcode == wlserver.wl_surface_request_frame_opcode => {
+            scene.frame = .Some(object(args[0])?)
+        }
+        "wl_surface" if opcode == wlserver.wl_surface_request_commit_opcode => commit(mut host,mut scene)?
+        _ => ()
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+        let _ = host.publish(wlserver.xdg_wm_base_interface(),1)?
+        let shm = host.publish(wlserver.wl_shm_interface(),1)?
+        let socket = host.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        let scene = Scene {}
+        let start = std.perf.now_ns()
+        while std.perf.now_ns()-start < 10000000000 {
+            for event in host.dispatch(500)? {
+                match event {
+                    .Bound { global, resource } if global == shm => {
+                        host.send(resource,wlserver.wl_shm_event_format_opcode,[.Uint(wlserver.wl_shm_enum_format_entry_xrgb8888)])?
+                    }
+                    .Request { target, opcode, args } => handle(mut host,mut scene,target,opcode,args)?
+                    .Disconnected(_) => {
+                        if !scene.presented || scene.attached { fail wlserver.Error.Protocol }
+                        std.sys.Stdio.write_out("Blood compositor: 640x360, SHM pixels and close verified\n")?
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            host.flush()
+        }
+        fail wlserver.Error.Timeout
+    }
+}

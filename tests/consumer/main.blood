@@ -1,0 +1,146 @@
+namespace client
+
+priv fn inspect(mut conn: wlgen.Connection) needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    let _ = conn.roundtrip(1500)?
+    for global in conn.globals() {
+        std.sys.Stdio.write_out("${global.name}\n")?
+        if global.name == "wl_compositor" {
+            let comp = conn.bind(global.id,wlgen.wl_compositor_interface(),3)?
+            assert comp.version == std.num.min(global.version,3u32)
+        }
+    }
+    let _ = conn.roundtrip(1500)?
+}
+
+priv fn echo(mut conn: wlgen.Connection, server: u32, ceiling: u32) needs { wlgen.Native } fails { wlgen.Error } {
+    if server == 0 {
+        let result = try conn.roundtrip(150)
+        assert result is .Err(.Timeout)
+        let retry = try conn.roundtrip(150)
+        assert retry is .Err(.Closed)
+        return
+    }
+    let _ = conn.roundtrip(1500)?
+    let catalog = conn.globals()
+    assert catalog.len() == 1
+    let id = catalog[0].id
+    let target = conn.bind(id,wlgen.demo_echo_v1_interface(),ceiling)?
+    assert target.version == std.num.min(server,ceiling)
+    let invalid_ctor = try conn.construct(target,wlgen.demo_echo_v1_request_destroy_opcode,[])
+    assert invalid_ctor is .Err(.Argument)
+    let clear = try conn.send(target,wlgen.demo_echo_v1_request_clear_opcode,[])
+    if target.version < 2 { assert clear is .Err(.Version) }
+    else { assert clear.is_ok() }
+    let bad = try conn.send(target,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(0)])
+    assert bad is .Err(.Argument)
+    let wrong = try conn.send(target,wlgen.demo_echo_v1_request_echo_opcode,[.Text(""),.Uint(1)])
+    assert wrong is .Err(.Argument)
+    let nul = try conn.send(target,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(3),.Text("bad\0text")])
+    assert nul is .Err(.Argument)
+    conn.send(target,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(1),.Text("água 🌊")])?
+    conn.send(target,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(2),.Text("segunda")])?
+    if target.version == 2 {
+        let bytes: Vec<u8> = [0,42,255,0,7]
+        let file = conn.memory_file(bytes)?
+        conn.send(target,wlgen.demo_echo_v1_request_transfer_opcode,[.Object(target),.Array(bytes),.Fd(file)])?
+        conn.close_fd(file)?
+        let other = conn.memory_file([1u8])?
+        let expired = try conn.send(target,wlgen.demo_echo_v1_request_transfer_opcode,[.Object(target),.Array([]),.Fd(file)])
+        assert expired is .Err(.Closed)
+        let stale = try conn.close_fd(file)
+        assert stale is .Err(.Closed)
+        conn.close_fd(other)?
+    }
+    let replies = conn.roundtrip(1500)?
+    if target.version == 2 { assert replies.len() == 5 }
+    else { assert replies.len() == 2 }
+    assert conn.globals().is_empty()
+    let missing = try conn.bind(id,wlgen.demo_echo_v1_interface(),ceiling)
+    assert missing is .Err(.MissingGlobal)
+    conn.send(target,wlgen.demo_echo_v1_request_destroy_opcode,[])?
+    let closed = try conn.send(target,wlgen.demo_echo_v1_request_destroy_opcode,[])
+    assert closed is .Err(.Closed)
+    let _ = conn.roundtrip(1500)?
+    if target.version == 2 {
+        assert replies[3].opcode == wlgen.demo_echo_v1_event_child_opcode
+        let .Object(child) = replies[3].args[0] else { fail .Protocol }
+        assert replies[4].source == child && replies[4].opcode == wlgen.demo_child_v1_event_done_opcode
+        assert replies[4].args[0] == wlgen.Value.Uint(42)
+        let dead = try conn.send(child,0,[])
+        assert dead is .Err(.Closed)
+        let ev = replies[2]
+        assert ev.opcode == wlgen.demo_echo_v1_event_transferred_opcode
+        assert ev.args[0] == wlgen.Value.Object(target)
+        assert ev.args[1] == wlgen.Value.Array([0,42,255,0,7])
+        let .Fd(file) = ev.args[2] else { fail .Protocol }
+        let data: Vec<u8> = [0,0,0,0,0]
+        assert conn.read_at(file,0,mut data)? == 5
+        assert data[2] == 88
+        let owned = conn.take_fd(file)?
+        let stale = try conn.close_fd(file)
+        assert stale is .Err(.Closed)
+        let again = conn.adopt_fd(move owned)
+        conn.close_fd(again)?
+    }
+    for i in 0..2 {
+        let r = replies[i]
+        assert r.source == target && r.opcode == wlgen.demo_echo_v1_event_reply_opcode
+        assert r.args.len() == 2
+        assert r.args[0] == wlgen.Value.Uint((i+1).to_u32())
+        assert r.args[1] == wlgen.Value.Text(if i == 0 { "água 🌊" } else { "segunda" })
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, wlgen.Error } {
+    provide { wlgen.Native } {
+        if (std.sys.Env.arg(1) ?? "") == "0" {
+            let rejected = wlgen.Connection.open_fd(std.os.from_raw(3))?
+            defer rejected.close()
+            let _ = rejected.roundtrip(1500)?
+            let target = rejected.bind(rejected.globals()[0].id,wlgen.demo_echo_v1_interface(),1)?
+            let expected = rejected.object_id(target)?
+            let result = try rejected.dispatch(1500)
+            assert result is .Err(.Protocol)
+            let .Some(detail) = rejected.protocol_error() else { fail wlgen.Error.Protocol }
+            assert detail.interface == "demo_echo_v1" && detail.id == expected && detail.code == 37
+            return 0
+        }
+        let conn = wlgen.Connection.open()?
+        defer conn.close()
+        if std.sys.Env.arg(0) is .Some(v) {
+            let server = if v == "0" { 0u32 } else if v == "1" { 1u32 } else { 2u32 }
+            let ceiling = if (std.sys.Env.arg(1) ?? "") == "1" { 1u32 } else { 2u32 }
+            echo(mut conn,server,ceiling)?
+        } else { inspect(mut conn)? }
+    }
+    0
+}
+
+test "global version and removal" {
+    let args: Vec<u64> = [7,1,4]
+    let .Some(g) = wlgen.wl_registry_event_global_decode(args) else { assert false; return }
+    assert g.arg_name == 7 && g.arg_version == 4
+    assert wlgen.wl_registry_event_global_remove_decode(args) is .None
+    let removed: Vec<u64> = [7]
+    let .Some(r) = wlgen.wl_registry_event_global_remove_decode(removed) else { assert false; return }
+    assert r.arg_name == g.arg_name
+}
+
+test "signed coordinates and constructor slots" {
+    let args = wlgen.wl_surface_request_damage_args(-1, -2147483647, 30, 40)
+    assert args[0] == 4294967295 && args[1] == 2147483649
+    let words: Vec<u64> = [4294967295,2147483648]
+    let .Some(v) = wlgen.wl_surface_event_preferred_buffer_scale_decode(words[0..1]) else { assert false; return }
+    assert v.arg_factor == -1
+    let bind = wlgen.wl_registry_request_bind_args(4,100,2)
+    assert bind.len() == 4 && bind[3] == 0
+}
+
+
+test "negotiation respects all three upper bounds" {
+    assert wlgen.negotiate(1,2,3)? == 1
+    assert wlgen.negotiate(4,2,3)? == 2
+    assert wlgen.negotiate(4,5,3)? == 3
+    let bad = try wlgen.negotiate(4,5,0)
+    assert bad is .Err(.Version)
+}

@@ -1,0 +1,173 @@
+namespace wlgen
+
+/// Fixed uses the signed 24.8 representation. Text is owned after dispatch.
+@derive(Show, Eq)
+pub enum Value { Uint(u32), Int(i32), Fixed(i32), Text(str), Array(Vec<u8>), Object(Proxy), Fd(Descriptor), Null }
+
+pub struct Global { pub id: u32, pub name: str, pub version: u32 }
+
+/// Generation-checked index into the connection. Local destruction invalidates it.
+@derive(Copy, Eq, Show)
+pub struct Proxy {
+    priv owner: u64
+    priv opened: u64
+    priv slot: u64
+    priv generation: u64
+    pub version: u32
+}
+
+pub struct Event {
+    pub source: Proxy
+    pub opcode: u32
+    pub args: Vec<Value>
+}
+
+@derive(Copy) priv struct Bound {
+    ptr: u64
+    handle: Proxy
+    schema: u64
+}
+
+pub linear struct Connection {
+    priv display: u64
+    priv opened: u64
+    priv registry: u64
+    priv queue: u64
+    priv globals: Vec<Global>
+    priv objects: Vec<Bound>
+    priv types: Tables
+    priv files: Vec<FileSlot>
+    priv queues: Vec<u64> = []
+    priv prepared: bool = false
+    priv failed: bool
+}
+
+pub fn Connection.open() -> Connection needs { Native } fails { Error } {
+    initialize(Native.connect(0))?
+}
+
+/// Connect to a named display in XDG_RUNTIME_DIR. libwayland still gives
+/// an inherited WAYLAND_SOCKET priority over an explicit name.
+pub fn Connection.open_named(name: str) -> Connection needs { Native } fails { Error } {
+    if name.is_empty() { fail .Argument }
+    let storage = Storage {}
+    defer release(storage)
+    initialize(Native.connect(put_text(mut storage,name)?))?
+}
+
+/// Consume an already connected Unix socket, including on connection failure.
+pub fn Connection.open_fd(move fd: std.os.Fd) -> Connection needs { Native } fails { Error } {
+    initialize(Native.connect_fd(std.os.into_raw(move fd)))?
+}
+
+priv fn initialize(d: u64) -> Connection needs { Native } fails { Error } {
+    if d == 0 { fail .Connect }
+    errdefer Native.disconnect(d)
+    let types = tables(protocol_interfaces())?
+    errdefer release(types.storage)
+    let desc = types.pointers[resolve(types,"wl_registry")?]
+    let r = Native.request(d,wl_display_request_get_registry_opcode,desc,wl_registry_version,0,wl_display_request_get_registry_args())
+    if r == 0 { fail .Transport }
+    errdefer Native.destroy(r)
+    let q = Native.calloc(HEADER,8)
+    if q == 0 { fail .Memory }
+    errdefer Native.free(q)
+    if Native.listen(r,Native.callback(),q,0) != 0 { fail .Transport }
+    Connection { types, files: [], display: d, opened: std.perf.now_ns(), registry: r, queue: q, globals: [], objects: [], failed: false }
+}
+
+pub fn Connection.close(move c: Connection) needs { Native } {
+    let Connection { display, registry, queue, objects, types, files, prepared, queues, .. } = move c
+    if prepared { Native.cancel(display) }
+    for obj in objects {
+        if obj.ptr != 0 { Native.destroy(obj.ptr) }
+    }
+    Native.destroy(registry)
+    clear_queue(queue)
+    for q in queues { Native.free_queue(q) }
+    Native.disconnect(display)
+    for f in files { if f.fd >= 0 { let _ = Native.close_fd(f.fd) } }
+    release(types.storage)
+}
+
+pub fn Connection.globals(c: Connection) -> Vec<Global> { c.globals.clone() }
+
+priv fn update(mut globals: Vec<Global>, op: u32, args: Vec<Value>) fails { Error } {
+    if args.is_empty() { fail .Protocol }
+    let .Uint(id) = args[0] else { fail .Protocol }
+    if op == wl_registry_event_global_remove_opcode {
+        globals.retain { g => g.id != id }
+    } else if op == wl_registry_event_global_opcode {
+        if args.len() != 3 { fail .Protocol }
+        let .Text(name) = args[1] else { fail .Protocol }
+        let .Uint(version) = args[2] else { fail .Protocol }
+        globals.push(Global { id, name: name.clone(), version })
+    } else { fail .Protocol }
+}
+
+priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } {
+    let events: Vec<Event> = []
+    let node = load_word(c.queue)
+    while node != 0 {
+        let h: [u64; 4] = [0; 4]
+        read_words(mut h,node)
+        let op = h[2].to_u32()
+        let args = decode(mut c,node,h[3])?
+        if h[1] == c.registry { update(mut c.globals,op,args)? }
+        else {
+            let handle = object_for(c,h[1])?
+            let obj = c.objects[handle.slot]
+            let api = c.types.schemas[obj.schema]
+            let index = op.to_u64()
+            if index >= api.events.len() || api.events[index].since > handle.version { fail .Protocol }
+            let terminal = api.events[index].destructor
+            events.push(Event { source: handle, opcode: op, args: move args })
+            if terminal {
+                Native.destroy(h[1])
+                c.objects[handle.slot].ptr = 0
+            }
+        }
+        let old = node
+        node = h[0]
+        store_words(c.queue,[node])
+        discard_node(old)
+    }
+    store_words(c.queue,[0u64,0u64])
+    events
+}
+
+/// Flush requests, dispatch through a sync barrier and return owned events.
+/// A failed barrier invalidates the connection. Call close even on failure.
+pub fn Connection.roundtrip(mut c: Connection, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    idle(c)?
+    errdefer c.failed = true
+    let desc = c.types.pointers[resolve(c.types,"wl_callback")?]
+    let callback = Native.request(c.display,wl_display_request_sync_opcode,desc,wl_callback_version,0,wl_display_request_sync_args())
+    if callback == 0 { fail .Transport }
+    defer Native.destroy(callback)
+    store_words(c.queue+16,[callback,0u64,0u64])
+    if Native.listen(callback,Native.callback(),c.queue,0) != 0 { fail .Transport }
+    defer store_words(c.queue+16,[0u64])
+    let deadline = std.perf.now_ns()+timeout_ms.to_u64()*1000000
+    while load_word(c.queue+24) == 0 {
+        if std.perf.now_ns() >= deadline { fail .Timeout }
+        pump(mut c,deadline)?
+    }
+    drain(mut c)?
+}
+
+/// The server, schema and caller must all support the selected version.
+pub fn negotiate(advertised: u32, schema: u32, ceiling: u32) -> u32 fails { Error } {
+    let v = std.num.min(advertised,std.num.min(schema,ceiling))
+    if v == 0 { fail .Version }
+    v
+}
+
+/// Dispatch one batch without a sync request. An idle timeout leaves the
+/// connection usable and returns an empty batch.
+pub fn Connection.dispatch(mut c: Connection, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    idle(c)?
+    errdefer c.failed = true
+    pump(mut c,std.perf.now_ns()+timeout_ms.to_u64()*1000000)?
+    drain(mut c)?
+}

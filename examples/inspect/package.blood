@@ -1,0 +1,5 @@
+Package {
+    name: "inspect"
+    entry: "inspect.main"
+    deps: [Dep { name: "wlgen", allow_ffi: true }]
+}

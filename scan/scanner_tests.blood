@@ -1,0 +1,134 @@
+namespace scan
+
+priv fn sample(body: str) -> str {
+    "<protocol name='demo'><interface name='probe' version='2'>$body</interface></protocol>"
+}
+
+test "separate opcodes, version and nullable signature" {
+    let text = generate(sample("<request name='a'/><event name='ok'/><request name='end' since='2' type='destructor'><arg name='type' type='string' allow-null='true'/></request>"))?
+    assert text.contains("probe_event_ok_opcode: u32 = 0u32")
+    assert text.contains("probe_request_end_opcode: u32 = 1u32")
+    assert text.contains("probe_request_end_signature: str = \"2?s\"")
+    assert text.contains("probe_request_end_destructor: bool = true")
+    assert text.contains("arg_type: u64")
+}
+
+test "dynamic new_id consumes interface and version" {
+    let text = generate(sample("<request name='bind'><arg name='name' type='uint'/><arg name='id' type='new_id'/></request>"))?
+    assert text.contains("signature: str = \"usun\"")
+    assert text.contains("arg_name.to_u64(), dynamic_interface, dynamic_version.to_u64(), 0")
+}
+
+test "enum, comments and quoted greater-than" {
+    let text = generate(sample("<!--ignore--><enum name='mode' bitfield='true'><entry name='2x' value='0xFF' summary='a > b'/></enum>"))?
+    assert text.contains("probe_enum_mode_is_bitfield: bool = true")
+    assert text.contains("entry_2x: u32 = 255u32")
+}
+
+test "reject invalid XML, unsupported declarations and unsafe identifiers" {
+    for s in ["", "<!DOCTYPE x>", "<!--", "<protocol name='x'>", sample("<event name='a'></request>"),
+        sample("<event name='x'/><event name='x'/>"), sample("<event name='bad-name'/>"),
+        sample("<enum name='x' bitfield='no'/>"), sample("<event name='a' since='3'/>"), sample("<event name='a'><arg name='x' type='bogus'/></event>"),
+        sample("<event name='a'><arg name='x' type='uint' allow-null='true'/></event>")] {
+        let result = try generate(s)
+        assert result is .Err(_)
+    }
+}
+
+test "all argument types and object references" {
+    let text = generate(sample("<event name='changed'><arg name='x' type='int'/><arg name='y' type='fixed'/><arg name='serial' type='uint'/><arg name='data' type='array'/><arg name='obj' type='object' interface='target' allow-null='true'/><arg name='name' type='string'/><arg name='fd' type='fd'/><arg name='child' type='new_id' interface='child'/></event>"))?
+    assert text.contains("signature: str = \"ifua?oshn\"")
+    assert text.contains("interfaces: str = \",,,,target,,,child\"")
+    assert text.contains("arg_fd: i32")
+    assert text.contains("words.len() != 8")
+}
+
+test "server receives numeric new_id and sends events" {
+    let xml = sample("<request name='bind'><arg name='id' type='new_id'/></request><event name='result'><arg name='serial' type='uint'/></event>")
+    let server = emit(xml,.Server)?
+    assert server.contains("probe_request_bind_decode")
+    assert server.contains("pub arg_id: u32")
+    assert server.contains("dynamic_version: (words[1]")
+    assert server.contains("probe_event_result_args(arg_serial: u32)")
+    assert server.contains("probe_interface() -> Interface")
+    assert !generate(xml)?.contains("-> Interface")
+}
+
+test "typed outgoing bindings keep low-level APIs and check target interfaces" {
+    let xml = sample("<enum name='mode'><entry name='fast' value='1'/></enum><request name='set'><arg name='mode' type='uint' enum='mode'/><arg name='label' type='string'/></request><request name='make'><arg name='id' type='new_id' interface='child'/></request><event name='changed'><arg name='serial' type='uint'/></event>")
+    let client = emit(xml,.Client)?
+    assert client.contains("pub enum probe_enum_mode_Type")
+    assert client.contains("pub fn probe_enum_mode_to_wire(value: probe_enum_mode_Type)")
+    assert client.contains("probe_request_set_args(arg_mode: u32, arg_label: u64)")
+    assert client.contains("pub fn probe_request_set_send(mut c: Connection, target: Proxy, arg_mode: probe_enum_mode_Type, move arg_label: str)")
+    assert client.contains("Value.Uint(probe_enum_mode_to_wire(arg_mode)), Value.Text(move arg_label)")
+    assert client.contains("if c.interface_name(target)? != \"probe\"")
+    assert client.contains("probe_event_changed_decode(words: [u64])")
+    assert client.contains("probe_request_make_construct(mut c: Connection, target: Proxy)")
+    let server = emit(xml,.Server)?
+    assert server.contains("pub fn probe_event_changed_send(mut s: Server, target: Resource, arg_serial: u32)")
+    assert server.contains("if s.interface_name(target)? != \"probe\"")
+    assert server.contains("probe_request_set_decode(words: [u64])")
+    let cross = "<protocol name='cross'><interface name='probe' version='1'><request name='set'><arg name='mode' type='uint' enum='other.mode'/></request></interface><interface name='other' version='1'><enum name='mode'><entry name='fast' value='1'/></enum></interface></protocol>"
+    let cross_bindings = emit(cross,.Client)?
+    assert cross_bindings.contains("arg_mode: other_enum_mode_Type")
+    assert cross_bindings.contains("other_enum_mode_to_wire(arg_mode)")
+}
+
+test "generated schema keeps each direction in opcode order" {
+    let xml = sample("<request name='first'/><event name='other'/><request name='last'/>")
+    let client = emit(xml,.Client)?
+    let a = client.find("Message { name: probe_request_first_name")?
+    let b = client.find("Message { name: probe_request_last_name")?
+    let c = client.find("Message { name: probe_event_other_name")?
+    assert a < b && b < c
+}
+
+test "catalog resolves cycles across files and rejects missing or duplicate interfaces" {
+    let a = sample("<request name='get'><arg name='id' type='new_id' interface='other'/></request>")
+    let b = "<protocol name='b'><interface name='other' version='1'><event name='parent'><arg name='p' type='object' interface='probe'/></event></interface></protocol>"
+    assert catalog([a.clone(),b])?.contains("other_interface()")
+    let missing = try catalog([a.clone()])
+    assert missing is .Err(_)
+    let dup = try catalog([a.clone(),a])
+    assert dup is .Err(_)
+}
+
+test "catalog resolves local and cross-file enum references" {
+    let a = "<protocol name='a'><interface name='first' version='1'><request name='set'><arg name='mode' type='uint' enum='shared.mode'/><arg name='local' type='int' enum='state'/></request><enum name='state'><entry name='ready' value='0'/></enum></interface></protocol>"
+    let b = "<protocol name='b'><interface name='shared' version='1'><enum name='mode'><entry name='fast' value='1'/></enum></interface></protocol>"
+    assert catalog([a.clone(),b])?.contains("first_interface()")
+    let missing = try catalog([a.clone()])
+    assert missing is .Err(_)
+    let malformed = "<protocol name='p'><interface name='i' version='1'><request name='set'><arg name='mode' type='uint' enum='a.b.c'/></request></interface></protocol>"
+    let bad_ref = try catalog([malformed])
+    assert bad_ref is .Err(_)
+}
+
+test "preserve protocol notice text in generated comments" {
+    let xml = "<protocol name='p'><copyright>A &amp; B\r\n&lt;x&gt; &quot;hi&quot; &apos;y&apos; &amp;lt;</copyright><interface name='i' version='1'><request name='a'/></interface></protocol>"
+    for mode in [Mode.Raw,Mode.Client,Mode.Server] {
+        let text = emit(xml,mode)?
+        assert text.contains("// A & B\n// <x> \"hi\" 'y' &lt;\nnamespace wlgen")
+    }
+}
+
+test "XML declaration permits XML whitespace after xml" {
+    let body = sample("<request name='ping'/>")
+    for sep in [" ", "\t", "\n", "\r\n"] {
+        assert generate("<?xml${sep}version='1.0'?>$body")? == generate(body)?
+    }
+    let wrong = try generate("<?xmlfoo version='1.0'?>$body")
+    assert wrong is .Err(_)
+}
+
+test "literal CDATA and numeric copyright references" {
+    let xml = "<protocol name='demo'><copyright>&#169; &#x1F30A; <![CDATA[&amp; <A>]]></copyright><interface name='probe' version='1'><description summary='test'><![CDATA[<not a tag>]]></description><request name='ping'/></interface></protocol>"
+    let output = generate(xml)?
+    assert output.contains("// © 🌊 &amp; <A>\nnamespace wlgen")
+    assert output.contains("probe_request_ping_opcode")
+    for bad in ["&#0;", "&#xD800;", "&#1114112;", "&unknown;", "<![CDATA[open"] {
+        let result = try generate("<protocol name='p'><copyright>$bad</copyright><interface name='i' version='1'><request name='a'/></interface></protocol>")
+        assert result is .Err(_)
+    }
+}

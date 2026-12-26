@@ -1,0 +1,114 @@
+namespace wlgen
+
+// A callback cannot borrow the caller's stack. Queue one owned copy of each
+// event until dispatch returns. Header words: head, tail, sync proxy, done, error.
+// Node words: next, proxy, opcode, argument count, then (type, value) pairs.
+priv const HEADER: u64 = 5
+priv const NODE: u64 = 4
+priv const STRING: u64 = 115
+priv const ARRAY: u64 = 97
+priv const OBJECT: u64 = 111
+priv const FD: u64 = 104
+priv const NEW_ID: u64 = 110
+
+priv fn discard_node(node: u64) needs { Native } {
+    let n = load_word(node+24)
+    let data = load_words(node+NODE*8,n*2)
+    for i in 0..n {
+        let kind = data[i*2]
+        if kind == STRING || kind == ARRAY { Native.free(data[i*2+1]) }
+        if kind == NEW_ID && data[i*2+1] != 0 { Native.destroy(data[i*2+1]) }
+        if kind == FD { let _ = Native.close_fd((data[i*2+1] & 4294967295u64).to_i32()) }
+    }
+    Native.free(node)
+}
+
+priv fn clear_queue(queue: u64) needs { Native } {
+    let node = load_word(queue)
+    while node != 0 {
+        let next = load_word(node)
+        discard_node(node)
+        node = next
+    }
+    Native.free(queue)
+}
+
+priv fn enqueue(queue: u64, proxy: u64, opcode: u32, msg: u64, args: u64) needs { Native } fails { Error } {
+    let header: [u64; 5] = [0; 5]
+    read_words(mut header,queue)
+    if proxy == header[2] {
+        store_words(queue+24,[1u64])
+        return
+    }
+    let sig = read_text(load_word(msg+8))?
+    let kinds = arguments(sig).replace("?","")
+    let words = load_words(args,kinds.len())
+    let node = Native.calloc(NODE+2*kinds.len(),8)
+    if node == 0 {
+        for i in 0..kinds.len() {
+            if kinds.byte(i).to_u64() == NEW_ID && words[i] != 0 { Native.destroy(words[i]) }
+            if kinds.byte(i).to_u64() == FD { let _ = Native.close_fd((words[i] & 4294967295u64).to_i32()) }
+        }
+        fail .Memory
+    }
+    store_words(node,[0u64,proxy,opcode.to_u64(),kinds.len()])
+    // Own all descriptors and new objects before any fallible deep copy.
+    for i in 0..kinds.len() {
+        let kind = kinds.byte(i).to_u64()
+        if kind == FD || kind == NEW_ID { store_words(node+(NODE+2*i)*8,[kind,words[i]]) }
+    }
+    errdefer discard_node(node)
+    for i in 0..kinds.len() {
+        let kind = kinds.byte(i).to_u64()
+        let value = words[i]
+        if kind == FD { continue }
+        if kind == NEW_ID {
+            // The child can receive messages in this same dispatch batch.
+            if value == 0 || Native.listen(value,Native.callback(),queue,0) != 0 { fail .Protocol }
+            continue
+        }
+        value = copy_scalar(kind,value)?
+        store_words(node+(NODE+2*i)*8,[kind,value])
+    }
+    if header[1] == 0 { store_words(queue,[node,node]) }
+    else {
+        store_words(header[1],[node])
+        store_words(queue+8,[node])
+    }
+}
+
+@c_fn("wlgen_dispatch")
+priv fn receive(queue: u64, proxy: u64, opcode: u32, msg: u64, args: u64) -> i32 needs { Native } {
+    let result = try enqueue(queue,proxy,opcode,msg,args)
+    if result.is_err() {
+        store_words(queue+32,[1u64])
+        return -1
+    }
+    0
+}
+
+priv fn decode(mut c: Connection, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
+    let data = load_words(node+NODE*8,count*2)
+    let args: Vec<Value> = []
+    for i in 0..count {
+        let kind = data[2*i]
+        let raw = data[2*i+1]
+        let bits = raw & 4294967295u64
+        if kind == FD {
+            let file = adopt(mut c,bits.to_i32())
+            // The slot now owns the descriptor, so node cleanup must skip it.
+            store_words(node+(NODE+2*i)*8,[0u64])
+            args.push(.Fd(file))
+        } else if kind == NEW_ID {
+            let name = read_text(Native.class_name(raw))?
+            let schema = resolve(c.types,name)?
+            let handle = remember(mut c,raw,schema,Native.version(raw))
+            store_words(node+(NODE+2*i)*8,[0u64])
+            args.push(.Object(handle))
+        } else if kind == OBJECT {
+            if raw == 0 { args.push(.Null) }
+            else { args.push(.Object(object_for(c,raw)?)) }
+        } else { args.push(decode_scalar(kind,raw)?) }
+    }
+    args
+}

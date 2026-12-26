@@ -1,0 +1,141 @@
+namespace wlgen
+
+@derive(Copy, Show, Eq)
+pub enum Error { Connect, Memory, Transport, Timeout, Protocol, MissingGlobal, Unsupported, Version, Argument, Closed }
+
+priv struct Message {
+    name: str
+    signature: str
+    refs: str
+    since: u32
+    destructor: bool
+}
+
+/// Generated protocol metadata, with separate opcode spaces in XML order.
+pub struct Interface {
+    priv name: str
+    priv version: u32
+    priv requests: Vec<Message>
+    priv events: Vec<Message>
+}
+
+// Fixed-size ABI fields need no heap-backed Vec. Copy only initialized bytes.
+priv fn read_words(mut data: [u64], p: u64) needs { Native } {
+    if data.len > 0 { let _ = Native.copy(mut data,p,data.len*8) }
+}
+
+priv fn load_word(p: u64) -> u64 needs { Native } {
+    let data: [u64; 1] = [0]
+    read_words(mut data,p)
+    data[0]
+}
+
+priv fn load_words(p: u64, n: u64) -> Vec<u64> needs { Native } {
+    let v: Vec<u64> = [0 for _ in 0..n]
+    read_words(mut v,p)
+    v
+}
+
+priv fn store_words(p: u64, data: [u64]) needs { Native } {
+    let _ = Native.write(p,data,data.len()*8)
+}
+
+priv fn read_text(p: u64) -> str needs { Native } fails { Error } {
+    let n = Native.length(p)
+    let bytes: Vec<u8> = [0 for _ in 0..n]
+    if n > 0 { let _ = Native.read_bytes(mut bytes,p,n) }
+    std.text.from_utf8(bytes) catch { _ => { fail .Protocol } }
+}
+
+// The libwayland dispatcher retains the table and its strings past the call.
+// Never lend it addresses of temporary Blood vectors.
+priv struct Storage { blocks: Vec<u64> = [] }
+
+priv fn allocate(mut s: Storage, n: u64) -> u64 needs { Native } fails { Error } {
+    let p = Native.calloc(1,n)
+    if p == 0 { fail .Memory }
+    s.blocks.push(p)
+    p
+}
+
+priv fn put_text(mut s: Storage, value: str) -> u64 needs { Native } fails { Error } {
+    if value.contains("\0") { fail .Argument }
+    let p = allocate(mut s,value.len()+1)?
+    if !value.is_empty() { let _ = Native.write_bytes(p,std.bytes.of_str(value),value.len()) }
+    p
+}
+
+priv fn release(s: Storage) needs { Native } {
+    for p in s.blocks { Native.free(p) }
+}
+
+// Drop the version prefix but retain nullable markers until encoding.
+priv fn arguments(signature: str) -> str {
+    let start: u64 = 0
+    while start < signature.len() && signature.byte(start) >= 48 && signature.byte(start) <= 57 { start += 1 }
+    signature[start..signature.len()].clone()
+}
+
+priv struct Tables {
+    schemas: Vec<Interface>
+    names: Map<str,u64>
+    pointers: Vec<u64>
+    storage: Storage
+}
+
+priv fn messages(mut s: Storage, rows: Vec<Message>, names: Map<str,u64>, pointers: Vec<u64>) -> u64 needs { Native } fails { Error } {
+    if rows.is_empty() { return 0 }
+    let base = allocate(mut s,rows.len()*24)?
+    for i in 0..rows.len() {
+        let m = rows[i]
+        let count = arguments(m.signature).replace("?","").len()
+        let types = if count == 0 { 0u64 } else { allocate(mut s,count*8)? }
+        if !m.refs.is_empty() {
+            let refs = m.refs.split(",")
+            if refs.len() != count { fail .Protocol }
+            for k in 0..count {
+                if refs[k].is_empty() { continue }
+                let index = names.get(refs[k]) catch { _ => { fail .Protocol } }
+                store_words(types+k*8,[pointers[index]])
+            }
+        }
+        let name = put_text(mut s,m.name)?
+        let sig = put_text(mut s,m.signature)?
+        store_words(base+i*24,[name,sig,types])
+    }
+    base
+}
+
+// Allocate stable addresses first. Methods can reference later interfaces
+// and other XML files, including cycles such as wl_surface / wl_output.
+priv fn tables(move schemas: Vec<Interface>) -> Tables needs { Native } fails { Error } {
+    let storage = Storage {}
+    errdefer release(storage)
+    let names: Map<str,u64> = Map.new()
+    let pointers: Vec<u64> = []
+    for api in schemas {
+        if names.contains(api.name) { fail .Protocol }
+        names.insert(api.name.clone(),pointers.len())
+        // Reserve two private words after the 40-byte wl_interface. The
+        // server uses these to find the schema and destructor flags in callbacks.
+        pointers.push(allocate(mut storage,56)?)
+    }
+    for i in 0..schemas.len() {
+        let api = schemas[i]
+        let name = put_text(mut storage,api.name)?
+        let requests = messages(mut storage,api.requests,names,pointers)?
+        let events = messages(mut storage,api.events,names,pointers)?
+        // wl_interface has adjacent int fields, a pointer and a padded int.
+        let counts = api.version.to_u64() | (api.requests.len() << 32)
+        store_words(pointers[i],[name,counts,requests,api.events.len(),events])
+    }
+    Tables { schemas, names, pointers, storage }
+}
+
+priv fn array_word(mut s: Storage, bytes: Vec<u8>) -> u64 needs { Native } fails { Error } {
+    let p = allocate(mut s,24)?
+    let data = allocate(mut s,std.num.max(bytes.len(),1u64))?
+    if !bytes.is_empty() { let _ = Native.write_bytes(data,bytes,bytes.len()) }
+    store_words(p,[bytes.len(),bytes.len(),data])
+    p
+}

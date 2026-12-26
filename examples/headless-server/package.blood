@@ -1,0 +1,5 @@
+Package {
+    name: "headless"
+    entry: "headless.main"
+    deps: [Dep { name: "wlserver", allow_ffi: true }]
+}

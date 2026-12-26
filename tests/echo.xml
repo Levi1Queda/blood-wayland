@@ -1,0 +1,26 @@
+<protocol name="demo">
+  <interface name="demo_echo_v1" version="2">
+    <request name="echo"><arg name="serial" type="uint"/><arg name="text" type="string"/></request>
+    <request name="destroy" type="destructor"/>
+    <event name="reply"><arg name="serial" type="uint"/><arg name="text" type="string"/></event>
+    <request name="clear" since="2"/>
+    <request name="transfer" since="2">
+      <arg name="source" type="object" interface="demo_echo_v1"/>
+      <arg name="payload" type="array"/>
+      <arg name="handle" type="fd"/>
+    </request>
+    <event name="transferred" since="2">
+      <arg name="source" type="object" interface="demo_echo_v1"/>
+      <arg name="payload" type="array"/>
+      <arg name="handle" type="fd"/>
+    </event>
+    <event name="child" since="2">
+      <arg name="child" type="new_id" interface="demo_child_v1"/>
+    </event>
+  </interface>
+  <interface name="demo_child_v1" version="2">
+    <event name="done" type="destructor">
+      <arg name="value" type="uint"/>
+    </event>
+  </interface>
+</protocol>

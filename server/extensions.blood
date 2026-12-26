@@ -1,0 +1,128 @@
+namespace wlserver
+
+@derive(Copy, Eq, Show)
+pub struct Credentials { pub pid: i32, pub uid: u32, pub gid: u32 }
+
+pub fn Server.credentials(s: Server, client: Client) -> Credentials needs { Native } fails { Error } {
+    let peer = peer_ptr(s,client)?
+    let pid: [i32; 1] = [0]
+    let uid: [u32; 1] = [0]
+    let gid: [u32; 1] = [0]
+    Native.credentials(peer,mut pid,mut uid,mut gid)
+    Credentials { pid: pid[0], uid: uid[0], gid: gid[0] }
+}
+
+@c_fn("wlserver_global_filter")
+priv fn visible(peer: u64, global: u64, q: u64) -> bool needs { Native } {
+    let data = Native.global_data(global)
+    if data == 0 || load_word(data) != q { return false }
+    let allowed = load_word(data+24)
+    let client = Native.data(peer)
+    allowed == 0 || (client != 0 && load_word(client+8) == allowed)
+}
+
+pub fn Server.post_error(mut s: Server, r: Resource, code: u32, message: str) needs { Native } fails { Error } {
+    let ptr = resource_ptr(s,r)?
+    let storage = Storage {}
+    defer release(storage)
+    Native.post_error(ptr,code,c"%s",put_text(mut storage,message)?)
+}
+
+pub const READABLE: u32 = 1
+pub const WRITABLE: u32 = 2
+pub const HANGUP: u32 = 4
+pub const IO_ERROR: u32 = 8
+priv const READY: u64 = 7
+
+@derive(Copy, Show, Eq)
+pub struct Source { priv owner: u64, priv id: u64 }
+@derive(Copy, Eq)
+priv enum Kind { Timer, Signal(i32), Fd }
+@derive(Copy)
+priv struct Registration { ptr: u64, data: u64, kind: Kind, id: u64 }
+
+priv fn ready(data: u64, mask: u32) -> i32 needs { Native } {
+    let q = load_word(data)
+    let node = Native.calloc(NODE,8)
+    if node == 0 { store_words(q+16,[1u64]); return 0 }
+    store_words(node+8,[READY,load_word(data+8),0u64,mask.to_u64()])
+    push(q,node)
+    0
+}
+
+@c_fn("wlserver_timer")
+priv fn timer_ready(data: u64) -> i32 needs { Native } { ready(data,0) }
+@c_fn("wlserver_signal")
+priv fn signal_ready(_number: i32, data: u64) -> i32 needs { Native } { ready(data,0) }
+@c_fn("wlserver_fd")
+priv fn fd_ready(_fd: i32, mask: u32, data: u64) -> i32 needs { Native } { ready(data,mask) }
+
+priv fn register(mut s: Server, kind: Kind, fd: i32, mask: u32) -> Source needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    let slot = s.sources.len()
+    for i in 0..s.sources.len() {
+        let row = s.sources[i]
+        if row.ptr == 0 { slot = i }
+        else if kind is .Signal(_) && row.kind == kind { fail .Argument }
+    }
+    let data = Native.calloc(2,8)
+    if data == 0 { fail .Memory }
+    errdefer Native.free(data)
+    let id = token(s.queue)
+    store_words(data,[s.queue,id])
+    let events = Native.event_loop(s.display)
+    let ptr = match kind {
+        .Timer => Native.add_timer(events,Native.timer_callback(),data)
+        .Signal(n) => Native.add_signal(events,n,Native.signal_callback(),data)
+        .Fd => Native.add_fd(events,fd,mask,Native.fd_callback(),data)
+    }
+    if ptr == 0 { fail .Transport }
+    let row = Registration { ptr, data, kind, id }
+    if slot == s.sources.len() { s.sources.push(row) } else { s.sources[slot] = row }
+    Source { owner: s.opened, id }
+}
+
+pub fn Server.add_timer(mut s: Server) -> Source needs { Native } fails { Error } {
+    register(mut s,.Timer,0,0)?
+}
+
+pub fn Server.add_signal(mut s: Server, n: i32) -> Source needs { Native } fails { Error } {
+    if n <= 0 || n > 64 || n == 9 || n == 19 || n == 32 || n == 33 { fail .Argument }
+    register(mut s,.Signal(n),0,0)?
+}
+
+pub fn Server.add_fd(mut s: Server, fd: i32, mask: u32) -> Source needs { Native } fails { Error } {
+    if fd < 0 || mask > 3 { fail .Argument }
+    register(mut s,.Fd,fd,mask)?
+}
+
+priv fn source_slot(s: Server, source: Source) -> u64 fails { Error } {
+    if s.failed || s.opened != source.owner { fail .Closed }
+    for i in 0..s.sources.len() {
+        if s.sources[i].ptr != 0 && s.sources[i].id == source.id { return i }
+    }
+    fail .Closed
+}
+
+pub fn Server.update_timer(mut s: Server, source: Source, ms: u32) needs { Native } fails { Error } {
+    let row = s.sources[source_slot(s,source)?]
+    if row.kind != .Timer || ms > 2147483647 { fail .Argument }
+    if Native.timer_update(row.ptr,ms.to_i32()) < 0 { fail .Transport }
+}
+
+pub fn Server.update_fd(mut s: Server, source: Source, mask: u32) needs { Native } fails { Error } {
+    let row = s.sources[source_slot(s,source)?]
+    if row.kind != .Fd || mask > 3 { fail .Argument }
+    if Native.fd_update(row.ptr,mask) < 0 { fail .Transport }
+}
+
+priv fn unregister(row: Registration) needs { Native } {
+    let _ = Native.source_remove(row.ptr)
+    Native.free(row.data)
+}
+
+pub fn Server.remove_source(mut s: Server, source: Source) needs { Native } fails { Error } {
+    let slot = source_slot(s,source)?
+    unregister(s.sources[slot])
+    s.sources[slot].ptr = 0
+}

@@ -1,0 +1,56 @@
+namespace wlgen
+
+// WL_MAX_MESSAGE_SIZE in wayland-util.h, including the 8-byte header.
+// Count string terminators and padding. FDs are passed out of band.
+priv const MAX_MESSAGE_BYTES: u64 = 4096
+
+priv fn check_size(kinds: str, args: Vec<Value>) fails { Error } {
+    let size: u64 = 8
+    for kind in kinds.chars() {
+        if kind != '?' && kind != 'h' { size += 4 }
+    }
+    for arg in args {
+        match arg {
+            .Text(text) => size += ((text.len()+4)/4)*4
+            .Array(data) => size += ((data.len()+3)/4)*4
+            _ => ()
+        }
+    }
+    if size > MAX_MESSAGE_BYTES { fail .Argument }
+}
+
+priv fn encode(c: Connection, client: u64, mut s: Storage, message: Message, args: Vec<Value>) -> Vec<u64> needs { Native } fails { Error } {
+    let kinds = arguments(message.signature)
+    check_size(kinds,args)?
+    let refs = message.refs.split(",")
+    let words: Vec<u64> = []
+    let nullable = false
+    let index: u64 = 0
+    for kind in kinds.chars() {
+        if kind == '?' { nullable = true; continue }
+        if kind == 'n' {
+            // A typed constructor reserves a slot outside the caller’s arguments.
+            words.push(0)
+            continue
+        }
+        if index >= args.len() { fail .Argument }
+        match args[index] {
+            .Uint(n) if kind == 'u' => words.push(n.to_u64())
+            .Int(n) if kind == 'i' => words.push((n.to_i64()+4294967296i64).to_u64() & 4294967295u64)
+            .Fixed(n) if kind == 'f' => words.push((n.to_i64()+4294967296i64).to_u64() & 4294967295u64)
+            .Text(text) if kind == 's' => words.push(put_text(mut s,text)?)
+            .Array(bytes) if kind == 'a' => words.push(array_word(mut s,bytes)?)
+            .Fd(file) if kind == 'h' => words.push(file_number(c,file)?.to_u64())
+            .Object(other) if kind == 'o' => {
+                words.push(wire_object(c,client,other,refs[words.len()])?)
+            }
+            .Null if nullable => words.push(0)
+            _ => fail .Argument
+        }
+        index += 1
+        nullable = false
+    }
+    if index != args.len() { fail .Argument }
+    if words.is_empty() { words.push(0) }
+    words
+}

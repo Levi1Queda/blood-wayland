@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64, blood-wayland]
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Report preinstalled toolchain
+        run: |
+          blood --version | grep -F 'blood 0.0.23 (#304e45c1,'
+          test "$(pkg-config --modversion wayland-client)" = 1.26.0
+          test "$(pkg-config --modversion wayland-server)" = 1.26.0
+          test "$(pkg-config --modversion wayland-protocols)" = 1.50
+          git --version
+          cc --version | head -n 1
+          wayland-scanner --version
+          pkg-config --modversion wayland-client
+          pkg-config --modversion wayland-server
+          pkg-config --modversion wayland-protocols
+
+      - name: Run offline SDK verification
+        run: tests/verify.sh
+
+      - name: Check all protocols and optimized examples
+        run: BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release
+
+      - name: Verify reproducible local Git distribution
+        run: scripts/test-distribution.sh

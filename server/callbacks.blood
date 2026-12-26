@@ -1,0 +1,112 @@
+namespace wlserver
+
+@c_fn("wlserver_connect")
+priv fn connected(listener: u64, peer: u64) needs { Native } {
+    let q = listener-QUEUE_WORDS*8
+    let data = Native.calloc(2,8)
+    if data == 0 { Native.no_memory(peer); return }
+    let id = token(q)
+    store_words(data,[q,id])
+    Native.set_data(peer,data,Native.disconnected())
+    notify(q,CONNECT,id,0)
+}
+
+@c_fn("wlserver_disconnect")
+priv fn disconnected(data: u64) needs { Native } {
+    let d: [u64; 2] = [0; 2]
+    read_words(mut d,data)
+    notify(d[0],DISCONNECT,d[1],0)
+    Native.free(data)
+}
+
+// Register before returning to libwayland. A pipelined client can reference
+// the new object immediately, even before Server.dispatch returns.
+priv fn install(peer: u64, ty: u64, version: u32, id: u32) -> u64 needs { Native } fails { Error } {
+    let state = Native.data(peer)
+    if state == 0 { fail .Memory }
+    let client: [u64; 2] = [0; 2]
+    read_words(mut client,state)
+    let q = client[0]
+    let data = Native.calloc(6,8)
+    if data == 0 { fail .Memory }
+    let r = Native.resource(peer,ty,version.to_i32(),id)
+    if r == 0 { Native.free(data); fail .Memory }
+    store_words(data,[q,token(q),client[1],Native.object_id(r).to_u64(),version.to_u64(),load_word(ty+40)])
+    Native.listen(r,Native.dispatcher(),q,data,Native.released())
+    r
+}
+
+@c_fn("wlserver_bind")
+priv fn bound(peer: u64, context: u64, version: u32, id: u32) needs { Native } {
+    let config: [u64; 3] = [0; 3]
+    read_words(mut config,context)
+    let result = try install(peer,config[1],version,id)
+    if result is .Ok(r) { notify(config[0],BIND,config[2],Native.resource_data(r)) }
+    else { Native.no_memory(peer) }
+}
+
+@c_fn("wlserver_release")
+priv fn released(r: u64) needs { Native } {
+    let data = Native.resource_data(r)
+    notify(load_word(data),RELEASE,0,data)
+    Native.free(data)
+}
+
+priv fn object_copy(q: u64, peer: u64, r: u64) -> u64 needs { Native } fails { Error } {
+    if r == 0 { return 0 }
+    if Native.owner(r) != peer || Native.ours(r,Native.resource_type(r),q) == 0 { fail .Argument }
+    let copy = Native.calloc(5,8)
+    if copy == 0 { fail .Memory }
+    let _ = Native.copy_raw(copy,Native.resource_data(r)+8,40)
+    copy
+}
+
+priv fn capture(q: u64, r: u64, op: u32, msg: u64, args: u64) needs { Native } fails { Error } {
+    let m: [u64; 3] = [0; 3]
+    read_words(mut m,msg)
+    let kinds = arguments(read_text(m[1])?).replace("?","")
+    let words = load_words(args,kinds.len())
+    let node = Native.calloc(NODE+2*kinds.len(),8)
+    if node == 0 {
+        for i in 0..kinds.len() {
+            if kinds.byte(i).to_u64() == FD { let _ = Native.close_fd((words[i] & 4294967295u64).to_i32()) }
+        }
+        fail .Memory
+    }
+    store_words(node+8,[REQUEST,op.to_u64(),kinds.len()])
+    let data = Native.resource_data(r)
+    let _ = Native.copy_raw(node+32,data+8,40)
+    // Capture every fd first so error cleanup also covers later arguments.
+    for i in 0..kinds.len() {
+        if kinds.byte(i).to_u64() == FD { store_words(node+(NODE+2*i)*8,[FD,words[i]]) }
+    }
+    errdefer free_node(node)
+    let peer = Native.owner(r)
+    for i in 0..kinds.len() {
+        let kind = kinds.byte(i).to_u64()
+        if kind == FD { continue }
+        let value = words[i]
+        if kind == NEW_ID {
+            let ty = load_word(m[2]+i*8)
+            if ty == 0 { fail .Unsupported }
+            value = install(peer,ty,load_word(data+32).to_u32(),(value & 4294967295u64).to_u32())?
+        }
+        if kind == OBJECT || kind == NEW_ID { value = object_copy(q,peer,value)? }
+        else { value = copy_scalar(kind,value)? }
+        store_words(node+(NODE+2*i)*8,[kind,value])
+    }
+    push(q,node)
+    let flags = load_word(Native.resource_type(r)+48)
+    if load_word(flags+op.to_u64()*8) != 0 { Native.release(r) }
+}
+
+@c_fn("wlserver_request")
+priv fn receive(q: u64, r: u64, op: u32, msg: u64, args: u64) -> i32 needs { Native } {
+    let result = try capture(q,r,op,msg,args)
+    if result is .Err(reason) {
+        if reason == Error.Memory { Native.no_memory(Native.owner(r)) }
+        else { notify(q,REJECT,load_word(Native.resource_data(r)+16),0) }
+        return -1
+    }
+    0
+}

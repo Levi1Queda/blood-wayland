@@ -1,0 +1,43 @@
+namespace wlgen
+
+// Copy pointer arguments while the callback still owns the wire message.
+// Stored arrays have a one-word byte count followed by their contents.
+priv fn copy_scalar(kind: u64, raw: u64) -> u64 needs { Native } fails { Error } {
+    if raw == 0 { return 0 }
+    if kind == ARRAY {
+        let a: [u64; 3] = [0; 3]
+        read_words(mut a,raw)
+        if a[0] > 65535 || (a[0] != 0 && a[2] == 0) { fail .Protocol }
+        let ptr = Native.calloc(1,8+a[0])
+        if ptr == 0 { fail .Memory }
+        store_words(ptr,[a[0]])
+        if a[0] != 0 { let _ = Native.copy_raw(ptr+8,a[2],a[0]) }
+        return ptr
+    }
+    if kind == STRING {
+        let ptr = Native.dup(raw)
+        if ptr == 0 { fail .Memory }
+        return ptr
+    }
+    raw
+}
+
+priv fn decode_scalar(kind: u64, raw: u64) -> Value needs { Native } fails { Error } {
+    if kind == ARRAY {
+        if raw == 0 { return .Null }
+        let size = load_word(raw)
+        let bytes: Vec<u8> = [0 for _ in 0..size]
+        if size != 0 { let _ = Native.read_bytes(mut bytes,raw+8,size) }
+        return .Array(move bytes)
+    }
+    if kind == STRING {
+        if raw == 0 { return .Null }
+        return .Text(read_text(raw)?)
+    }
+    let bits = raw & 4294967295u64
+    let signed = ((bits ^ 2147483648u64).to_i64() - 2147483648i64).to_i32()
+    if kind == 117 { return .Uint(bits.to_u32()) }
+    if kind == 105 { return .Int(signed) }
+    if kind == 102 { return .Fixed(signed) }
+    fail .Protocol
+}

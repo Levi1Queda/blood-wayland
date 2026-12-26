@@ -1,0 +1,5 @@
+Package {
+    name: "window"
+    entry: "window.main"
+    deps: [Dep { name: "wlgen", allow_ffi: true }]
+}
