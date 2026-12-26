@@ -10,23 +10,38 @@ permissions:
 
 jobs:
   verify:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, blood-wayland]
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora@sha256:a902c83c2c6880bc8db135c12e27e16e201ece0a80e56dcf62f8803ae8540552
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 45
     steps:
+      - name: Install build tools in Fedora 45
+        run: |
+          dnf install -y --setopt=install_weak_deps=False git-core clang lld gcc pkgconf-pkg-config \
+            wayland-devel wayland-protocols-devel gawk diffutils findutils tar gzip
+          archive=blood-0.0.23-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.23/$archive"
+          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $archive" | sha256sum -c -
+          mkdir -p /opt/blood
+          tar -xzf "$archive" -C /opt/blood
+          rm "$archive"
+          echo /opt/blood >> "$GITHUB_PATH"
+
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Report preinstalled toolchain
+      - name: Verify toolchain
         run: |
           blood --version | grep -F 'blood 0.0.23 (#304e45c1,'
           test "$(pkg-config --modversion wayland-client)" = 1.26.0
           test "$(pkg-config --modversion wayland-server)" = 1.26.0
           test "$(pkg-config --modversion wayland-protocols)" = 1.50
           git --version
-          cc --version | head -n 1
+          cc --version | sed -n '1p'
           wayland-scanner --version
           pkg-config --modversion wayland-client
           pkg-config --modversion wayland-server

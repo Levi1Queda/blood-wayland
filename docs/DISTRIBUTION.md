@@ -63,10 +63,6 @@ Git commit identity and timestamps are fixed for reproducibility. `SOURCE_DATE_E
 
 The callback grants are derived in the distribution check from `@c_symbol` declarations in the package templates. This includes `wlserver_global_filter`, `wlserver_timer`, `wlserver_signal`, and `wlserver_fd`; keep a consumer's list in sync when the package exports change.
 
-## CI
+## Continuous integration
 
-`.github/workflows/ci.yml` runs development and uncached full release verification plus `scripts/test-distribution.sh` without accessing a desktop session. The workflow installs no packages. Its runner must already have Blood 0.0.23, Git, Bash, `pkg-config`, a C compiler, `wayland-scanner`, and the Wayland client/server and protocol development files. The tested reference environment is Fedora Linux x86-64 with libwayland 1.26.0 and wayland-protocols 1.50.
-
-The job uses a self-hosted runner labeled `blood-wayland`. Treat that runner as trusted build infrastructure. Pull requests from forks are skipped so untrusted code cannot run on it; use an isolated, disposable runner if fork PR verification is needed. The workflow does not run the optional `--live` or `--headless` checks.
-
-The distribution check exports the same core, echo, and xdg-shell package inputs twice, compares both full commit IDs, then creates a clean consumer pinned to those revisions and runs lock, check, lint, an optimized build and a private registry exchange. It needs no display and does not rely on `tests/multi` or its poll FFI setup. `tests/verify.sh` separately checks and builds real consumers against the generated packages.
+[GitHub Actions](../.github/workflows/ci.yml) uses a disposable Fedora 45 container on a GitHub-hosted x86-64 runner. It verifies the Blood 0.0.23 download against a pinned SHA-256 digest and checks the Wayland library and protocol versions. The workflow runs the [offline development and release suites](TESTING.md) and the Git distribution test. Neither test needs a desktop session.
