@@ -38,3 +38,5 @@ tests/interop.sh /path/to/bwl
 Run `tests/compare.sh` to measure all four combinations of Blood and C clients and servers. Each pair exchanges 1,024 warmup requests and 8,192 timed requests over a private socket. The client checks each reply. The script reports the minimum, median and maximum time per echo across seven runs for batches of one and 32.
 
 Compare runs on the same hardware under similar load. These timings measure protocol overhead and scheduling. Rendering runs outside this benchmark.
+
+`tests/bench.sh` groups the reproducible sections: `echo` runs the comparison above, and `scanner` times generation over the installed 60-file corpus. Set `BENCH_CPU=8` to pin both to one logical CPU. The current baseline is in [December 2026](perf/2026-12-26.md).
