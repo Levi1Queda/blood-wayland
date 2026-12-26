@@ -22,7 +22,7 @@ priv fn check_size(kinds: str, args: Vec<Value>) fails { Error } {
 priv fn encode(c: Connection, client: u64, mut s: Storage, message: Message, args: Vec<Value>) -> Vec<u64> needs { Native } fails { Error } {
     let kinds = arguments(message.signature)
     check_size(kinds,args)?
-    let refs = message.refs.split(",")
+    let refs = if kinds.contains("o") { message.refs.split(",") } else { [] }
     let words: Vec<u64> = []
     let nullable = false
     let index: u64 = 0

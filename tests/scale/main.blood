@@ -1,0 +1,140 @@
+namespace scale
+
+priv extern service Sockets {
+    fn pair(domain: i32, flags: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 = "socketpair"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+priv const BATCH: u32 = 32
+priv const ECHOES: u32 = 8192
+priv const AF_UNIX: i32 = 1
+priv const SOCK_STREAM_CLOEXEC: i32 = 524289
+
+priv fn bind_many(mut host: wlserver.Server, mut c: wlgen.Connection, count: u64) -> Vec<wlgen.Proxy> needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let globals = c.globals()
+    if globals.len() != 1 { fail wlgen.Error.MissingGlobal }
+    let proxies: Vec<wlgen.Proxy> = Vec.with_capacity(count)
+    while proxies.len() < count {
+        let size = std.num.min(BATCH.to_u64(),count-proxies.len())
+        for _ in 0..size {
+            proxies.push(c.bind(globals[0].id,wlgen.demo_echo_v1_interface(),2)?)
+        }
+        assert c.flush()?
+        let bound = host.dispatch(500)?
+        assert bound.len() == size
+        for e in bound { assert e is .Bound { .. } }
+    }
+    proxies
+}
+
+priv fn destroy_many(mut host: wlserver.Server, mut c: wlgen.Connection, proxies: [wlgen.Proxy]) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let sent: u64 = 0
+    let destroyed: u64 = 0
+    while sent < proxies.len() {
+        let end = std.num.min(sent+BATCH.to_u64(),proxies.len())
+        for i in sent..end { c.send(proxies[i],wlgen.demo_echo_v1_request_destroy_opcode,[])? }
+        sent = end
+        assert c.flush()?
+        while destroyed < sent {
+            let events = host.dispatch(500)?
+            if events.is_empty() { fail wlserver.Error.Transport }
+            for e in events { if e is .Released(_) { destroyed += 1 } }
+        }
+        assert destroyed == sent
+        host.flush()
+        assert c.dispatch(0)?.is_empty()
+    }
+}
+
+// Drive both ends from one thread. The newest proxy receives the replies.
+priv fn echo(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.Proxy, count: u32) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let sent: u32 = 0
+    let answered: u32 = 0
+    let received: u32 = 0
+    while sent < count {
+        for _ in 0..BATCH {
+            sent += 1
+            c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(sent),.Text("wayland")])?
+        }
+        assert c.flush()?
+        while answered < sent {
+            let requests = host.dispatch(500)?
+            if requests.is_empty() { fail wlserver.Error.Transport }
+            for request in requests {
+                let .Request { target, opcode, args } = request else { fail wlserver.Error.Protocol }
+                answered += 1
+                assert answered <= sent && opcode == wlserver.demo_echo_v1_request_echo_opcode
+                assert args[0] == wlserver.Value.Uint(answered) && args[1] == wlserver.Value.Text("wayland")
+                host.send(target,wlserver.demo_echo_v1_event_reply_opcode,args)?
+            }
+        }
+        host.flush()
+        while received < sent {
+            let replies = c.dispatch(500)?
+            if replies.is_empty() { fail wlgen.Error.Timeout }
+            for reply in replies {
+                received += 1
+                assert received <= sent && reply.source == proxy && reply.opcode == wlgen.demo_echo_v1_event_reply_opcode
+                assert reply.args[0] == wlgen.Value.Uint(received) && reply.args[1] == wlgen.Value.Text("wayland")
+            }
+        }
+    }
+}
+
+priv fn resident_kib() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, wlgen.Error } {
+    let status = std.sys.Fs.read_text("/proc/self/status")?
+    for line in status.lines() {
+        if line.starts_with("VmRSS:") {
+            return std.num.parse_u64(line.replace("VmRSS:","").replace("kB","").trim())?
+        }
+    }
+    fail wlgen.Error.Unsupported
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { wlserver.Error, wlgen.Error, std.sys.IoError, std.Malformed, std.Overflow } {
+    let clients = std.num.parse_u64(std.sys.Env.arg(0) ?? "1")?
+    let objects = std.num.parse_u64(std.sys.Env.arg(1) ?? "1")?
+    if clients < 1 || clients > 256 || objects < 1 || objects > 10000 { fail wlgen.Error.Argument }
+    provide { wlserver.Native, wlgen.Native, Sockets } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let _ = host.publish(wlserver.demo_echo_v1_interface(),2)?
+        let idle: Vec<i32> = Vec.with_capacity(clients-1)
+        defer { for i in 0..idle.len() { let _ = Sockets.close(idle[i]) } }
+        for _ in 1..clients {
+            // Keep the peer side idle while the server owns its socket.
+            let fds: [i32; 2] = [-1; 2]
+            if Sockets.pair(AF_UNIX,SOCK_STREAM_CLOEXEC,0,mut fds) != 0 { fail wlserver.Error.Transport }
+            idle.push(fds[0])
+            let _ = host.attach(std.os.from_raw(fds[1]))?
+        }
+        assert host.dispatch(0)?.len() == clients-1
+        let c = wlgen.Connection.open_named(host.listen_auto()?)?
+        defer c.close()
+        assert c.flush()?
+        let _ = host.dispatch(500)?
+        let _ = host.dispatch(500)?
+        host.flush()
+        let _ = c.dispatch(500)?
+
+        let bind_at = std.perf.now_ns()
+        let proxies = bind_many(mut host,mut c,objects)?
+        let bind_ns = std.perf.now_ns()-bind_at
+        let proxy = proxies[objects-1]
+        echo(mut host,mut c,proxy,1024)?
+        let alloc_at = std.perf.heap_allocs()
+        let bytes_at = std.perf.heap_bytes()
+        let copies_at = std.perf.buffer_copies()
+        let start = std.perf.now_ns()
+        echo(mut host,mut c,proxy,ECHOES)?
+        let elapsed = std.perf.now_ns()-start
+        let allocs = std.perf.heap_allocs()-alloc_at
+        let bytes = std.perf.heap_bytes()-bytes_at
+        let copies = std.perf.buffer_copies()-copies_at
+        let rss = resident_kib()?
+        let destroy_at = std.perf.now_ns()
+        destroy_many(mut host,mut c,proxies)?
+        let destroy_ns = std.perf.now_ns()-destroy_at
+        std.sys.Stdio.write_out("$clients\t$objects\t$bind_ns\t$elapsed\t$allocs\t$bytes\t$copies\t$rss\t$destroy_ns\n")?
+    }
+}

@@ -76,7 +76,7 @@ priv fn snapshot(owner: u64, data: u64) -> Resource needs { Native } {
 
 priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
     let words = load_words(node+NODE*8,count*2)
-    let args: Vec<Value> = []
+    let args: Vec<Value> = Vec.with_capacity(count)
     errdefer {
         // An earlier fd may have moved out of the node before a later
         // string failed UTF-8 validation.

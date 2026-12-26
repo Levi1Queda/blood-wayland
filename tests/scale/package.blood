@@ -1,0 +1,9 @@
+Package {
+    name: "scale"
+    entry: "scale.main"
+    ffi: Ffi { symbols: ["socketpair", "close"] }
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlserver", allow_ffi: true }
+    ]
+}

@@ -89,7 +89,7 @@ priv fn receive(queue: u64, proxy: u64, opcode: u32, msg: u64, args: u64) -> i32
 
 priv fn decode(mut c: Connection, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
     let data = load_words(node+NODE*8,count*2)
-    let args: Vec<Value> = []
+    let args: Vec<Value> = Vec.with_capacity(count)
     for i in 0..count {
         let kind = data[2*i]
         let raw = data[2*i+1]

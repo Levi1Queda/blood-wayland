@@ -13,7 +13,7 @@ pin=${BENCH_CPU:-}
 prefix=()
 if [[ -n $pin ]]; then prefix=(taskset -c "$pin"); fi
 
-echo "blood $(blood --version)"
+blood --version
 echo "cc $(cc --version | sed -n '1p')"
 echo "cpu $(lscpu | awk -F: '/Model name/ {sub(/^ +/,"",$2); print $2; exit}')"
 echo "blood-wayland $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -23,6 +23,37 @@ run_echo() {
     echo
     echo "=== B1 echo latency (microseconds per checked echo) ==="
     "${prefix[@]}" timeout 300 ./tests/compare.sh
+}
+
+run_scale() {
+    local mode=$1
+    local dir="$tmp/scale-build"
+    mkdir "$dir"
+    (cd scan && blood build scan.main --release -o "$dir/wl-scan")
+    WL_SCAN="$dir/wl-scan" ./assemble.sh "$dir/wlgen" tests/echo.xml
+    WL_SCAN="$dir/wl-scan" ./assemble.sh --server "$dir/wlserver" tests/echo.xml
+    cp -r tests/scale "$dir/scale"
+    (
+        cd "$dir"
+        echo 'Workspace { members: ["wlgen","wlserver","scale"] }' > workspace.blood
+        blood pkg lock
+        mkdir -m700 runtime
+        export XDG_RUNTIME_DIR="$dir/runtime"
+        if [[ $mode == alloc ]]; then
+            "${prefix[@]}" timeout 180 blood profile scale.main --alloc --release --limit 20 --no-checksum -- 1 1
+            exit
+        fi
+        blood build scale.main --release -o ./sample
+        client_counts=(1 8 64 256 1 1)
+        object_counts=(1 1 1 1 1000 10000)
+        printf 'clients\tobjects\tbind_ns\techo_ns_8192\tallocs\talloc_bytes\tcopies\trss_kib\tdestroy_ns\n'
+        for round in {0..6}; do
+            for offset in "${!client_counts[@]}"; do
+                i=$(( (round + offset) % ${#client_counts[@]} ))
+                "${prefix[@]}" timeout -k 2 20 ./sample "${client_counts[i]}" "${object_counts[i]}"
+            done
+        done
+    )
 }
 
 run_scanner() {
@@ -53,6 +84,7 @@ run_scanner() {
 for section in "${sections[@]}"; do
     case $section in
         echo) run_echo ;;
+        scale|alloc) run_scale "$section" ;;
         scanner) run_scanner ;;
         *) echo "unknown section: $section" >&2; exit 2 ;;
     esac
