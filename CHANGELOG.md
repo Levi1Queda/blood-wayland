@@ -10,9 +10,9 @@ First public developer preview.
 
 - Blood scanner for Wayland protocol XML with raw, `--client` and `--server` modes, cross-file enum and interface catalog, and deterministic output. Verified against `wayland-scanner` for 60 XML files, 191 interfaces, 928 messages and 59 notices.
 - Typed outgoing calls and typed decoders for incoming client events and server requests, with version, argument shape, object interface, client ownership and descriptor-slot checks. Low-level ABI builders and decoders remain available.
-- `wlgen` client package: registry and bind, generation-checked proxies, phase-version negotiation, native queues, external poll integration (`prepare_read`, `flush`, `read_events`, `cancel_read`, `dispatch_pending`), protocol error details, descriptors and checked SHM helpers.
+- `wlgen` client package: registry and bind, generation-checked proxies, version negotiation, native queues, external poll integration (`prepare_read`, `flush`, `read_events`, `cancel_read`, `dispatch_pending`), protocol error details, descriptors and checked SHM helpers.
 - `wlserver` server package: multiple clients, socket pairs, automatic socket naming, globals, private per-client globals, peer credentials, protocol errors, timer/signal/fd sources and resource generations. Each package links system libwayland directly and ships zero C sources.
-- Shared memory helpers for XRGB8888 and ARGB8888 buffers, and linux-dmabuf v1 format table encoding/decoding and tranche index resolution.
+- Shared memory helpers for XRGB8888 and ARGB8888 buffers, and linux-dmabuf v1 format tables with sealed server descriptors and tranche index resolution.
 - Local Git distribution with reproducible revisions and pinned consumer manifests; examples for a headless xdg-shell window, echo client/server, registry inspection and a poll loop.
 - Verification suite with independent C reference peers, multi-client fault isolation, 10,000 bind/destroy cycles, 128 reconnects under a low descriptor limit, AddressSanitizer runs and an optional interoperability test against bwl.
 - Reproducible GitHub Actions CI in a disposable Fedora 45 container.

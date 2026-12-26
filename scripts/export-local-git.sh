@@ -87,7 +87,12 @@ wlserver_rev=$(commit_package wlserver)
     printf 'wlserver %s\n' "$wlserver_rev"
 } > "$staging/REVISIONS.txt"
 
-mv -- "$staging" "$output"
+mv -Tn -- "$staging" "$output"
+# Some versions of mv exit successfully when --no-clobber skips a move.
+if [[ -d $staging ]]; then
+    echo "output already exists: $output" >&2
+    exit 1
+fi
 staging=
 trap - EXIT
 printf 'Local Git packages created at %s\n' "$output"

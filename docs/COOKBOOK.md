@@ -1,6 +1,6 @@
 # Cookbook
 
-Short recipes for common tasks. The complete programs in this guide are extracted from the Markdown and built by `tests/verify.sh --release` against pinned package revisions. Run the assembly steps from [the echo guide](ECHO.md) first.
+Short recipes for common tasks. `tests/verify.sh` builds the three complete programs against pinned package revisions and runs the echo pair on a private socket. Run the assembly steps from [the echo guide](ECHO.md) first.
 
 ## List globals and bind one
 
@@ -29,7 +29,7 @@ Use the [registry inspector](../examples/inspect/main.blood) to query a live ses
 
 ## Send a typed request and decode the reply
 
-The generated send helper checks the target interface and argument types. The typed decoder validates the event and releases the batch reference only after it is parsed. Close proxies with their generated destructor when done.
+The generated send helper checks the target interface and argument types. The typed decoder borrows the event and returns owned copies of its text and arrays. Use the generated destructor when the protocol provides one.
 
 ```blood
 namespace cookbook_client
@@ -108,7 +108,7 @@ Point the assembler at the XML on both sides. The core protocol is included auto
 ./assemble.sh --server ./wlserver tests/echo.xml
 ```
 
-Use `--catalog` output from the assembler to connect references between files. Interfaces must be unique across the input set. The [echo guide](ECHO.md) walks through the full pair, and [bindings](BINDINGS.md) covers enums, constructors, nullable objects and low-level helpers.
+The assembler generates `catalog.blood` to connect references between files. Interfaces must be unique across the input set. The [echo guide](ECHO.md) walks through the full pair, and [bindings](BINDINGS.md) covers enums, constructors, nullable objects and low-level helpers.
 
 ## Integrate an external poll loop
 

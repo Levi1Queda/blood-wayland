@@ -1,8 +1,12 @@
 namespace multi
 
+priv extern service TableSeals {
+    fn get(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl"
+}
+
 // Exercise the real v4 feedback protocol without opening a render node.
 // Device bytes and format preferences are test data, not GPU capabilities.
-priv fn feedback() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+priv fn feedback() needs { wlserver.Native, wlgen.Native, TableSeals } fails { wlserver.Error, wlgen.Error } {
     let host = wlserver.Server.open()?
     defer host.close()
     let _ = host.publish(wlserver.zwp_linux_dmabuf_v1_interface(),4)?
@@ -48,7 +52,11 @@ priv fn feedback() needs { wlserver.Native, wlgen.Native } fails { wlserver.Erro
     let oversized = try c.read_dmabuf_table(arg_fd,1048592)
     assert invalid is .Err(.Protocol) && truncated is .Err(.Transport) && oversized is .Err(.Unsupported)
     let rows = c.read_dmabuf_table(arg_fd,arg_size)?
-    c.close_fd(arg_fd)?
+    let raw = std.os.into_raw(c.take_fd(arg_fd)?)
+    let received = c.adopt_fd(std.os.from_raw(raw))
+    let seals = TableSeals.get(raw,1034,0) // F_GET_SEALS
+    c.close_fd(received)?
+    assert seals >= 0 && (seals & 15) == 15
     assert rows.len() == 2 && rows[1].modifier == 0xFEDCBA9876543210u64
     let (hi,lo) = rows[1].parts()
     assert hi == 0xFEDCBA98 && lo == 0x76543210

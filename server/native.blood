@@ -42,6 +42,7 @@ pub extern service Native {
     priv fn fd_update(source: u64, mask: u32) -> i32 = "wl_event_source_fd_update"
     priv fn timer_update(source: u64, delay: i32) -> i32 = "wl_event_source_timer_update"
     priv fn source_remove(source: u64) -> i32 = "wl_event_source_remove"
+    priv fn fcntl(fd: i32, cmd: i32, ...flags: i32) -> i32 = "fcntl"
     @c_symbol("wlserver_connect") priv fn connected() -> std.ffi.CFn<fn(u64,u64) -> ()>
     @c_symbol("wlserver_disconnect") priv fn disconnected() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("wlserver_bind") priv fn binder() -> std.ffi.CFn<fn(u64,u64,u32,u32) -> ()>

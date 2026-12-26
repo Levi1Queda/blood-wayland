@@ -180,7 +180,7 @@ priv fn run() needs { wlserver.Native, wlgen.Native, Poller } fails { wlserver.E
 }
 
 pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
-    provide { wlserver.Native, wlgen.Native, Poller, TestSignal } {
+    provide { wlserver.Native, wlgen.Native, Poller, TestSignal, TableSeals } {
         run()?
         reconnect()?
         server_extensions()?

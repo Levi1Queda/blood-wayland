@@ -115,7 +115,7 @@ build_consumer() (
         echo "Package {"
         echo "    name: \"$name\""
         echo "    entry: \"$name.main\""
-        if [[ $name == multi ]]; then echo '    ffi: Ffi { symbols: ["poll","raise"] }'; fi
+        if [[ $name == multi ]]; then echo '    ffi: Ffi { symbols: ["poll","raise","fcntl"] }'; fi
         echo "    deps: ["
         if [[ $4 == client || $4 == both ]]; then
             cat <<END

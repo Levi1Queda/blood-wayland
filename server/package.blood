@@ -31,7 +31,7 @@ Package {
             "wlserver_signal",
             "wlserver_fd",
             "calloc", "free", "memcpy", "strdup", "strlen",
-            "memfd_create", "pread", "pwrite", "close"
+            "memfd_create", "pread", "pwrite", "close", "fcntl"
         ]
         linux: Link { libs: ["wayland-server"] }
     }

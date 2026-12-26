@@ -49,25 +49,37 @@ pub fn Connection.close_fd(mut c: Connection, file: Descriptor) needs { Native }
     if Native.close_fd(fd) != 0 { fail .Transport }
 }
 
-/// A seekable, close-on-exec Linux memfd populated before it is shared.
-pub fn Connection.memory_file(mut c: Connection, data: [u8]) -> Descriptor needs { Native } fails { Error } {
-    if c.failed { fail .Closed }
-    let fd = Native.memfd(c"blood-wayland",1)
+priv const MEMFD_CLOEXEC: u32 = 1
+
+priv fn create_memory_file(data: [u8], flags: u32) -> i32 needs { Native } fails { Error } {
+    let fd = Native.memfd(c"blood-wayland",MEMFD_CLOEXEC | flags)
     if fd < 0 { fail .Memory }
     errdefer { let _ = Native.close_fd(fd) }
     let done: u64 = 0
     while done < data.len() {
-        let n = Native.write_at(fd,data[done..data.len()],data.len()-done,done)
-        if n <= 0 { fail .Transport }
-        done += n.to_u64()
+        match try Native.write_at(fd,data[done..data.len()],data.len()-done,done) {
+            .Ok(n) if n > 0 => done += n.to_u64()
+            .Err(e) if e.code == std.os.EINTR => continue
+            _ => fail .Transport
+        }
     }
-    adopt(mut c,fd)
+    fd
+}
+
+/// A seekable, close-on-exec Linux memfd populated before it is shared.
+pub fn Connection.memory_file(mut c: Connection, data: [u8]) -> Descriptor needs { Native } fails { Error } {
+    if c.failed { fail .Closed }
+    adopt(mut c,create_memory_file(data,0)?)
 }
 
 pub fn Connection.read_at(c: Connection, file: Descriptor, offset: u64, mut bytes: [u8]) -> u64 needs { Native } fails { Error } {
     let fd = file_number(c,file)?
     if bytes.len() == 0 { return 0 }
-    let n = Native.read_at(fd,mut bytes,bytes.len(),offset)
-    if n < 0 { fail .Transport }
-    n.to_u64()
+    loop {
+        match try Native.read_at(fd,mut bytes,bytes.len(),offset) {
+            .Ok(n) => return n.to_u64()
+            .Err(e) if e.code == std.os.EINTR => continue
+            _ => fail .Transport
+        }
+    }
 }

@@ -6,7 +6,7 @@ A table is an array of 16-byte entries: a `u32` fourcc, 4 bytes of padding and a
 
 ## Server side
 
-`Server.dmabuf_table` encodes a slice of `DmabufFormat` into a fresh read-only file and returns `(Descriptor, u32)` with the descriptor and byte size. Pass them to `zwp_linux_dmabuf_feedback_v1_event_format_table_send`, then close your copy of the descriptor. Do not modify the file after announcements.
+`Server.dmabuf_table` encodes a slice of `DmabufFormat` into a fresh file sealed against writes, growth and truncation. It returns `(Descriptor, u32)` with the descriptor and byte size. Pass them to `zwp_linux_dmabuf_feedback_v1_event_format_table_send`, then close your copy of the descriptor.
 
 `dmabuf_indices` encodes the `u16` indices for a `tranche_formats` event and rejects out-of-range indices.
 

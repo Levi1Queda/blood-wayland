@@ -11,25 +11,25 @@ blood-wayland is a developer preview during the Blood 0.x series. The SDK stays 
 
 ## Pinning
 
-Depend on an exact revision, never on the moving branch. Resolve the release tag to its commit with `git rev-parse v0.1.0` and pin that ID, as described in [distribution](DISTRIBUTION.md):
+Clone the SDK tag and [export the generated packages](DISTRIBUTION.md#use-a-release). Pin each dependency to its package commit from `REVISIONS.txt`:
 
 ```blood
 Dep {
     name: "wlgen",
     source: .Git {
-        url: "file:///path/to/blood-wayland/wlgen",
-        rev: "<revision from the release tag>"
+        url: "file:///tmp/blood-wayland-packages/wlgen",
+        rev: "<wlgen revision from REVISIONS.txt>"
     },
     allow_ffi: true,
     allow_callbacks: ["wlgen_dispatch"]
 }
 ```
 
-Generated packages are produced from protocol XML by `assemble.sh` and `scripts/export-local-git.sh`. A release tag identifies the scanner, runtime templates and documentation; it does not bundle protocol XML files or libwayland. Record the Blood, libwayland, wayland-protocols and XML revisions alongside the SDK tag when reproducing a build.
+The SDK tag identifies the scanner, runtime templates and documentation. Use `git rev-parse 'v0.1.0^{commit}'` in the SDK checkout to record its commit. Also record the Blood, libwayland, wayland-protocols and XML revisions when reproducing a build.
 
 ## Compatibility
 
-The tested baseline is Linux x86-64 little-endian with the Blood and libwayland versions listed in [TESTING](TESTING.md). Newer official Blood releases are tested in a separate CI job before the pinned compiler is updated. Unsupported platforms and compositors are not covered by a compatibility claim until tested.
+The tested baseline is Linux x86-64 little-endian with the Blood and libwayland versions listed in [TESTING](TESTING.md). Validate each newer compiler in a separate checkout before updating the pin.
 
 ## Before 1.0
 

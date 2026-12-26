@@ -1,16 +1,25 @@
 namespace wlserver
 
-/// Create a fresh format_table file. Send the returned handle and byte size,
-/// then close the handle. Never mutate the contents after publication.
+priv const MEMFD_ALLOW_SEALING: u32 = 2
+priv const ADD_SEALS: i32 = 1033
+// F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
+priv const FORMAT_TABLE_SEALS: i32 = 15
+
+/// Create a fresh, sealed format_table file. Send the returned handle and
+/// byte size, then close the handle.
 pub fn Server.dmabuf_table(mut s: Server, formats: [DmabufFormat]) -> (Descriptor,u32) needs { Native } fails { Error } {
     if formats.len() > FORMAT_LIMIT { fail .Argument }
+    if s.failed { fail .Closed }
     let data = std.bytes.Bytes.with_capacity(formats.len()*FORMAT_BYTES)
     for f in formats {
         data.push_u32_le(f.fourcc)
         data.push_u32_le(0)
         data.push_u64_le(f.modifier)
     }
-    (s.memory_file(data.view_of())?,data.len().to_u32())
+    let fd = create_memory_file(data.view_of(),MEMFD_ALLOW_SEALING)?
+    errdefer { let _ = Native.close_fd(fd) }
+    if Native.fcntl(fd,ADD_SEALS,FORMAT_TABLE_SEALS) < 0 { fail .Transport }
+    (adopt(mut s,fd),data.len().to_u32())
 }
 
 /// Encode a tranche_formats payload against the same table used for the fd.

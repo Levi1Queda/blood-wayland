@@ -8,6 +8,6 @@
     priv fn dup(p: u64) -> u64 = "strdup"
     priv fn close_fd(fd: i32) -> i32 = "close"
     priv fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
-    priv fn write_at(fd: i32, @ptr data: [u8], size: u64, offset: u64) -> i64 = "pwrite"
-    priv fn read_at(fd: i32, @ptr mut data: [u8], size: u64, offset: u64) -> i64 = "pread"
+    priv fn write_at(fd: i32, @ptr data: [u8], size: u64, offset: u64) -> i64 fails { std.os.Errno } = "pwrite"
+    priv fn read_at(fd: i32, @ptr mut data: [u8], size: u64, offset: u64) -> i64 fails { std.os.Errno } = "pread"
     priv fn length(p: u64) -> u64 = "strlen"
