@@ -1,6 +1,6 @@
 # Generated typed bindings
 
-The `--client` and `--server` scanner modes keep the low-level ABI helpers and add typed helpers for messages sent by that side. The standalone mode stays low level. Generated code remains ordinary Blood and uses the existing `wlgen` client or `wlserver` server runtime.
+The `--client` and `--server` scanner modes keep the low-level ABI helpers and add typed helpers for messages sent and received by that side. The standalone mode stays low level. Generated code remains ordinary Blood and uses the existing `wlgen` client or `wlserver` server runtime.
 
 ## Message helpers
 
@@ -27,6 +27,22 @@ let child = wlgen.wl_compositor_request_create_surface_construct(mut conn, compo
 
 Server event wrappers return a resource for an event that creates a child. Ordinary send wrappers return `()`.
 
+## Incoming messages
+
+Each receiving side also gets a typed enum and decoder: `<interface>_Event` with `<interface>_decode_event` on the client, and `<interface>_Request` with `<interface>_decode_request` on the server. Variants are named after the message in PascalCase and carry fields named `arg_<name>` with the declared Blood types. Enum arguments use the generated enum type.
+
+The decoder returns `.None` when the message belongs to a different interface, such as a connection event or another proxy. It fails with `.Version` when the negotiated version is too low, `.Protocol` for an unknown opcode, wrong argument count or type, a referenced object of the wrong interface, or an unknown descriptor slot, and `.Closed` while the runtime snapshot is no longer valid.
+
+The checks use the interface recorded in the handle. A final event that arrived in the same batch as a destructor stays decodable after the proxy or resource has been released, but decoding never revives the object or authorizes a send.
+
+```blood
+let .Some(.Reply { arg_serial, arg_text }) =
+    wlgen.demo_echo_v1_decode_event(conn, replies[0])?
+else { fail .Protocol }
+```
+
+Text and array fields are copies owned by the caller. Object fields are checked handles and descriptor fields refer to slots already owned by the runtime. Release received descriptors with `close_fd` when they are no longer needed.
+
 ## Enum arguments
 
 In typed output, each XML enum becomes an enum named `<interface>_enum_<name>_Type`. Its variants are `Entry_<entry-name>` plus `Unknown(u32)`. The `Unknown` case preserves values introduced by a newer protocol version. Bitfields use the same representation, so callers can also pass an unknown combination unchanged.
@@ -45,7 +61,7 @@ High-level helpers are generated only for statically typed messages that can be 
 
 ## Scanner modes
 
-Use [generated typed calls](#message-helpers) for outgoing messages. The window example uses typed constructors, nullable objects, enum arguments and destructors. Incoming batches still use opcodes and owned values.
+Use [generated typed calls](#message-helpers) for outgoing messages and [typed decoders](#incoming-messages) for incoming ones. The window example uses typed constructors, nullable objects, enum arguments and destructors. The multi-client test exercises both decoders on malformed messages and expired handles.
 
 ```sh
 ./wl-scan tests/echo.xml > /tmp/echo-raw.blood

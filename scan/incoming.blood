@@ -1,0 +1,99 @@
+namespace scan
+
+// Accumulate an enum and its checked decoder for each receiving interface.
+priv struct Incoming {
+    variants: str = ""
+    arms: str = ""
+    copyable: bool = true
+    names: Set<str> = Set.new()
+}
+
+priv fn variant(name: str) -> str {
+    let result = ""
+    for word in name.split("_") {
+        let part = word.clone()
+        if part.is_empty() { continue }
+        result.push(std.text.ascii_upper_str(part[0..1].clone()))
+        result.push(part[1..part.len()].clone())
+    }
+    if result.is_empty() || !std.text.is_ascii_upper(result.byte(0)) { return "Msg_$name" }
+    result
+}
+
+priv fn value_kind(c: str) -> str {
+    match c {
+        "u" => "Uint"
+        "i" => "Int"
+        "f" => "Fixed"
+        "s" => "Text"
+        "a" => "Array"
+        "h" => "Fd"
+        _ => "Object"
+    }
+}
+
+priv fn decode_field(arg: Tag, iface: str, server: bool, i: u64) -> str fails { Invalid } {
+    let c = code(arg)?
+    let kind = value_kind(c)
+    let value = if arg.attrs.contains("enum") {
+        let group = enum_group(iface,attr(arg,"enum"))
+        if c == "i" { "${group}_from_i32(v)" } else { "${group}_from_wire(v)" }
+    } else if c == "s" || c == "a" { "v.clone()" } else { "v" }
+    let checks = ""
+    if c == "n" || c == "o" {
+        if server { checks.push("if v.client != target.client { fail .Argument }; ") }
+        checks.push("if !incoming_type(runtime,v,\"${attr(arg,"interface")}\")? { fail .Protocol }; ")
+    } else if c == "h" { checks.push("let _ = file_number(runtime,v)?; ") }
+    let nullable = attr(arg,"allow-null") == "true"
+    let body = if nullable { ".Some($value)" } else { value.clone() }
+    let null_case = if nullable { ".Null => .None, " } else { "" }
+    let field = "arg_${ident(arg,"name")?}"
+    let ty = typed_type(arg,iface,server)?
+    let slot = if server { "args[$i]" } else { "event.args[$i]" }
+    "        let $field: $ty = match $slot { .$kind(v) => { $checks$body }, ${null_case}_ => fail .Protocol }\n"
+}
+
+priv fn add_incoming(mut messages: Incoming, iface: str, t: Tag, key: str, args: Vec<Tag>, server: bool) fails { Invalid } {
+    // Dynamic new_id expands to extra wire slots and is handled by registry binding.
+    for a in args { if code(a)? == "n" && attr(a,"interface").is_empty() { return } }
+    let name = variant(ident(t,"name")?)
+    reserve(mut messages.names,name,t.at)?
+    let fields: Vec<str> = []
+    let params: Vec<str> = []
+    let body = ""
+    for i in 0..args.len() {
+        let kind = code(args[i])?
+        if kind == "s" || kind == "a" { messages.copyable = false }
+        let field = "arg_${ident(args[i],"name")?}"
+        fields.push("$field: ${typed_type(args[i],iface,server)?}")
+        params.push(field.clone())
+        body.push(decode_field(args[i],iface,server,i)?)
+    }
+    let decl = if fields.is_empty() { "" } else { " { ${std.text.join(fields,", ")} }" }
+    let init = if params.is_empty() { "" } else { " { ${std.text.join(params,", ")} }" }
+    messages.variants.push("    $name$decl\n")
+    let count = if server { "args.len()" } else { "event.args.len()" }
+    messages.arms.push("    if opcode == ${key}_opcode {\n")
+    messages.arms.push("        if target.version < ${key}_since { fail .Version }\n")
+    messages.arms.push("        if $count != ${args.len()} { fail .Protocol }\n")
+    messages.arms.push(body)
+    messages.arms.push("        return .Some(.$name$init)\n    }\n")
+}
+
+priv fn emit_incoming(mut out: str, iface: str, messages: Incoming, server: bool) {
+    if messages.variants.is_empty() { return }
+    let ty = if server { "${iface}_Request" } else { "${iface}_Event" }
+    let direction = if server { "request" } else { "event" }
+    let runtime = if server { "Server" } else { "Connection" }
+    if messages.copyable { out.push("\n@derive(Copy)") }
+    out.push("\npub enum $ty {\n${messages.variants}}\n")
+    out.push("pub fn ${iface}_decode_$direction(runtime: $runtime, event: Event) -> Option<$ty> fails { Error } {\n")
+    if server {
+        out.push("    let .Request { target, opcode, args } = event else { return .None }\n")
+    } else {
+        out.push("    let target = event.source\n    let opcode = event.opcode\n")
+    }
+    out.push("    if !incoming_type(runtime,target,\"$iface\")? { return .None }\n")
+    out.push(messages.arms)
+    out.push("    fail .Protocol\n}\n")
+}

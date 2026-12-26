@@ -1,0 +1,25 @@
+namespace wlserver
+
+/// Create a fresh format_table file. Send the returned handle and byte size,
+/// then close the handle. Never mutate the contents after publication.
+pub fn Server.dmabuf_table(mut s: Server, formats: [DmabufFormat]) -> (Descriptor,u32) needs { Native } fails { Error } {
+    if formats.len() > FORMAT_LIMIT { fail .Argument }
+    let data = std.bytes.Bytes.with_capacity(formats.len()*FORMAT_BYTES)
+    for f in formats {
+        data.push_u32_le(f.fourcc)
+        data.push_u32_le(0)
+        data.push_u64_le(f.modifier)
+    }
+    (s.memory_file(data.view_of())?,data.len().to_u32())
+}
+
+/// Encode a tranche_formats payload against the same table used for the fd.
+pub fn dmabuf_indices(table: [DmabufFormat], indices: [u16]) -> Vec<u8> fails { Error } {
+    if table.len() > FORMAT_LIMIT || indices.len() > (MAX_MESSAGE_BYTES-12)/2 { fail .Argument }
+    let data = std.bytes.Bytes.with_capacity(indices.len()*2)
+    for i in indices {
+        if i.to_u64() >= table.len() { fail .Argument }
+        data.push_u16_le(i)
+    }
+    std.bytes.Bytes.into_vec(move data)
+}

@@ -2,16 +2,20 @@ namespace demo
 
 // This executable consumes only the public API. No native callback or
 // pointer is exposed to the app.
-priv fn respond(mut server: wlserver.Server, target: wlserver.Resource, opcode: u32, args: Vec<wlserver.Value>) needs { wlserver.Native } fails { wlserver.Error } {
-    if opcode == wlserver.demo_echo_v1_request_transfer_opcode {
-        let .Fd(file) = args[2] else { fail .Protocol }
-        let .Object(source) = args[0] else { fail .Protocol }
-        if server.alive(target) && server.alive(source) {
-            server.send(target,wlserver.demo_echo_v1_event_transferred_opcode,args)?
+priv fn respond(mut server: wlserver.Server, ev: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    let .Request { target, .. } = ev else { return }
+    match wlserver.demo_echo_v1_decode_request(server,ev)? {
+        .Some(.Transfer { arg_source, arg_payload, arg_handle }) => {
+            if server.alive(target) && server.alive(arg_source) {
+                wlserver.demo_echo_v1_event_transferred_send(mut server,target,arg_source,move arg_payload,arg_handle)?
+            }
+            server.close_fd(arg_handle)?
         }
-        server.close_fd(file)?
-    } else if opcode == wlserver.demo_echo_v1_request_echo_opcode && server.alive(target) {
-        server.send(target,wlserver.demo_echo_v1_event_reply_opcode,args)?
+        .Some(.Echo { arg_serial, arg_text }) => {
+            if !server.alive(target) { return }
+            wlserver.demo_echo_v1_event_reply_send(mut server,target,arg_serial,move arg_text)?
+        }
+        _ => ()
     }
 }
 
@@ -41,7 +45,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, std.s
                         assert g == global
                         assert server.interface_name(resource)? == "demo_echo_v1"
                     }
-                    .Request { target, opcode, args } => respond(mut server,target,opcode,args)?
+                    .Request { .. } => respond(mut server,ev)?
                     .Disconnected(_) if once => {
                         remaining -= 1
                         if remaining == 0 { return }

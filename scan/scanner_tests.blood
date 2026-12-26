@@ -132,3 +132,24 @@ test "literal CDATA and numeric copyright references" {
         assert result is .Err(_)
     }
 }
+
+test "incoming decoders use owning types and preserve raw decoders" {
+    let xml = sample("<event name='data_ready'><arg name='type' type='string' allow-null='true'/><arg name='scale' type='fixed'/><arg name='stream' type='fd'/><arg name='flags' type='int' enum='other.flags'/></event><request name='detach'><arg name='buffer' type='object' interface='wl_buffer' allow-null='true'/></request>")
+    let client = emit(xml,.Client)?
+    assert client.contains("pub enum probe_Event")
+    assert client.contains("DataReady { arg_type: Option<str>, arg_scale: i32, arg_stream: Descriptor, arg_flags: other_enum_flags_Type }")
+    assert client.contains("other_enum_flags_from_i32(v)")
+    assert client.contains("probe_event_data_ready_decode(words:")
+    assert !client.contains("pub enum probe_Request")
+    let server = emit(xml,.Server)?
+    assert server.contains("Detach { arg_buffer: Option<Resource> }")
+    assert server.contains("probe_decode_request(runtime: Server, event: Event)")
+    assert !server.contains("pub enum probe_Event")
+    assert !generate(xml)?.contains("probe_decode_event")
+}
+
+test "ambiguous incoming variant names fail generation" {
+    let xml = sample("<event name='one_two'/><event name='one__two'/>")
+    let result = try emit(xml,.Client)
+    assert result is .Err(_)
+}

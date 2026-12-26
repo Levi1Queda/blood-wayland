@@ -41,3 +41,15 @@ priv fn decode_scalar(kind: u64, raw: u64) -> Value needs { Native } fails { Err
     if kind == 102 { return .Fixed(signed) }
     fail .Protocol
 }
+
+/// Convert the signed 24.8 representation used by fixed arguments.
+pub fn fixed_to_double(raw: i32) -> f64 { raw.to_f64()/256.0 }
+
+/// Match libwayland's default rounding to nearest, ties to even. Reject
+/// non-finite inputs and results outside the signed 24.8 range.
+pub fn fixed_from_double(value: f64) -> i32 fails { Error } {
+    if !std.f64.is_finite(value) || value < -8388608.0 || value >= 8388608.0 { fail .Argument }
+    let raw = std.f64.round_ties_even(value*256.0)
+    if raw > 2147483647.0 { fail .Argument }
+    raw.to_i32()
+}

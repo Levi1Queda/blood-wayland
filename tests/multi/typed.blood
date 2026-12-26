@@ -1,0 +1,38 @@
+namespace multi
+
+// A batch can outlive its objects. Decoding a snapshot must never make it live.
+priv fn typed(mut host: wlserver.Server, mut c: wlgen.Connection, p: wlgen.Proxy, r: wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let file = c.memory_file([3u8])?
+    wlgen.demo_echo_v1_request_transfer_send(mut c,p,p,[9,8],file)?
+    c.close_fd(file)?
+    assert c.flush()?
+    let batch = host.dispatch(100)?
+    assert batch.len() == 1
+    assert wlserver.wl_surface_decode_request(host,batch[0])? is .None
+    let .Some(.Transfer { arg_source, arg_payload, arg_handle }) = wlserver.demo_echo_v1_decode_request(host,batch[0])? else { fail wlserver.Error.Protocol }
+    assert arg_source == r && arg_payload.len() == 2 && arg_payload[1] == 8
+    wlserver.demo_echo_v1_event_transferred_send(mut host,r,arg_source,move arg_payload,arg_handle)?
+    host.close_fd(arg_handle)?
+    let expired = try wlserver.demo_echo_v1_decode_request(host,batch[0])
+    assert expired is .Err(.Closed)
+    host.flush()
+    let events = c.dispatch(100)?
+    let .Some(.Transferred { arg_source: source, arg_payload: bytes, arg_handle: fd }) = wlgen.demo_echo_v1_decode_event(c,events[0])? else { fail wlgen.Error.Protocol }
+    assert source == p && bytes.len() == 2 && bytes[0] == 9
+    let buf: [u8; 1] = [0]
+    assert c.read_at(fd,0,mut buf)? == 1 && buf[0] == 3
+    c.close_fd(fd)?
+    let closed = try wlgen.demo_echo_v1_decode_event(c,events[0])
+    assert closed is .Err(.Closed)
+
+    let op = wlgen.demo_echo_v1_event_reply_opcode
+    let wrong = try wlgen.demo_echo_v1_decode_event(c,wlgen.Event { source: p, opcode: op, args: [.Uint(1),.Null] })
+    let short = try wlgen.demo_echo_v1_decode_event(c,wlgen.Event { source: p, opcode: op, args: [] })
+    let unknown = try wlgen.demo_echo_v1_decode_event(c,wlgen.Event { source: p, opcode: 200, args: [] })
+    assert wrong is .Err(.Protocol) && short is .Err(.Protocol) && unknown is .Err(.Protocol)
+    let bad_child = try wlgen.demo_echo_v1_decode_event(c,wlgen.Event { source: p, opcode: wlgen.demo_echo_v1_event_child_opcode, args: [.Object(p)] })
+    assert bad_child is .Err(.Protocol)
+    assert wlserver.demo_echo_v1_decode_request(host,.Connected(r.client))? is .None
+    let malformed = try wlserver.demo_echo_v1_decode_request(host,.Request { target: r, opcode: wlserver.demo_echo_v1_request_clear_opcode, args: [.Null] })
+    assert malformed is .Err(.Protocol)
+}

@@ -1,0 +1,18 @@
+namespace wlgen
+
+/// One linux-dmabuf feedback entry. Preserve the full DRM modifier, including
+/// implicit modifiers and vendor-specific bits. Native byte order on x86-64.
+@derive(Copy, Eq, Show)
+pub struct DmabufFormat { pub fourcc: u32, pub modifier: u64 }
+
+pub fn DmabufFormat.from_parts(fourcc: u32, hi: u32, lo: u32) -> DmabufFormat {
+    DmabufFormat { fourcc, modifier: (hi.to_u64() << 32) | lo.to_u64() }
+}
+
+pub fn DmabufFormat.parts(f: DmabufFormat) -> (u32,u32) {
+    ((f.modifier >> 32).to_u32(),(f.modifier & 4294967295u64).to_u32())
+}
+
+// Tranche indices have 16 bits. Bound allocation before reading a peer file.
+priv const FORMAT_LIMIT: u64 = 65536
+priv const FORMAT_BYTES: u64 = 16

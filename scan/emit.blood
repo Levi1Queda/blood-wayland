@@ -337,6 +337,7 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
     let requests: Vec<str> = []
     let events: Vec<str> = []
     let group = ""
+    let incoming = Incoming {}
     let used: Set<str> = Set.new()
     let i: u64 = 1
     while i < all.len() {
@@ -344,7 +345,11 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
         i += 1
         match t.name {
             "interface" => {
-                if !(mode is .Raw) { table(mut out,iface,requests,events) }
+                if !(mode is .Raw) {
+                    table(mut out,iface,requests,events)
+                    emit_incoming(mut out,iface,incoming,mode is .Server)
+                    incoming = Incoming {}
+                }
                 iface = ident(t,"name")?
                 if iface.byte(0) >= 48 && iface.byte(0) <= 57 {
                     fail Invalid { offset: t.at, reason: "interface cannot start with digit" }
@@ -364,6 +369,9 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
                 let request = t.name == "request"
                 message(mut out,t,iface,version,if request { requests.len() } else { events.len() },args,mode is .Server,!(mode is .Raw),mut used)?
                 let key = "${iface}_${t.name}_${ident(t,"name")?}"
+                if (mode is .Client && !request) || (mode is .Server && request) {
+                    add_incoming(mut incoming,iface,t,key,args,request)?
+                }
                 if request { requests.push(move key) } else { events.push(move key) }
             }
             "enum" => {
@@ -396,7 +404,10 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
             _ => ()
         }
     }
-    if !(mode is .Raw) { table(mut out,iface,requests,events) }
+    if !(mode is .Raw) {
+        table(mut out,iface,requests,events)
+        emit_incoming(mut out,iface,incoming,mode is .Server)
+    }
     if iface.is_empty() { fail Invalid { offset: 0, reason: "no interface" } }
     out
 }

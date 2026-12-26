@@ -13,6 +13,7 @@ pub struct Proxy {
     priv opened: u64
     priv slot: u64
     priv generation: u64
+    priv schema: u64
     pub version: u32
 }
 
@@ -25,7 +26,6 @@ pub struct Event {
 @derive(Copy) priv struct Bound {
     ptr: u64
     handle: Proxy
-    schema: u64
 }
 
 pub linear struct Connection {
@@ -116,8 +116,7 @@ priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } 
         if h[1] == c.registry { update(mut c.globals,op,args)? }
         else {
             let handle = object_for(c,h[1])?
-            let obj = c.objects[handle.slot]
-            let api = c.types.schemas[obj.schema]
+            let api = c.types.schemas[handle.schema]
             let index = op.to_u64()
             if index >= api.events.len() || api.events[index].since > handle.version { fail .Protocol }
             let terminal = api.events[index].destructor

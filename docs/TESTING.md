@@ -4,8 +4,9 @@ The supported ABI is little-endian Linux x86-64. The reference configuration use
 
 | Environment | Coverage |
 | --- | --- |
-| Private Blood client and server | Registry, queues, resource reuse, file descriptors, SHM and protocol errors |
+| Private Blood client and server | Registry, queues, resource reuse, file descriptors, SHM, DMA-BUF format tables, typed decoders and protocol errors |
 | Independent C peers | Version negotiation, echo, object and descriptor transfer, resize and delayed buffer release |
+| bwl 61fefe7 | Window, resize, frame and release in both directions over private sockets |
 | Cage with Pixman | Isolated xdg-shell window, frame completion and shutdown |
 
 The client supports one reader per connection. Dynamic `new_id` is supported for registry binding. The SHM row reader accepts XRGB8888 and ARGB8888. See the [client](LOOP.md) and [server](SERVER.md) guides for ownership rules.
@@ -23,6 +24,14 @@ scripts/test-distribution.sh
 The verifier builds a fresh scanner and compares generated metadata with the system scanner. It checks both packages as Git dependencies and runs independent C peers on private sockets. The release profile also compiles and runs the programs in the [echo guide](ECHO.md).
 
 Use `--headless` to add an isolated Cage session. Only `--live` queries your current Wayland registry. Use `PROFILE_ALLOC=1` to profile allocations in the multi-client test.
+
+## Interoperability with bwl
+
+The optional cross-test takes a local checkout of [ribelo/bwl](https://github.com/ribelo/bwl). It builds both of its roles from the checked-in sources and exchanges windows with the Blood client and server over private sockets, without installing anything.
+
+```sh
+tests/interop.sh /path/to/bwl
+```
 
 ## Benchmark
 

@@ -1,0 +1,29 @@
+namespace bwl
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, ClientError } {
+    provide { std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Net.Live, std.os.Libc, ScmSys } {
+        let poller = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poller) ?? () }
+        let w = WaylandWindow.connect_env(ClientWindowConfig {},mut poller,std.sys.Token { raw: 7 })?
+        defer WaylandWindow.close(move w,mut poller)
+        let (width,height) = w.size()
+        assert width == 640 && height == 360
+        let rgba: Vec<u8> = [0 for _ in 0..width.to_u64()*height.to_u64()*4]
+        rgba[(149*640+320)*4] = 240
+        w.present_rgba(PixelCanvas { width, height, rgba })?
+        let frame = false
+        let out: Vec<ClientEvent> = []
+        for _ in 0..50 {
+            w.step(mut poller,.Some(100000000),mut out)?
+            for e in out {
+                match e {
+                    .FrameDone { .. } => frame = true
+                    .CloseRequested => { assert frame; std.sys.Stdio.write_out("bwl: frame and close verified\n")?; return }
+                    .Disconnected => fail ClientError.Protocol { detail: "disconnected before close" }
+                    _ => ()
+                }
+            }
+        }
+        fail ClientError.Protocol { detail: "frame deadline exceeded" }
+    }
+}

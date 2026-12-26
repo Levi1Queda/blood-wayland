@@ -1,0 +1,42 @@
+namespace bwl
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, CompositorError } {
+    provide { std.sys.Poll.Live, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.os.Libc, ScmSys, SocketIo.Live, DmabufBackend.Disabled } {
+        let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { fail CompositorError.InvalidInput { detail: "missing runtime directory" } }
+        let poller = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poller) ?? () }
+        let c = Compositor.bind("$dir/wayland-test",CompositorConfig { default_window_w: 640, default_window_h: 360, frame_interval_ms: 0 },mut poller)?
+        defer Compositor.close(move c,mut poller)
+        std.sys.Stdio.write_out("wayland-test\n")?
+        let batch: Vec<CompositorEvent> = []
+        let frames: u32 = 0
+        let start = std.perf.now_ns()
+        loop {
+            let elapsed = (std.perf.now_ns()-start)/1000000
+            assert elapsed < 8000
+            c.step(mut poller,.Some(50000000),elapsed.to_u32(),mut batch)?
+            for ev in batch {
+                match ev {
+                    .WindowDamaged { surface, .. } => {
+                        let shot = c.capture_window(surface,false)?
+                        let w = shot.canvas.width
+                        let h = shot.canvas.height
+                        assert shot.canvas.rgba.len() == w.to_u64()*h.to_u64()*4
+                        std.sys.Stdio.write_out("bwl captured ${w}x$h\n")?
+                        if frames == 0 {
+                            assert w == 640 && h == 360
+                            assert shot.canvas.rgba[0] < 120 && shot.canvas.rgba[(149*640+320)*4] > 220
+                            c.resize_window(surface,321,181)?
+                        } else {
+                            assert w == 321 && h == 181
+                            c.close_window(surface)?
+                        }
+                        frames += 1
+                    }
+                    .ClientDisconnected { .. } => { assert frames == 2; return }
+                    _ => ()
+                }
+            }
+        }
+    }
+}

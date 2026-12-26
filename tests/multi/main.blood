@@ -28,6 +28,10 @@ priv fn check_first(mut host: wlserver.Server, socket: str, other: wlserver.Reso
     let invalid = try first.set_queue(proxy,.Some(foreign))
     assert invalid is .Err(.Closed)
     assert resource.client != other.client && resource.id == other.id
+    let too_new = try wlserver.demo_echo_v1_decode_request(host,.Request { target: resource, opcode: wlserver.demo_echo_v1_request_clear_opcode, args: [] })
+    assert too_new is .Err(.Version)
+    let cross = try wlserver.demo_echo_v1_decode_request(host,.Request { target: other, opcode: wlserver.demo_echo_v1_request_transfer_opcode, args: [.Object(resource),.Array([]),.Null] })
+    assert cross is .Err(.Argument)
     let old = try host.spawn(resource,wlserver.demo_echo_v1_event_child_opcode,[])
     assert old is .Err(wlserver.Error.Version)
     let file = host.memory_file([1u8])?
@@ -67,6 +71,7 @@ priv fn recycle(mut host: wlserver.Server, mut c: wlgen.Connection, marker: wlse
         let .Request { target, .. } = end[0] else { fail wlserver.Error.Protocol }
         let .Released(released) = end[1] else { fail wlserver.Error.Protocol }
         assert target == resource && released == resource
+        assert wlserver.demo_echo_v1_decode_request(host,end[0])? is .Some(.Destroy)
         // A posted event flushes libwayland's queued delete_id before reuse.
         host.send(marker,wlserver.demo_echo_v1_event_reply_opcode,[.Uint(7),.Text("barrier")])?
         host.flush()
@@ -126,6 +131,7 @@ priv fn run() needs { wlserver.Native, wlgen.Native, Poller } fails { wlserver.E
     let second = wlgen.Connection.open_named(socket)?
     defer second.close()
     let (proxy,r) = bind(mut host,mut second,2)?
+    typed(mut host,mut second,proxy,r)?
     queues(mut host,mut second,proxy,r)?
     pressure(mut host,mut second,proxy)?
     limits(mut host,mut second,proxy,r)?
@@ -178,6 +184,7 @@ pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.s
         run()?
         reconnect()?
         server_extensions()?
+        feedback()?
     }
     std.sys.Stdio.write_out("multi: client isolation, recycled IDs, disconnect and global removal verified\n")?
 }

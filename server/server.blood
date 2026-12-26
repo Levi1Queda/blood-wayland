@@ -251,3 +251,8 @@ pub fn Server.spawn(mut s: Server, target: Resource, opcode: u32, args: Vec<Valu
     let .Some(child) = emit(mut s,target,opcode,args,true)? else { fail .Protocol }
     child
 }
+
+priv fn incoming_type(s: Server, source: Resource, name: str) -> bool fails { Error } {
+    if source.client.owner != s.opened || source.schema >= s.types.schemas.len() { fail .Closed }
+    name.is_empty() || s.types.schemas[source.schema].name == name
+}

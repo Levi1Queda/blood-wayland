@@ -1,0 +1,64 @@
+namespace multi
+
+// Exercise the real v4 feedback protocol without opening a render node.
+// Device bytes and format preferences are test data, not GPU capabilities.
+priv fn feedback() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.zwp_linux_dmabuf_v1_interface(),4)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    assert c.flush()?
+    let _ = host.dispatch(100)?
+    let _ = host.dispatch(100)?
+    host.flush()
+    let _ = c.dispatch(100)?
+    let global = c.bind(c.globals()[0].id,wlgen.zwp_linux_dmabuf_v1_interface(),4)?
+    let proxy = wlgen.zwp_linux_dmabuf_v1_request_get_default_feedback_construct(mut c,global)?
+    assert c.flush()?
+    let batch = host.dispatch(100)?
+    let .Some(.GetDefaultFeedback { arg_id: target }) = wlserver.zwp_linux_dmabuf_v1_decode_request(host,batch[1])? else { fail wlserver.Error.Protocol }
+
+    let xr: u32 = 0x34325258
+    let formats = [
+        wlserver.DmabufFormat { fourcc: xr, modifier: 0 },
+        wlserver.DmabufFormat.from_parts(xr,0xFEDCBA98,0x76543210)
+    ]
+    let bad_index = try wlserver.dmabuf_indices(formats,[2])
+    assert bad_index is .Err(.Argument)
+    let (fd,size) = host.dmabuf_table(formats)?
+    assert size == 32
+    let device: Vec<u8> = [1,0,0,0,0,0,0,0]
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_format_table_send(mut host,target,fd,size)?
+    host.close_fd(fd)?
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_main_device_send(mut host,target,device.clone())?
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_tranche_target_device_send(mut host,target,move device)?
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_tranche_flags_send(mut host,target,.Unknown(0))?
+    let indices = wlserver.dmabuf_indices(formats,[1,0])?
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_tranche_formats_send(mut host,target,move indices)?
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_tranche_done_send(mut host,target)?
+    wlserver.zwp_linux_dmabuf_feedback_v1_event_done_send(mut host,target)?
+    host.flush()
+
+    let replies = c.dispatch(100)?
+    assert replies.len() == 7 && replies[0].source == proxy
+    let .Some(.FormatTable { arg_fd, arg_size }) = wlgen.zwp_linux_dmabuf_feedback_v1_decode_event(c,replies[0])? else { fail wlgen.Error.Protocol }
+    let invalid = try c.read_dmabuf_table(arg_fd,31)
+    let truncated = try c.read_dmabuf_table(arg_fd,48)
+    let oversized = try c.read_dmabuf_table(arg_fd,1048592)
+    assert invalid is .Err(.Protocol) && truncated is .Err(.Transport) && oversized is .Err(.Unsupported)
+    let rows = c.read_dmabuf_table(arg_fd,arg_size)?
+    c.close_fd(arg_fd)?
+    assert rows.len() == 2 && rows[1].modifier == 0xFEDCBA9876543210u64
+    let (hi,lo) = rows[1].parts()
+    assert hi == 0xFEDCBA98 && lo == 0x76543210
+    let .Some(.TrancheFlags { arg_flags }) = wlgen.zwp_linux_dmabuf_feedback_v1_decode_event(c,replies[3])? else { fail wlgen.Error.Protocol }
+    assert arg_flags is .Unknown(0)
+    let .Some(.TrancheFormats { arg_indices }) = wlgen.zwp_linux_dmabuf_feedback_v1_decode_event(c,replies[4])? else { fail wlgen.Error.Protocol }
+    let selected = wlgen.dmabuf_tranche(rows,arg_indices)?
+    assert selected[0] == rows[1] && selected[1] == rows[0] && selected[0].fourcc == xr
+    let odd = try wlgen.dmabuf_tranche(rows,[1])
+    let bounds = try wlgen.dmabuf_tranche(rows,[2,0])
+    assert odd is .Err(.Protocol) && bounds is .Err(.Protocol)
+    assert wlgen.zwp_linux_dmabuf_feedback_v1_decode_event(c,replies[6])? is .Some(.Done)
+}

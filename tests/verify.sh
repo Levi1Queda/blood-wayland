@@ -25,9 +25,9 @@ done
 (cd scan && blood test "$profile" && blood check && blood lint && blood build scan.main "$profile" -o "$tmp/wl-scan")
 mkdir "$tmp/standalone"
 echo 'Package { name: "wlgen" }' > "$tmp/standalone/package.blood"
-WL_SCAN="$tmp/wl-scan" ./assemble.sh "$tmp/wlgen" tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml"
+WL_SCAN="$tmp/wl-scan" ./assemble.sh "$tmp/wlgen" tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml"
 "$tmp/wl-scan" --client tests/echo.xml | cmp - "$tmp/wlgen/protocol_1.blood"
-WL_SCAN="$tmp/wl-scan" ./assemble.sh --server "$tmp/wlserver" tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml"
+WL_SCAN="$tmp/wl-scan" ./assemble.sh --server "$tmp/wlserver" tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml"
 "$tmp/wl-scan" --server tests/echo.xml | sed 's/^namespace wlgen$/namespace wlserver/' | cmp - "$tmp/wlserver/protocol_1.blood"
 files=("$core" "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/staging/ext-workspace/ext-workspace-v1.xml" tests/echo.xml)
 if [[ ${ALL_PROTOCOLS:-0} == 1 ]]; then

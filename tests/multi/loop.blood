@@ -65,6 +65,19 @@ priv fn queues(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.
     assert earlier.len() == 2
     let .Object(new_proxy) = earlier[0].args[0] else { fail wlgen.Error.Protocol }
     assert earlier[1].source == new_proxy && earlier[1].args[0] == wlgen.Value.Uint(9)
+    // Reuse the expired child slot with an unrelated interface.
+    let another = c.bind(c.globals()[0].id,wlgen.demo_echo_v1_interface(),2)?
+    assert wlgen.demo_echo_v1_decode_event(c,earlier[1])? is .None
+    let .Some(.Done { arg_value }) = wlgen.demo_child_v1_decode_event(c,earlier[1])? else { fail wlgen.Error.Protocol }
+    assert arg_value == 9
+    let .Some(.Child { arg_child }) = wlgen.demo_echo_v1_decode_event(c,earlier[0])? else { fail wlgen.Error.Protocol }
+    assert arg_child == new_proxy
+    let dead = try c.object_id(arg_child)
+    assert dead is .Err(.Closed)
+    wlgen.demo_echo_v1_request_destroy_send(mut c,another)?
+    assert c.flush()?
+    let cleanup = host.dispatch(100)?
+    assert cleanup.len() == 3
     c.set_queue(proxy,.None)?
     assert c.prepare_read_queue(q)?
     c.cancel_read()?

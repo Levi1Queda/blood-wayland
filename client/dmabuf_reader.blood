@@ -1,0 +1,34 @@
+namespace wlgen
+
+/// Copy the advertised table without mapping peer memory. The descriptor
+/// stays with the caller, who can close it immediately after the read.
+pub fn Connection.read_dmabuf_table(c: Connection, file: Descriptor, size: u32) -> Vec<DmabufFormat> needs { Native } fails { Error } {
+    let n = size.to_u64()
+    if n%FORMAT_BYTES != 0 { fail .Protocol }
+    let count = n/FORMAT_BYTES
+    if count > FORMAT_LIMIT { fail .Unsupported }
+    let data: Vec<u8> = Vec.filled(n,0)
+    if c.read_at(file,0,mut data)? != n { fail .Transport }
+    let rows: Vec<DmabufFormat> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = i*FORMAT_BYTES
+        rows.push(DmabufFormat {
+            fourcc: std.bytes.load_u32_le(data,at)
+            modifier: std.bytes.load_u64_le(data,at+8)
+        })
+    }
+    rows
+}
+
+/// Resolve one tranche_formats payload, preserving wire order. The caller
+/// groups events until tranche_done and publishes new feedback at done.
+pub fn dmabuf_tranche(table: [DmabufFormat], indices: [u8]) -> Vec<DmabufFormat> fails { Error } {
+    if indices.len()%2 != 0 { fail .Protocol }
+    let rows: Vec<DmabufFormat> = Vec.with_capacity(indices.len()/2)
+    for i in 0..indices.len()/2 {
+        let index = std.bytes.load_u16_le(indices,i*2).to_u64()
+        if index >= table.len() { fail .Protocol }
+        rows.push(table[index])
+    }
+    rows
+}

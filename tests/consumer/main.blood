@@ -144,3 +144,17 @@ test "negotiation respects all three upper bounds" {
     let bad = try wlgen.negotiate(4,5,0)
     assert bad is .Err(.Version)
 }
+
+test "24.8 fixed conversion rounds ties to even and rejects overflow" {
+    assert wlgen.fixed_from_double(1.5)? == 384
+    assert wlgen.fixed_from_double(-1.5)? == -384
+    assert wlgen.fixed_from_double(0.5/256.0)? == 0
+    assert wlgen.fixed_from_double(-1.5/256.0)? == -2
+    assert wlgen.fixed_from_double(wlgen.fixed_to_double(std.i32.MIN))? == std.i32.MIN
+    assert wlgen.fixed_from_double(wlgen.fixed_to_double(std.i32.MAX))? == std.i32.MAX
+    let values: [f64] = [8388608.0,-8388609.0,8388608.0-0.25/256.0,std.f64.NAN]
+    for value in values {
+        let bad = try wlgen.fixed_from_double(value)
+        assert bad is .Err(.Argument)
+    }
+}

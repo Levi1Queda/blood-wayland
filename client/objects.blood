@@ -36,8 +36,8 @@ priv fn remember(mut c: Connection, ptr: u64, schema: u64, version: u32) -> Prox
             break
         }
     }
-    let handle = Proxy { owner: c.queue, opened: c.opened, slot, version, generation }
-    let obj = Bound { ptr, handle, schema }
+    let handle = Proxy { owner: c.queue, opened: c.opened, slot, version, generation, schema }
+    let obj = Bound { ptr, handle }
     if slot == c.objects.len() { c.objects.push(move obj) }
     else { c.objects[slot] = move obj }
     handle
@@ -60,14 +60,14 @@ pub fn Connection.bind(mut c: Connection, id: u32, move api: Interface, ceiling:
 
 priv fn wire_object(c: Connection, _client: u64, other: Proxy, want: str) -> u64 fails { Error } {
     let obj = c.objects[checked(c,other)?]
-    if !want.is_empty() && c.types.schemas[obj.schema].name != want { fail .Argument }
+    if !want.is_empty() && c.types.schemas[obj.handle.schema].name != want { fail .Argument }
     obj.ptr
 }
 
 priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>, construct: bool) -> Option<Proxy> needs { Native } fails { Error } {
     let slot = checked(c,target)?
     let obj = c.objects[slot]
-    let api = c.types.schemas[obj.schema]
+    let api = c.types.schemas[obj.handle.schema]
     if op.to_u64() >= api.requests.len() { fail .Argument }
     let m = api.requests[op.to_u64()]
     if target.version < m.since { fail .Version }
@@ -107,5 +107,12 @@ pub fn Connection.object_id(c: Connection, target: Proxy) -> u32 needs { Native 
 
 pub fn Connection.interface_name(c: Connection, target: Proxy) -> str fails { Error } {
     let slot = checked(c,target)?
-    c.types.schemas[c.objects[slot].schema].name.clone()
+    c.types.schemas[c.objects[slot].handle.schema].name.clone()
+}
+
+// Incoming events remain decodable after a destructor or slot reuse. Never
+// dereference a native pointer or use this snapshot check to authorize sends.
+priv fn incoming_type(c: Connection, source: Proxy, name: str) -> bool fails { Error } {
+    if source.owner != c.queue || source.opened != c.opened || source.schema >= c.types.schemas.len() { fail .Closed }
+    name.is_empty() || c.types.schemas[source.schema].name == name
 }
