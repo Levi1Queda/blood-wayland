@@ -45,10 +45,11 @@ priv fn notify(q: u64, kind: u64, detail: u64, data: u64) needs { Native } {
 
 priv fn free_node(node: u64) needs { Native } {
     let n = load_word(node+24)
-    let data = load_words(node+NODE*8,n*2)
+    let pair: [u64; 2] = [0; 2]
     for i in 0..n {
-        let kind = data[2*i]
-        let value = data[2*i+1]
+        read_words(mut pair,node+(NODE+2*i)*8)
+        let kind = pair[0]
+        let value = pair[1]
         if kind == FD { let _ = Native.close_fd((value & 4294967295u64).to_i32()) }
         if kind == STRING || kind == ARRAY || kind == OBJECT || kind == NEW_ID { Native.free(value) }
     }
@@ -75,7 +76,7 @@ priv fn snapshot(owner: u64, data: u64) -> Resource needs { Native } {
 }
 
 priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
-    let words = load_words(node+NODE*8,count*2)
+    let pair: [u64; 2] = [0; 2]
     let args: Vec<Value> = Vec.with_capacity(count)
     errdefer {
         // An earlier fd may have moved out of the node before a later
@@ -85,11 +86,13 @@ priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { 
         }
     }
     for i in 0..count {
-        let kind = words[2*i]
-        let raw = words[2*i+1]
+        let at = node+(NODE+2*i)*8
+        read_words(mut pair,at)
+        let kind = pair[0]
+        let raw = pair[1]
         if kind == FD {
             let file = adopt(mut s,(raw & 4294967295u64).to_i32())
-            store_words(node+(NODE+2*i)*8,[0u64])
+            store_words(at,[0u64])
             args.push(.Fd(file))
         } else if kind == OBJECT || kind == NEW_ID {
             if raw == 0 { args.push(.Null) }
