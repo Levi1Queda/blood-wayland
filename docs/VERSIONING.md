@@ -4,7 +4,7 @@ blood-wayland is a developer preview during the Blood 0.x series. The SDK stays 
 
 ## Releases
 
-- Tags are named `v0.x.y`. The current line is `v0.1.0`.
+- Tags are named `v0.x.y`. The current release is `v0.1.1`.
 - A new `0.x` minor release may change generated names, public functions, error cases or the supported Blood revision. Read the release notes before updating a consumer.
 - A patch release (`0.x.y+1`) contains fixes and compatible documentation or performance changes.
 - Every release updates the package manifests, [CHANGELOG](../CHANGELOG.md) and the compatibility table in [TESTING](TESTING.md).
@@ -25,7 +25,7 @@ Dep {
 }
 ```
 
-The SDK tag identifies the scanner, runtime templates and documentation. Use `git rev-parse 'v0.1.0^{commit}'` in the SDK checkout to record its commit. Also record the Blood, libwayland, wayland-protocols and XML revisions when reproducing a build.
+The SDK tag identifies the scanner, runtime templates and documentation. Use `git rev-parse 'v0.1.1^{commit}'` in the SDK checkout to record its commit. Also record the Blood, libwayland, wayland-protocols and XML revisions when reproducing a build.
 
 ## Compatibility
 

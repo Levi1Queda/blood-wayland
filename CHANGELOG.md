@@ -2,6 +2,22 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## [0.1.1] - 2026-12-26
+
+### Added
+
+- CI coverage for a Weston headless window with Pixman and for window interoperability in both directions with bwl at a pinned revision.
+- Benchmarks for live client and proxy counts, request and reply allocations, and proxy creation and destruction. [v0.1.1 measurements](docs/perf/2026-12-26-v0.1.1.md)
+- A Mar Morto case study in the [cookbook](docs/COOKBOOK.md#consume-the-sdk-from-a-compositor).
+
+### Changed
+
+- Client dispatch uses an index for live proxies and reuses vacant slots. Message encoding and decoding allocate less memory.
+
+### Fixed
+
+- The window example destroys its surface before waiting for the compositor to release its final SHM buffer. The C peer exercises this release order.
+
 ## [0.1.0] - 2026-12-26
 
 First public developer preview.
@@ -22,4 +38,5 @@ First public developer preview.
 - Tested on Fedora Linux x86-64, Blood 0.0.23, libwayland-client/server 1.26.0, wayland-protocols 1.50. See [TESTING](docs/TESTING.md).
 - API is a 0.x preview and may change between minor releases.
 
+[0.1.1]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.0

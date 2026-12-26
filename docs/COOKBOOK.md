@@ -122,6 +122,14 @@ Encode a table on the server with `Server.dmabuf_table` and indices with `dmabuf
 
 Validate the buffer with `Server.shm_buffer` and copy rows with `Server.read_pixels`. The reader accepts XRGB8888 and ARGB8888 and reports short reads instead of touching unmapped memory. The [headless server](../examples/headless-server/main.blood) verifies and releases a full frame.
 
+## Consume the SDK from a compositor
+
+Mar Morto, a Blood rewrite of Maré, tested its first headless window using `wlserver` generated from `v0.1.0`. Its build fetched the SDK tag in a temporary checkout and pinned the exported package commit. The SDK client and the independent bwl client each opened at 640 × 360, resized to 768 × 432 and closed on the compositor's request. [Maré](https://github.com/Levi1Queda/mare)
+
+The compositor kept its SHM pool descriptors until the last buffer referencing each pool was destroyed. It could then release the descriptors through `close_fd`. The generated xdg-shell bindings carried configure serials and frame events.
+
+To exercise the same package integration with the bundled examples, run `tests/verify.sh --release` in a checkout of this release. It builds the [headless server](../examples/headless-server/main.blood) and [window client](../examples/window/main.blood) as separate Git consumers and runs them over a private socket. The [distribution guide](DISTRIBUTION.md#use-a-release) shows how to export those package dependencies for another project.
+
 ## More examples
 
 - [Window client](../examples/window/main.blood) and [headless server](../examples/headless-server/main.blood): xdg-shell, SHM pixels, resizes and buffers.
