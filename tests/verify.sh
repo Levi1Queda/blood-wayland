@@ -142,6 +142,38 @@ build_consumer demo examples/echo-server blood-server server
 build_consumer headless examples/headless-server blood-compositor server
 build_consumer multi tests/multi multi both
 
+# Cookbook programs are extracted verbatim and built as Git consumers.
+build_doc() (
+    name=$1
+    dir="$tmp/doc-$name"
+    mkdir "$dir"
+    awk -v ns="$name" '
+        /^```blood$/ { block=1; next }
+        /^```$/ { block=copy=0 }
+        block && $0=="namespace " ns { copy=1 }
+        copy { print }' "$root/docs/COOKBOOK.md" > "$dir/main.blood"
+    test -s "$dir/main.blood"
+    cd "$dir"
+    {
+        echo "Package {"
+        echo "    name: \"$name\""
+        echo "    entry: \"$name.main\""
+        echo "    deps: ["
+        echo "        Dep { name: \"wlgen\", source: .Git { url: \"file://$tmp/wlgen\", rev: \"$client_rev\" }, allow_ffi: true, allow_callbacks: [\"wlgen_dispatch\"] }"
+        echo "        Dep { name: \"wlserver\", source: .Git { url: \"file://$tmp/wlserver\", rev: \"$server_rev\" }, allow_ffi: true, allow_callbacks: [\"wlserver_connect\",\"wlserver_disconnect\",\"wlserver_bind\",\"wlserver_request\",\"wlserver_release\",\"wlserver_global_filter\",\"wlserver_timer\",\"wlserver_signal\",\"wlserver_fd\"] }"
+        echo "    ]"
+        echo "}"
+    } >package.blood
+    blood pkg lock
+    blood check
+    blood lint
+    blood build "$name.main" "$profile" -o "$tmp/doc-$name-bin"
+)
+for name in registry cookbook_client private_server; do build_doc "$name"; done
+timeout -k 2 10 "$root/tests/blood-pair.sh" "$tmp/doc-private_server-bin" "$tmp/doc-cookbook_client-bin" | tee "$tmp/cookbook"
+grep -qx '7 hello' "$tmp/cookbook"
+echo "Cookbook: private server and typed client exchanged an echo"
+
 # The echo guide programs must work when copied verbatim into clean packages.
 if [[ $profile == --release ]]; then
     for name in demo client; do

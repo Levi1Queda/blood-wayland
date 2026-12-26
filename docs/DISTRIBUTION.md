@@ -63,6 +63,18 @@ Git commit identity and timestamps are fixed for reproducibility. `SOURCE_DATE_E
 
 The callback grants are derived in the distribution check from `@c_symbol` declarations in the package templates. This includes `wlserver_global_filter`, `wlserver_timer`, `wlserver_signal`, and `wlserver_fd`; keep a consumer's list in sync when the package exports change.
 
+## Use a release
+
+A release tag identifies the scanner, runtime templates and documentation. Export the generated packages from that checkout so consumers pin the resulting package revisions:
+
+```sh
+git clone --depth 1 --branch v0.1.0 https://github.com/Levi1Queda/blood-wayland.git
+cd blood-wayland
+scripts/export-local-git.sh /tmp/blood-wayland-packages tests/echo.xml
+```
+
+Use the revisions from `REVISIONS.txt` in the consumer manifest above. Record the release tag together with the Blood, libwayland, wayland-protocols and XML versions in the consumer notes. See [versioning](VERSIONING.md) for the 0.x policy.
+
 ## Continuous integration
 
 [GitHub Actions](../.github/workflows/ci.yml) uses a disposable Fedora 45 container on a GitHub-hosted x86-64 runner. It verifies the Blood 0.0.23 download against a pinned SHA-256 digest and checks the Wayland library and protocol versions. The workflow runs the [offline development and release suites](TESTING.md) and the Git distribution test. Neither test needs a desktop session.

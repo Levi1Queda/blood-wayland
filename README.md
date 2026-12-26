@@ -1,5 +1,7 @@
 # blood-wayland
 
+[![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
+
 Build Wayland clients and servers in [Blood](https://blood-lang.org/) from standard or custom protocol XML. The scanner generates typed calls for client requests and server events, and typed decoders for incoming requests and events. The runtime checks object lifetimes and negotiated versions, and delivers messages as owned batches.
 
 Use **`wlgen`** for clients, **`wlserver`** for servers, or both in one process. Each package links directly to its system libwayland library and ships without C sources. The scanner uses only the Blood standard library.
@@ -45,11 +47,14 @@ The timeout is in milliseconds. An idle timeout returns an empty batch. The [com
 ## Developer guides
 
 - [Package integration](docs/DISTRIBUTION.md) — generate standalone Git dependencies and pin their revisions.
-- [Bindings](docs/BINDINGS.md) — typed calls, enums, constructors and low-level ABI helpers.
+- [Bindings](docs/BINDINGS.md) — typed calls and decoders, enums, constructors and low-level ABI helpers.
+- [Cookbook](docs/COOKBOOK.md) — short programs for the common recipes.
 - [Client event loops](docs/LOOP.md) — polling, backpressure, cancellation and native queues.
 - [Server integration](docs/SERVER.md) — credentials, private globals, event sources and shared memory.
 - [DMA-BUF format tables](docs/DMABUF.md) — announce and read linux-dmabuf feedback formats.
+- [Versioning](docs/VERSIONING.md) — 0.x policy, pinning and compatibility.
 - [Compatibility and testing](docs/TESTING.md) — supported configurations, interoperability and benchmarks.
+- [Changelog](CHANGELOG.md) — release history.
 
 ## License
 
