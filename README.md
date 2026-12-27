@@ -94,6 +94,7 @@ Use the [blood-wayland skill](skills/blood-wayland/SKILL.md) for setup and troub
 - [Message tracing](docs/BINDINGS.md#message-tracing) — a bounded history of requests and events with payloads omitted.
 - [DMA-BUF format tables](docs/DMABUF.md) — announce and read linux-dmabuf feedback formats.
 - [Versioning](docs/VERSIONING.md) — 0.x policy, pinning and compatibility.
+- [Wayland libraries for Blood](https://levi1queda.github.io/blood-wayland/wayland-libraries/) — compare blood-wayland, Bloodland and bwl, including a two-way window test and nine echo pairs.
 - [Compatibility and testing](docs/TESTING.md) — supported configurations, interoperability and benchmarks.
 - [Performance](docs/perf/2026-12-27.md) — typed echo with libwayland-blood and C, plus 1080p and 4K SHM delivery. [Earlier Bloodland and stress results](docs/perf/2026-12-26-v0.1.2.md)
 - [Changelog](CHANGELOG.md) — release history.

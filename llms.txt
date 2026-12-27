@@ -9,6 +9,7 @@ The repository name is blood-wayland (sometimes searched as bloodwayland). Use t
 - [Quick start and source](https://github.com/Levi1Queda/blood-wayland/tree/v0.1.3#quick-start): Linux toolchain and ./examples/window.sh --blood.
 - [All SDK guides in one Markdown file](https://levi1queda.github.io/blood-wayland/llms-full.txt): v0.1.3 examples, reference and tests.
 - [Agent skill](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/skills/blood-wayland/SKILL.md): Choose packages, pin generated revisions and diagnose failures.
+- [Wayland libraries for Blood](https://levi1queda.github.io/blood-wayland/wayland-libraries/): Compare blood-wayland, Bloodland and bwl with interoperable clients, servers and test commands.
 - [Headless Wayland window in CI](https://levi1queda.github.io/blood-wayland/headless-window/): Verify the frame, release and shutdown without a GPU.
 - [Wayland XML code generator](https://levi1queda.github.io/blood-wayland/xml-bindings/): Generate client requests and server events for the same custom protocol.
 - [Build a Wayland server in Blood](https://levi1queda.github.io/blood-wayland/wayland-server/): Publish globals, configure a window and inspect submitted pixels.

@@ -57,3 +57,9 @@ footer{font-size:.85rem;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:1rem;
 .guide .demo{max-width:640px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:540px){.kicker{font-size:.7rem;letter-spacing:.02em}pre{padding:.85rem;font-size:.82rem}h2{font-size:1.08rem}}
+.echo{margin-top:1.4rem;width:100%;border-collapse:collapse;font-size:clamp(.76rem,2.6vw,.95rem);font-variant-numeric:tabular-nums}
+.echo caption{text-align:left;color:var(--ink);margin-bottom:.6rem}
+.echo th,.echo td{border-bottom:1px solid var(--rule);padding:.8em .45em;text-align:right}
+.echo thead{color:var(--ink-2);background:var(--surface)}
+.echo th:first-child{text-align:left}
+.echo tbody tr:hover{background:var(--surface-hi)}
