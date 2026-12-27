@@ -30,6 +30,8 @@ priv fn queues(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.
     assert c.prepare_read()?
     let twice = try c.prepare_read()
     assert twice is .Err(.Argument)
+    let prepared = try c.dispatch_queue(q,0)
+    assert prepared is .Err(.Argument)
     let busy = try c.dispatch_pending()
     assert busy is .Err(.Argument)
     let barrier = try c.roundtrip(0)
@@ -59,7 +61,7 @@ priv fn queues(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.
     assert c.prepare_read()?
     c.read_events()?
     assert !c.prepare_read_queue(other)?
-    let later = c.dispatch_queue_pending(other)?
+    let later = c.dispatch_queue(other,0)?
     assert later.len() == 1 && later[0].source == proxy
     let earlier = c.dispatch_queue_pending(q)?
     assert earlier.len() == 2
@@ -81,6 +83,13 @@ priv fn queues(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlgen.
     c.set_queue(proxy,.None)?
     assert c.prepare_read_queue(q)?
     c.cancel_read()?
+    c.set_queue(proxy,.Some(q))?
+    assert c.dispatch_queue(q,1)?.is_empty()
+    wlserver.demo_echo_v1_event_reply_send(mut host,r,23,"timed")?
+    host.flush()
+    let timed = c.dispatch_queue(q,100)?
+    assert timed.len() == 1 && timed[0].source == proxy && timed[0].args[0] == wlgen.Value.Uint(23)
+    c.set_queue(proxy,.None)?
 }
 
 // Stop servicing the server until the client's nonblocking send buffer fills.

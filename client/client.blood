@@ -26,6 +26,7 @@ pub struct Event {
 @derive(Copy) priv struct Bound {
     ptr: u64
     handle: Proxy
+    in_flight: bool = false
 }
 
 pub linear struct Connection {
@@ -40,6 +41,7 @@ pub linear struct Connection {
     priv types: Tables
     priv files: Vec<FileSlot>
     priv queues: Vec<u64> = []
+    priv trace: Trace = Trace {}
     priv prepared: bool = false
     priv failed: bool
 }
@@ -71,9 +73,7 @@ priv fn initialize(d: u64) -> Connection needs { Native } fails { Error } {
     let r = Native.request(d,wl_display_request_get_registry_opcode,desc,wl_registry_version,0,wl_display_request_get_registry_args())
     if r == 0 { fail .Transport }
     errdefer Native.destroy(r)
-    let q = Native.calloc(QUEUE_WORDS,8)
-    if q == 0 { fail .Memory }
-    store_words(q+64,[q])
+    let q = new_queue_storage()?
     errdefer Native.free(q)
     if Native.listen(r,Native.callback(),q,0) != 0 { fail .Transport }
     Connection { types, files: [], display: d, opened: std.perf.now_ns(), registry: r, queue: q, globals: [], objects: [], failed: false }
@@ -127,6 +127,14 @@ priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } 
             let index = op.to_u64()
             if index >= api.events.len() || api.events[index].since > handle.version { fail .Protocol }
             let terminal = api.events[index].destructor
+            if c.trace.limit > 0 {
+                record(mut c.trace,.Event,handle.schema,0,Native.object_id(h[1]),handle.version,op,api.events[index],args)
+            }
+            // Only swapchain buffers enter this state. Consume the original
+            // notification here so replaying an owned Event cannot free a slot.
+            if c.objects[handle.slot].in_flight && op == wl_buffer_event_release_opcode {
+                c.objects[handle.slot].in_flight = false
+            }
             events.push(Event { source: handle, opcode: op, args: move args })
             if terminal {
                 Native.destroy(h[1])
@@ -143,19 +151,30 @@ priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } 
 /// Flush requests, dispatch through a sync barrier and return owned events.
 /// A failed barrier invalidates the connection. Call close even on failure.
 pub fn Connection.roundtrip(mut c: Connection, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    barrier(mut c,0,timeout_ms)?
+}
+
+/// Synchronize a dedicated queue without running callbacks on other queues.
+pub fn Connection.roundtrip_queue(mut c: Connection, q: EventQueue, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    let ptr = queue_ptr(c,q)?
+    barrier(mut c,ptr,timeout_ms)?
+}
+
+priv fn barrier(mut c: Connection, queue: u64, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
     idle(c)?
     errdefer c.failed = true
     let desc = c.types.pointers[resolve(c.types,"wl_callback")?]
     let callback = Native.request(c.display,wl_display_request_sync_opcode,desc,wl_callback_version,0,wl_display_request_sync_args())
     if callback == 0 { fail .Transport }
     defer Native.destroy(callback)
+    if queue != 0 { Native.set_queue(callback,queue) }
     store_words(c.queue+16,[callback,0u64,0u64])
     if Native.listen(callback,Native.callback(),c.queue,0) != 0 { fail .Transport }
     defer store_words(c.queue+16,[0u64])
     let deadline = std.perf.now_ns()+timeout_ms.to_u64()*1000000
     while load_word(c.queue+24) == 0 {
         if std.perf.now_ns() >= deadline { fail .Timeout }
-        pump(mut c,deadline)?
+        pump(mut c,queue,deadline)?
     }
     drain(mut c)?
 }
@@ -170,8 +189,18 @@ pub fn negotiate(advertised: u32, schema: u32, ceiling: u32) -> u32 fails { Erro
 /// Dispatch one batch without a sync request. An idle timeout leaves the
 /// connection usable and returns an empty batch.
 pub fn Connection.dispatch(mut c: Connection, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    wait_for_batch(mut c,0,timeout_ms)?
+}
+
+/// Read once and deliver events from this queue only. Other queues may now have pending events.
+pub fn Connection.dispatch_queue(mut c: Connection, q: EventQueue, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    let ptr = queue_ptr(c,q)?
+    wait_for_batch(mut c,ptr,timeout_ms)?
+}
+
+priv fn wait_for_batch(mut c: Connection, queue: u64, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
     idle(c)?
     errdefer c.failed = true
-    pump(mut c,std.perf.now_ns()+timeout_ms.to_u64()*1000000)?
+    pump(mut c,queue,std.perf.now_ns()+timeout_ms.to_u64()*1000000)?
     drain(mut c)?
 }

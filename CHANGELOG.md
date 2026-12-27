@@ -2,6 +2,14 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## [0.1.3] - 2026-12-27
+
+- Generate client bind helpers with a minimum version and a ceiling. Add timed dispatch and roundtrips on dedicated queues.
+- Add single-image uploads and double or triple buffering on the client. Track pools and buffers in dispatch order on the server and copy rectangular regions in five packed formats.
+- Add opt-in, bounded protocol traces on both sides. Each entry records message metadata and the count of transferred descriptors.
+- Reuse callback storage across batches and validate the target interface during marshalling. Typed generation rejects messages exceeding libwayland's 20 wire slots.
+- Add an external SHM client probe and a [repeatable comparison with libwayland-blood](docs/perf/2026-12-27.md) using generated Blood bindings on both sides.
+
 ## [0.1.2] - 2026-12-26
 
 ### Added
@@ -60,5 +68,7 @@ First public developer preview.
 - Tested on Fedora Linux x86-64, Blood 0.0.23, libwayland-client/server 1.26.0, wayland-protocols 1.50. See [TESTING](docs/TESTING.md).
 - API is a 0.x preview and may change between minor releases.
 
+[0.1.3]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3
+[0.1.2]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.0

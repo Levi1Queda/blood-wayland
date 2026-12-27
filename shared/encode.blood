@@ -4,7 +4,7 @@ namespace wlgen
 // Count string terminators and padding. FDs are passed out of band.
 priv const MAX_MESSAGE_BYTES: u64 = 4096
 
-priv fn check_size(fixed_bytes: u64, args: [Value]) fails { Error } {
+priv fn wire_size(fixed_bytes: u64, args: [Value]) -> u64 {
     let size = fixed_bytes
     for arg in args {
         match arg {
@@ -13,13 +13,13 @@ priv fn check_size(fixed_bytes: u64, args: [Value]) fails { Error } {
             _ => ()
         }
     }
-    if size > MAX_MESSAGE_BYTES { fail .Argument }
+    size
 }
 
 priv fn encode(c: Connection, client: u64, message: Layout, args: [Value], mut words: [u64]) needs { Native } fails { Error } {
     if message.fields.len() > words.len() { fail .Unsupported }
-    check_size(message.fixed_bytes,args)?
-    // check_size includes the padded lengths of all strings and arrays.
+    if wire_size(message.fixed_bytes,args) > MAX_MESSAGE_BYTES { fail .Argument }
+    // wire_size includes the padded lengths of all strings and arrays.
     // Reuse that bound for their data, with headers in a separate region.
     let payload = c.types.scratch
     let index: u64 = 0

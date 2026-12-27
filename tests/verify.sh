@@ -8,12 +8,20 @@ profile=--dev
 live=0
 headless=0
 weston=0
-for option in "$@"; do
+shm_client=()
+while (( $# )); do
+    option=$1
+    shift
     case "$option" in
         --release) profile=--release ;;
         --live) live=1 ;;
         --headless) headless=1 ;;
         --weston) weston=1 ;;
+        --shm-client)
+            if (( ! $# )); then echo 'expected --shm-client COMMAND [ARGS...]' >&2; exit 2; fi
+            shm_client=("$@")
+            break
+            ;;
         *) echo "unknown option: $option" >&2; exit 2 ;;
     esac
 done
@@ -236,6 +244,11 @@ fi
 echo "missing display: connection rejected"
 if (( headless )); then "$root/tests/headless.sh" "$tmp/sunset"; fi
 if (( weston )); then "$root/tests/weston.sh" "$tmp/sunset"; fi
+if [[ $profile == --release ]] || (( ${#shm_client[@]} )); then
+    build_consumer probe tests/probe probe server
+    if (( ! ${#shm_client[@]} )); then shm_client=("$tmp/sunset"); fi
+    timeout -k 2 15 "$root/tests/blood-pair.sh" "$tmp/probe" "${shm_client[@]}"
+fi
 if (( live )); then
     timeout 5 "$tmp/inspect" >"$tmp/globals"
     grep -qx wl_compositor "$tmp/globals"

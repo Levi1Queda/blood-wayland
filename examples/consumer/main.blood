@@ -13,9 +13,7 @@ pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlserver.Error, std.s
         let _ = server.dispatch(500)?
         server.flush()
         let _ = c.dispatch(500)?
-        let globals = c.globals()
-        assert globals.len() == 1 && globals[0].name == "wl_compositor"
-        let compositor = c.bind(globals[0].id,wlgen.wl_compositor_interface(),4)?
+        let compositor = wlgen.wl_compositor_bind(mut c,1,4)?
         let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,compositor)?
         assert c.flush()?
         let events = server.dispatch(500)?

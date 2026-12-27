@@ -2,6 +2,12 @@
 
 The `--client` and `--server` scanner modes keep the low-level ABI helpers and add typed helpers for messages sent and received by that side. The standalone mode stays low level. Generated code remains ordinary Blood and uses the existing `wlgen` client or `wlserver` server runtime.
 
+## Binding a global
+
+After `conn.roundtrip(1500)?`, use `wlgen.wl_compositor_bind(mut conn,4,6)?` to require version 4 and accept up to version 6. The scanner emits `<interface>_bind` for each client interface except the display and registry. It searches the current registry cache and caps the version at the generated schema and caller ceiling. Ties use announcement order. The call fails with `.MissingGlobal` for an absent interface and `.Version` for an invalid range or insufficient version.
+
+Use `conn.bind(id, interface, ceiling)` to select a particular output or seat by registry ID. [Version selection tests](../tests/multi/registry.blood)
+
 ## Message helpers
 
 For an outgoing request, client output provides a function named `<interface>_request_<name>_send` or `<interface>_request_<name>_construct`. The construct form is used when the request creates a statically named `new_id`. For an outgoing server event, the names are `<interface>_event_<name>_send` and `<interface>_event_<name>_spawn` when the event creates a child object.
@@ -57,7 +63,15 @@ Enum values are converted to and from their wire representation by generated hel
 
 The existing `<interface>_<direction>_<name>_args` builders and `<interface>_<direction>_<name>_decode` functions remain available. They expose ABI words and are useful for generic dispatch, testing, and custom codecs. Applications using these functions must still choose the correct target, maintain object lifetimes, respect nullability and negotiated versions, and interpret enum integers themselves.
 
-High-level helpers are generated only for statically typed messages that can be represented by the runtime. The dynamic `wl_registry.bind` request remains low level because its interface and version are runtime values. Generated typed helpers cover argument shape and target interface; they do not confirm that a compositor supports a protocol extension or define application policy.
+High-level helpers are generated for statically typed messages representable by the runtime. The typed scanner counts the expanded wire slots for dynamic constructors and rejects messages over libwayland's 20-slot limit. The raw scanner can still inspect these declarations. Both bind APIs handle the dynamic `wl_registry.bind` request.
+
+## Message tracing
+
+Enable a bounded history with `conn.set_trace_limit(128)` or `host.set_trace_limit(128)`. Calling `take_trace()` drains it in order. The `dropped` count reports how many earlier records were overwritten since the previous drain. Setting a new limit clears the history. Zero disables tracing and is the default.
+
+Each entry identifies the direction (`.Request` or `.Event`), interface, message, opcode, object ID, version, wire byte count including headers and padding, and descriptor count. The server includes the client ID. The client reports zero for that field. Text, arrays and descriptor numbers stay out of the trace.
+
+The trace covers application messages accepted for marshalling and delivered by dispatch. Internal display and registry traffic, connection lifecycle events and rejected sends are outside the trace. Outgoing entries record submission before transport delivery. [Roundtrip, overflow and descriptor tests](../tests/multi/trace.blood)
 
 ## Scanner modes
 

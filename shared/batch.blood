@@ -16,11 +16,22 @@ priv struct Queue {
     self_ptr: u64 = 0
 }
 priv const QUEUE_WORDS: u64 = 9
+// Keep one page of callback storage with the queue. The three words between
+// the header and the page are reserved for the server's wl_listener.
+priv const INLINE_OFFSET: u64 = (QUEUE_WORDS+3)*8
+priv const INLINE_BYTES: u64 = 4096
+
+priv fn new_queue_storage() -> u64 needs { Native } fails { Error } {
+    let q = Native.calloc(1,INLINE_OFFSET+INLINE_BYTES)
+    if q == 0 { fail .Memory }
+    store_words(q+56,[INLINE_BYTES,q])
+    q
+}
 
 priv fn reserve(mut q: Queue, bytes: u64) -> u64 needs { Native } {
     let size = (bytes+7)/8*8
     if size > q.left {
-        let capacity = std.num.max(size,4096u64)
+        let capacity = std.num.max(size,INLINE_BYTES)
         let block = Native.calloc(1,8+capacity)
         if block == 0 { return 0 }
         store_words(block,[q.block])
@@ -28,7 +39,8 @@ priv fn reserve(mut q: Queue, bytes: u64) -> u64 needs { Native } {
         q.left = capacity
     }
     q.left -= size
-    q.block+8+q.left
+    let base = if q.block == 0 { q.self_ptr+INLINE_OFFSET } else { q.block+8 }
+    base+q.left
 }
 
 priv fn append_node(mut q: Queue, node: u64) needs { Native } {
@@ -40,8 +52,12 @@ priv fn append_node(mut q: Queue, node: u64) needs { Native } {
 
 priv fn release_batch(q: u64) needs { Native } {
     let block = load_word(q+48)
+    // The error paths walk partially populated nodes. Restore calloc's zero
+    // invariant, including unused fd slots, before recycling any storage.
+    let left = if block == 0 { load_word(q+56) } else { 0u64 }
+    if left < INLINE_BYTES { let _ = Native.zero(q+INLINE_OFFSET+left,0,INLINE_BYTES-left) }
     store_words(q,[0u64,0u64])
-    store_words(q+40,[0u64,0u64,0u64])
+    store_words(q+40,[0u64,0u64,INLINE_BYTES])
     while block != 0 {
         let next = load_word(block)
         Native.free(block)

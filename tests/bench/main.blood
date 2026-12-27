@@ -14,8 +14,8 @@ priv fn run(mut c: wlgen.Connection, proxy: wlgen.Proxy, batch: u32, count: u32)
             if events.is_empty() { fail .Timeout }
             for event in events {
                 received += 1
-                if received > sent || event.source != proxy || event.opcode != wlgen.demo_echo_v1_event_reply_opcode
-                    || event.args[0] != wlgen.Value.Uint(received) || event.args[1] != wlgen.Value.Text("wayland") {
+                let .Some(.Reply { arg_serial, arg_text }) = wlgen.demo_echo_v1_decode_event(c,event)? else { fail .Protocol }
+                if received > sent || event.source != proxy || arg_serial != received || arg_text != "wayland" {
                     fail .Protocol
                 }
             }

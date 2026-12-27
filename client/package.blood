@@ -1,6 +1,6 @@
 Package {
     name: "wlgen"
-    version: "0.1.2"
+    version: "0.1.3"
     ffi: Ffi {
         symbols: [
             "wl_display_connect", "wl_display_connect_to_fd", "wl_display_disconnect", "wl_display_get_fd",
@@ -19,7 +19,7 @@ Package {
             "poll",
             "wl_proxy_destroy", "wl_proxy_get_class", "wl_proxy_get_version", "wl_proxy_get_id", "wl_proxy_marshal_array_flags",
             "wl_proxy_add_dispatcher", "wlgen_dispatch", "calloc", "free",
-            "memfd_create", "pread", "pwrite", "close", "memcpy", "strlen"
+            "memfd_create", "ftruncate", "pread", "pwrite", "close", "memcpy", "memset", "strlen"
         ]
         linux: Link { libs: ["wayland-client"] }
     }

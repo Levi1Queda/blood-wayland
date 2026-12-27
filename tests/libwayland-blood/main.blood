@@ -1,0 +1,83 @@
+namespace wayland.examples.echo
+
+// Both roles use the port's generated Blood API. The launcher owns the timeout.
+priv fn serve() needs { wayland.Native } {
+    let display = wayland.server.Display.create()
+    assert !display.is_null()
+    defer {
+        display.destroy_clients()
+        display.destroy()
+    }
+    let global = wayland.examples.echo_server.DemoEchoV1.create_global(display,2)
+    assert !global.is_null()
+    let peer = wayland.server.Client.create(display,3)
+    assert !peer.is_null()
+    while display.next_event() is .Some(event) {
+        match event {
+            .Requested { request } => {
+                match wayland.examples.echo_server.DemoEchoV1Request.of(request) {
+                    .Some(.Echo { serial, text }) => {
+                        let target = wayland.examples.echo_server.DemoEchoV1 { resource: request.resource }
+                        target.send_reply(serial,text)
+                    }
+                    .Some(.Destroy) => request.resource.destroy()
+                    _ => assert false
+                }
+            }
+            .Disconnected { .. } => return
+            _ => ()
+        }
+    }
+    assert false
+}
+
+priv fn run(display: wayland.client.Display, proxy: wayland.examples.echo_client.DemoEchoV1, batch: u32, count: u32) needs { wayland.Native } {
+    let sent: u32 = 0
+    let received: u32 = 0
+    while sent < count {
+        for _ in 0..batch {
+            sent += 1
+            proxy.echo(sent,"wayland")
+        }
+        while received < sent {
+            let .Some(event) = display.next_event() else { assert false; return }
+            let .Some(.Reply { serial, text }) = wayland.examples.echo_client.DemoEchoV1Event.of(event) else { assert false; return }
+            received += 1
+            assert event.proxy == proxy.proxy && serial == received && text == "wayland"
+        }
+    }
+}
+
+priv fn measure(batch: u32) -> u64 needs { wayland.Native } {
+    let display = wayland.client.Display.connect()
+    assert !display.is_null()
+    defer display.disconnect()
+    let registry = display.get_registry()
+    defer registry.destroy()
+    let done = display.sync()
+    let .Some(event) = display.next_event() else { assert false; return 0 }
+    let .Some(.Global { name, interface, version }) = wayland.client.RegistryEvent.of(event) else { assert false; return 0 }
+    assert interface == "demo_echo_v1" && version == 2
+    let .Some(barrier) = display.next_event() else { assert false; return 0 }
+    assert barrier.proxy == done.proxy
+    done.destroy()
+    let proxy = wayland.examples.echo_client.DemoEchoV1.bind(registry,name,2)
+    run(display,proxy,batch,1024)
+    let start = std.perf.now_ns()
+    run(display,proxy,batch,8192)
+    let elapsed = std.perf.now_ns()-start
+    proxy.destroy()
+    assert display.roundtrip() >= 0
+    elapsed
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let arg = std.sys.Env.arg(0) ?? ""
+    provide { std.Unsafe, wayland.C } {
+        provide { wayland.Call } {
+            if arg == "--fd3" { serve(); return }
+            let elapsed = measure(if arg == "32" { 32 } else { 1 })
+            std.sys.Stdio.write_out("$elapsed\n")?
+        }
+    }
+}

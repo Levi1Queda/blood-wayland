@@ -51,7 +51,32 @@ pub fn Connection.bind(mut c: Connection, id: u32, move api: Interface, ceiling:
     }
     if advertised == 0 { fail .MissingGlobal }
     let v = negotiate(advertised,api.version,ceiling)?
-    let schema = resolve(c.types,api.name)?
+    bind_global(mut c,id,api.name,v)?
+}
+
+// Only the registry cache is consulted. Keep the first announcement on a
+// tie, including a tie caused by the application's version ceiling.
+priv fn bind_best(mut c: Connection, name: str, schema_version: u32, minimum: u32, ceiling: u32) -> Proxy needs { Native } fails { Error } {
+    if c.failed { fail .Closed }
+    let limit = std.num.min(ceiling,schema_version)
+    if minimum == 0 || minimum > limit { fail .Version }
+    let choice: Option<u32> = .None
+    let version: u32 = 0
+    for global in c.globals {
+        if global.name != name { continue }
+        if choice.is_none() || global.version > version {
+            choice = .Some(global.id)
+            version = std.num.min(limit,global.version)
+            if version == limit { break }
+        }
+    }
+    let .Some(id) = choice else { fail .MissingGlobal }
+    if version < minimum { fail .Version }
+    bind_global(mut c,id,name,version)?
+}
+
+priv fn bind_global(mut c: Connection, id: u32, name: str, v: u32) -> Proxy needs { Native } fails { Error } {
+    let schema = resolve(c.types,name)?
     let ty = c.types.pointers[schema]
     let args = wl_registry_request_bind_args(id,load_word(ty),v)
     let ptr = Native.request(c.registry,wl_registry_request_bind_opcode,ty,v,0,args)
@@ -64,10 +89,11 @@ priv fn wire_object(c: Connection, _client: u64, other: Proxy, want: Option<u64>
     obj.ptr
 }
 
-priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], construct: bool) -> Option<Proxy> needs { Native } fails { Error } {
+priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], construct: bool, expected: str = "") -> Option<Proxy> needs { Native } fails { Error } {
     let slot = checked(c,target)?
     let obj = c.objects[slot]
     let api = c.types.schemas[obj.handle.schema]
+    if !expected.is_empty() && api.name != expected { fail .Argument }
     if op.to_u64() >= api.requests.len() { fail .Argument }
     let m = api.requests[op.to_u64()]
     if target.version < m.since { fail .Version }
@@ -81,6 +107,9 @@ priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], constr
     encode(c,0,m,args,mut words)?
     let flags = if m.destructor { 1u32 } else { 0u32 }
     let ty = if construct { c.types.pointers[child] } else { 0u64 }
+    if c.trace.limit > 0 {
+        record(mut c.trace,.Request,target.schema,0,Native.object_id(obj.ptr),target.version,op,m,args)
+    }
     let ptr = Native.request(obj.ptr,op,ty,target.version,flags,words)
     if flags == 1 { forget(mut c,slot) }
     if construct { return .Some(track(mut c,ptr,child,target.version)?) }

@@ -44,6 +44,6 @@ if [[ $side == server ]]; then
     # Preserve the standalone scanner's existing namespace. Split the two
     # assembled packages so a nested compositor can import them together.
     sed -i 's/^namespace wlgen$/namespace wlserver/' "$out"/*.blood
-    sed -i 's/\bConnection\b/Server/g' "$out/files.blood" "$out/encode.blood"
+    sed -i 's/\bConnection\b/Server/g' "$out/files.blood" "$out/encode.blood" "$out/trace.blood"
 fi
 trap - EXIT

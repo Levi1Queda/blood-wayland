@@ -56,7 +56,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, std.s
                     _ => ()
                 }
             }
-            server.flush()
+            // The next dispatch flushes all replies before waiting for input.
         }
     }
 }

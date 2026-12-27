@@ -1,20 +1,21 @@
 # Compatibility and testing
 
-The supported ABI is little-endian Linux x86-64. The reference configuration uses Blood 0.0.23, libwayland 1.26.0 and wayland-protocols 1.50. Older library versions and other architectures are unverified. Pin generated packages by revision while the API is in preview.
+The supported ABI is little-endian Linux x86-64. Local release checks used Blood 0.0.23 and 0.0.25, libwayland 1.26.0 and wayland-protocols 1.50. Pin generated packages by revision while the API is in preview.
 
-The 0.1.2 candidate passed 21 unit tests and the comparison of 928 protocol messages across 60 XML files on Fedora 45. Local integration covered Cage, both directions of bwl interoperability and the Mar Morto prototype. The Weston entry comes from [v0.1.1 CI](https://github.com/Levi1Queda/blood-wayland/actions/runs/51991698958).
+On 2026-12-27 both compilers on the 0.1.3 candidate passed 22 unit tests and the release suite with Weston and Cage on Fedora 45. All three scanner modes matched the system scanner for 191 interfaces, 928 messages and 59 notices across 60 XML files. The checks below exercise a subset of those protocols over live connections.
 
 | Environment | Coverage |
 | --- | --- |
-| Private Blood client and server | Registry, queues, resource reuse, file descriptors, SHM, DMA-BUF format tables, typed decoders and protocol errors |
+| Private Blood client and server | Registry version selection, timed queues, resource reuse, file descriptors, bounded traces, SHM pool lifetimes, out-of-order buffer releases, DMA-BUF format tables, typed decoders and protocol errors |
 | [Viewport and fractional scale](../tests/multi/viewport.blood) | One surface, 125% preferred scale, fixed-point source coordinates, 640 × 360 destination and teardown over a private socket |
 | Independent C peers | Version negotiation, echo, object and descriptor transfer, resize and delayed buffer release |
 | bwl 61fefe7 | SDK client on bwl maps, resizes and presents a captured frame. The bwl client on the SDK server maps, presents a 640 × 360 frame and handles close. |
 | Weston 15.0.2 with Pixman | Isolated xdg-shell window at 640 × 360, frame completion and shutdown |
 | Cage with Pixman | Isolated xdg-shell window, frame completion and shutdown |
+| [External SHM clients](../tests/probe/main.blood) | One frame each from foot 1.28.0 (636 × 320), a GTK 4.24.2 window with Cairo (360 × 220) and the libwayland-blood window at `62082a1` (320 × 240) |
 | Mar Morto | Separate local compositor with SDK and bwl clients, two frames, resize and shutdown. [Captured SDK frames](COOKBOOK.md#consume-the-sdk-from-a-compositor) |
 
-The client supports one reader per connection. Dynamic `new_id` is supported for registry binding. The SHM row reader accepts XRGB8888 and ARGB8888. See the [client](LOOP.md) and [server](SERVER.md) guides for ownership rules.
+The client supports one reader per connection. Dynamic `new_id` is supported for registry binding. See the [client](LOOP.md) and [server](SERVER.md#shared-memory) guides for ownership rules and supported SHM formats.
 
 ## Run the suite
 
@@ -29,6 +30,16 @@ scripts/test-distribution.sh
 The verifier builds a fresh scanner and compares generated metadata with the system scanner. It checks both packages as Git dependencies and runs independent C peers on private sockets. The release profile also compiles and runs the programs in the [echo guide](ECHO.md).
 
 Use `--headless` for an isolated Cage session or `--weston` for an isolated Weston session. GitHub Actions runs the Weston check in the release profile. `--live` queries your current Wayland registry. Use `PROFILE_ALLOC=1` to profile allocations in the multi-client test.
+
+## Test a client against the SDK server
+
+The release suite builds a small xdg-shell peer and runs the bundled window against it. To substitute an external SHM client, put `--shm-client` last followed by its command and arguments. The probe waits for an acknowledged configure, reads a nonblank toplevel buffer of up to 4096 × 4096 pixels, sends release and close, then waits for the client to disconnect. It runs with a private socket, a seat with zero input capabilities and a single output. Coverage is limited to the first frame and shutdown.
+
+```sh
+tests/verify.sh --release --shm-client foot --config=/dev/null --log-no-syslog \
+    --hold --window-size-pixels=640x360 /usr/bin/printf blood-wayland
+tests/verify.sh --release --shm-client /path/to/libwayland-blood/build/examples/window
+```
 
 ## Interoperability with bwl
 
@@ -48,6 +59,19 @@ Run `tests/bench.sh stress` to keep a single private server alive through succes
 Run `tests/compare.sh` to measure all four combinations of Blood and C clients and servers. Each pair exchanges 1,024 warmup requests and 8,192 timed requests over a private socket. The client checks each reply. The script reports the minimum, median and maximum time per echo across seven runs for batches of one and 32.
 
 Compare runs on the same hardware under similar load. These timings measure protocol overhead and scheduling. Rendering runs outside this benchmark.
+
+Run `BENCH_CPU=8 tests/bench.sh shm` on an available CPU to compare row reads, contiguous reads and double buffering with full 1080p and 4K frames. [Typed echo and SHM measurements](perf/2026-12-27.md)
+
+### libwayland-blood and C reference peers
+
+Pass a local checkout containing [libwayland-blood at 62082a1](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13). The script extracts the pinned sources into a temporary workspace, fetches the port's locked XML package and uses its scanner for both sides of the [echo protocol](../tests/echo.xml). The first run may need network access. Both [the port adapter](../tests/libwayland-blood/main.blood) and [the SDK client](../tests/bench/main.blood) use generated typed calls and decoders. The output labels are `Port`, `Blood` and `C`.
+
+Use Blood 0.0.23, an available CPU and a new TSV path. With 27 rounds each of the nine combinations starts the rotation three times.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 BENCH_ROUNDS=27 BENCH_TSV=/tmp/port-echo.tsv \
+    taskset -c 8 tests/compare.sh --libwayland-blood /path/to/libwayland-blood
+```
 
 ### Bloodland and C reference peers
 

@@ -135,8 +135,13 @@ priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
                     Error.Protocol => { valid = false; [] }
                     reason => { fail reason }
                 }
-                if valid { events.push(.Request { target, opcode: detail.to_u32(), args: move args }) }
-                else {
+                if valid {
+                    if s.trace.limit > 0 {
+                        let m = s.types.schemas[target.schema].requests[detail]
+                        record(mut s.trace,.Request,target.schema,target.client.id,target.id,target.version,detail.to_u32(),m,args)
+                    }
+                    events.push(.Request { target, opcode: detail.to_u32(), args: move args })
+                } else {
                     discard_fds(node)
                     rejected.push(target.client)
                 }

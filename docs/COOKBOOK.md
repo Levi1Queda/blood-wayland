@@ -81,19 +81,14 @@ pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
         let conn = wlgen.Connection.open()?
         defer conn.close()
         let _ = conn.roundtrip(1500)?
-        for g in conn.globals() {
-            if g.name != "demo_echo_v1" { continue }
-            let echo = conn.bind(g.id,wlgen.demo_echo_v1_interface(),1)?
-            wlgen.demo_echo_v1_request_echo_send(mut conn,echo,7,"hello")?
-            let replies = conn.dispatch(1500)?
-            if replies.is_empty() { fail wlgen.Error.Timeout }
-            let .Some(.Reply { arg_serial, arg_text }) = wlgen.demo_echo_v1_decode_event(conn,replies[0])? else { fail wlgen.Error.Protocol }
-            std.sys.Stdio.write_out("$arg_serial $arg_text\n")?
-            wlgen.demo_echo_v1_request_destroy_send(mut conn,echo)?
-            let _ = conn.roundtrip(1500)?
-            return
-        }
-        fail wlgen.Error.MissingGlobal
+        let echo = wlgen.demo_echo_v1_bind(mut conn,1,1)?
+        wlgen.demo_echo_v1_request_echo_send(mut conn,echo,7,"hello")?
+        let replies = conn.dispatch(1500)?
+        if replies.is_empty() { fail wlgen.Error.Timeout }
+        let .Some(.Reply { arg_serial, arg_text }) = wlgen.demo_echo_v1_decode_event(conn,replies[0])? else { fail wlgen.Error.Protocol }
+        std.sys.Stdio.write_out("$arg_serial $arg_text\n")?
+        wlgen.demo_echo_v1_request_destroy_send(mut conn,echo)?
+        let _ = conn.roundtrip(1500)?
     }
 }
 ```
@@ -162,7 +157,7 @@ Encode a table on the server with `Server.dmabuf_table` and indices with `dmabuf
 
 ## Read pixels from a SHM buffer
 
-Validate the buffer with `Server.shm_buffer` and copy rows with `Server.read_pixels`. The reader accepts XRGB8888 and ARGB8888 and reports short reads instead of touching unmapped memory. The [headless server](../examples/headless-server/main.blood) verifies and releases a full frame.
+Pass each dispatch event to `host.track_shm(event)?` before handling it. On a surface commit, look up the attached buffer with `host.shm_layout(buffer)?`. Read one row with `host.read_pixels` or copy a tightly packed area with `host.read_rect`. The [headless server](../examples/headless-server/main.blood) checks two pixels and releases the submitted buffer. See [pool ownership and pixel formats](SERVER.md#shared-memory).
 
 ## Consume the SDK from a compositor
 

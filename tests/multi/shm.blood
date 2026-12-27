@@ -25,4 +25,178 @@ priv fn shm(mut host: wlserver.Server) needs { wlserver.Native } fails { wlserve
     let stale = try host.read_pixels(layout,0,0,mut p)
     assert stale is .Err(.Closed)
     host.close_fd(reused)?
+
+    let sample = host.memory_file([1u8,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])?
+    for code in [wlserver.wl_shm_enum_format_entry_xbgr8888,wlserver.wl_shm_enum_format_entry_abgr8888] {
+        let rgba = host.shm_buffer(sample,16,0,2,2,8,code)?
+        assert rgba.format() == code && rgba.bytes_per_pixel() == 4
+        let image: [u8; 16] = [0; 16]
+        host.read_rect(rgba,0,0,2,2,mut image)?
+        assert image[0] == 1 && image[15] == 16
+        let cropped: [u8; 8] = [0; 8]
+        host.read_rect(rgba,1,0,1,2,mut cropped)?
+        assert cropped[0] == 5 && cropped[3] == 8 && cropped[4] == 13 && cropped[7] == 16
+        let partial = try host.read_rect(rgba,0,0,2,2,mut cropped)
+        let outside = try host.read_rect(rgba,4294967295,0,2,1,mut cropped)
+        assert partial is .Err(.Argument) && outside is .Err(.Argument)
+    }
+    host.close_fd(sample)?
+}
+
+// Requests can arrive in one batch, with the pool already gone
+// from the native object table by the time we see the first create request.
+priv fn managed_pools() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_shm_interface(),1)?
+    let socket = host.listen_auto()?
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let (shm_proxy,shm_resource) = bind_shm(mut host,mut c)?
+    let small = try c.create_shm_buffer(shm_proxy,2,2,4,.Entry_rgb565,[0u8,1])
+    let stride = try c.create_shm_buffer(shm_proxy,1,1,2,.Entry_xrgb8888,[0u8,1])
+    assert small is .Err(.Argument) && stride is .Err(.Argument)
+    let fd = c.memory_file([9u8,8,7,6,5,4,3,2,1,0,0,0])?
+    let pool = wlgen.wl_shm_request_create_pool_construct(mut c,shm_proxy,fd,4)?
+    c.close_fd(fd)?
+    let first = wlgen.wl_shm_pool_request_create_buffer_construct(mut c,pool,0,1,1,4,.Entry_xrgb8888)?
+    wlgen.wl_shm_pool_request_resize_send(mut c,pool,12)?
+    let second = wlgen.wl_shm_pool_request_create_buffer_construct(mut c,pool,4,1,2,4,.Entry_rgb565)?
+    wlgen.wl_shm_pool_request_destroy_send(mut c,pool)?
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    assert batch.len() == 6
+    let .Some(.CreatePool { arg_fd, arg_id, .. }) = wlserver.wl_shm_decode_request(host,batch[0])? else { fail wlserver.Error.Protocol }
+    assert arg_id.client == shm_resource.client
+    let .Some(.CreateBuffer { arg_id: a, .. }) = wlserver.wl_shm_pool_decode_request(host,batch[1])? else { fail wlserver.Error.Protocol }
+    let .Some(.CreateBuffer { arg_id: b, .. }) = wlserver.wl_shm_pool_decode_request(host,batch[3])? else { fail wlserver.Error.Protocol }
+    for event in batch { host.track_shm(event)? }
+    let moved = try host.close_fd(arg_fd)
+    assert moved is .Err(.Closed)
+    let layout = host.shm_layout(a)?
+    let rgb = host.shm_layout(b)?
+    assert rgb.bytes_per_pixel() == 2 && rgb.width() == 1 && rgb.height() == 2
+    let bytes: [u8; 4] = [0; 4]
+    host.read_pixels(layout,0,0,mut bytes)?
+    assert bytes[0] == 9 && bytes[3] == 6
+    wlgen.wl_buffer_request_destroy_send(mut c,first)?
+    assert c.flush()?
+    for event in host.dispatch(500)? { host.track_shm(event)? }
+    let expired = try host.read_pixels(layout,0,0,mut bytes)
+    assert expired is .Err(.Closed)
+    host.read_rect(rgb,0,0,1,2,mut bytes)?
+    assert bytes[0] == 5 && bytes[1] == 4 && bytes[2] == 1 && bytes[3] == 0
+    wlgen.wl_buffer_request_destroy_send(mut c,second)?
+    assert c.flush()?
+    for event in host.dispatch(500)? { host.track_shm(event)? }
+    let gone = try host.shm_layout(b)
+    assert gone is .Err(.Closed)
+
+    // The runner limits the process to 64 fds. Repeatedly abandon a live
+    // buffer on disconnect while this server and the first client stay up.
+    for _ in 0..80 {
+        let abandoned = abandon_buffer(mut host,socket)?
+        for event in host.dispatch(500)? { host.track_shm(event)? }
+        let stale = try host.read_pixels(abandoned,0,0,mut bytes)
+        assert stale is .Err(.Closed)
+    }
+}
+
+priv fn abandon_buffer(mut host: wlserver.Server, socket: str) -> wlserver.ShmBuffer needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let (shm_proxy,_) = bind_shm(mut host,mut c)?
+    let _ = c.create_shm_buffer(shm_proxy,1,1,4,.Entry_xrgb8888,[1u8,2,3,4])?
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    for event in batch { host.track_shm(event)? }
+    let .Some(.CreateBuffer { arg_id, .. }) = wlserver.wl_shm_pool_decode_request(host,batch[1])? else { fail wlserver.Error.Protocol }
+    host.shm_layout(arg_id)?
+}
+
+priv fn swapchain() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_shm_interface(),1)?
+    let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    let (shm_proxy,_) = bind_shm(mut host,mut c)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let queue = c.create_queue()?
+    c.set_queue(shm_proxy,.Some(queue))?
+    let huge = try c.create_shm_swapchain(shm_proxy,1,536870911,4,.Entry_xrgb8888)
+    assert huge is .Err(.Argument)
+    let chain = c.create_shm_swapchain(shm_proxy,1,1,4,.Entry_xrgb8888)?
+    let short = try c.present_shm(chain,surface,[1u8,2])
+    assert short is .Err(.Argument)
+    assert c.present_shm(chain,surface,[1u8,2,3,4])?
+    assert c.present_shm(chain,surface,[5u8,6,7,8])?
+    assert !c.present_shm(chain,surface,[9u8,0,0,0])?
+    assert c.flush()?
+    let buffers: Vec<wlserver.Resource> = []
+    let damage: u32 = 0
+    let commits: u32 = 0
+    for event in host.dispatch(500)? {
+        host.track_shm(event)?
+        match wlserver.wl_surface_decode_request(host,event)? {
+            .Some(.Attach { arg_buffer: .Some(b), .. }) => buffers.push(b)
+            .Some(.DamageBuffer { arg_width, arg_height, .. }) => {
+                assert arg_width == 1 && arg_height == 1
+                damage += 1
+            }
+            .Some(.Commit) => commits += 1
+            _ => ()
+        }
+    }
+    assert buffers.len() == 2 && buffers[0] != buffers[1] && damage == 2 && commits == 2
+    let first = host.shm_layout(buffers[0])?
+    let second = host.shm_layout(buffers[1])?
+    let bytes: [u8; 4] = [0; 4]
+    host.read_pixels(second,0,0,mut bytes)?
+    assert bytes[0] == 5 && bytes[3] == 8
+    // Release the second slot first. A read into another queue cannot
+    // authorize reusing it until the release callback actually runs.
+    wlserver.wl_buffer_event_release_send(mut host,buffers[1])?
+    host.flush()
+    assert c.dispatch(500)?.is_empty()
+    assert !c.present_shm(chain,surface,[9u8,0,0,0])?
+    assert c.dispatch_queue_pending(queue)?.len() == 1
+    assert c.present_shm(chain,surface,[9u8,0,0,0])?
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    assert batch.len() == 3
+    let .Some(.Attach { arg_buffer, .. }) = wlserver.wl_surface_decode_request(host,batch[0])? else { fail wlserver.Error.Protocol }
+    assert arg_buffer == .Some(buffers[1])
+    host.read_pixels(first,0,0,mut bytes)?
+    assert bytes[0] == 1 && bytes[3] == 4
+    host.read_pixels(second,0,0,mut bytes)?
+    assert bytes[0] == 9
+    c.destroy_shm_swapchain(chain)?
+    let next = c.create_shm_swapchain(shm_proxy,2,1,4,.Entry_rgb565,3)?
+    let stale = try c.present_shm(chain,surface,[9u8,0,0,0])
+    assert stale is .Err(.Closed)
+    c.destroy_shm_swapchain(next)?
+    assert c.flush()?
+    for event in host.dispatch(500)? { host.track_shm(event)? }
+    let closed = try host.read_pixels(first,0,0,mut bytes)
+    assert closed is .Err(.Closed)
+}
+
+priv fn bind_shm(mut host: wlserver.Server, mut c: wlgen.Connection) -> (wlgen.Proxy,wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    let _ = host.dispatch(500)?
+    host.flush()
+    let _ = c.dispatch(500)?
+    let shm_proxy = wlgen.wl_shm_bind(mut c,1,1)?
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    let .Bound { resource, .. } = batch[0] else { fail wlserver.Error.Protocol }
+    wlserver.wl_shm_event_format_send(mut host,resource,.Entry_xrgb8888)?
+    wlserver.wl_shm_event_format_send(mut host,resource,.Entry_rgb565)?
+    host.flush()
+    assert c.dispatch(500)?.len() == 2
+    (shm_proxy,resource)
 }

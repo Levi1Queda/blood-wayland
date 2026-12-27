@@ -1,0 +1,8 @@
+Package {
+    name: "frames"
+    entry: "frames.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlserver", allow_ffi: true }
+    ]
+}

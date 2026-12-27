@@ -6,11 +6,15 @@ Build Wayland clients and servers in [Blood](https://blood-lang.org/) from stand
 
 Use **`wlgen`** for clients, **`wlserver`** for servers, or both in one process. Each package links directly to its system libwayland library and ships without C sources. The scanner uses only the Blood standard library.
 
-**0.1.2 developer preview** · Linux x86-64 · Blood 0.0.23 · [MIT](LICENSE)
+**0.1.3 developer preview** · Linux x86-64 · Tested with Blood 0.0.23 and 0.0.25 · [MIT](LICENSE)
+
+Version 0.1.3 adds version-aware binding, reusable SHM buffers and per-connection message tracing. Regenerate both packages together to use the new APIs. [Benchmarks](docs/perf/2026-12-27.md) · [Changelog](CHANGELOG.md#013---2026-12-27)
 
 ## Quick start
 
-On Linux x86-64, you need Blood 0.0.23, Clang 16+, Git, Bash, `pkg-config`, the Wayland client and server development files, and `wayland-protocols`. The examples were tested with libwayland 1.26.0 and wayland-protocols 1.50. [Blood installation and platform requirements](https://github.com/anomalyco/blood/blob/v0.0.23/README.md#install)
+Blood 0.0.25 works with blood-wayland 0.1.3. The scanner and CI pin Blood 0.0.23. To use 0.0.25, confirm it with `blood --version` and run `export BLOOD_TOOLCHAIN=local` in your shell before running the commands below. This tells Blood to use the compiler on `PATH`. [Blood installation and platform requirements](https://github.com/anomalyco/blood/blob/v0.0.25/README.md#get-started)
+
+On Linux x86-64, you also need Clang 16+, Git, Bash, `pkg-config`, the Wayland client and server development files, and `wayland-protocols`. Both Blood versions passed the window test on Weston 15.0.2 headless with Pixman, using libwayland 1.26.0 and wayland-protocols 1.50.
 
 Run from the repository root. This builds the scanner and runs a private xdg-shell client and server.
 
@@ -44,10 +48,10 @@ Pass the same XML to each side of your protocol. The assembler includes the syst
 ./assemble.sh --server ./wlserver tests/echo.xml
 ```
 
-For example, the [echo protocol](tests/echo.xml) defines a request with a serial number and a string. Once the client has discovered the global, it can bind and send a request without constructing wire arguments by hand.
+For example, the [echo protocol](tests/echo.xml) defines a request with a serial number and a string. After registry discovery, the generated helper selects the highest version in the requested range, here 1 through 2.
 
 ```blood
-let echo = conn.bind(global.id, wlgen.demo_echo_v1_interface(), 2)?
+let echo = wlgen.demo_echo_v1_bind(mut conn, 1, 2)?
 wlgen.demo_echo_v1_request_echo_send(mut conn, echo, 1, "hello")?
 let replies = conn.dispatch(1500)?
 ```
@@ -58,12 +62,13 @@ The timeout is in milliseconds. An idle timeout returns an empty batch. The [com
 
 - [Bindings](docs/BINDINGS.md) — typed calls and decoders, enums, constructors and low-level ABI helpers.
 - [Cookbook](docs/COOKBOOK.md) — short programs for the common recipes.
-- [Client event loops](docs/LOOP.md) — polling, backpressure, cancellation and native queues.
-- [Server integration](docs/SERVER.md) — credentials, private globals, event sources and shared memory.
+- [Client event loops](docs/LOOP.md) — polling, queue-specific deadlines and double or triple buffering.
+- [Server integration](docs/SERVER.md) — credentials, private globals, event sources and SHM pool tracking.
+- [Message tracing](docs/BINDINGS.md#message-tracing) — a bounded history of requests and events with payloads omitted.
 - [DMA-BUF format tables](docs/DMABUF.md) — announce and read linux-dmabuf feedback formats.
 - [Versioning](docs/VERSIONING.md) — 0.x policy, pinning and compatibility.
 - [Compatibility and testing](docs/TESTING.md) — supported configurations, interoperability and benchmarks.
-- [Performance](docs/perf/2026-12-26-v0.1.2.md) — all nine client/server combinations with libwayland C and Bloodland, plus a five-minute stress run.
+- [Performance](docs/perf/2026-12-27.md) — typed echo with libwayland-blood and C, plus 1080p and 4K SHM delivery. [Earlier Bloodland and stress results](docs/perf/2026-12-26-v0.1.2.md)
 - [Changelog](CHANGELOG.md) — release history.
 
 ## License

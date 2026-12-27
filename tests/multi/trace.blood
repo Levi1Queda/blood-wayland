@@ -1,0 +1,48 @@
+namespace multi
+
+priv fn trace_messages() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.demo_echo_v1_interface(),2)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    let (p,r) = bind(mut host,mut c,2)?
+    assert c.take_trace().entries.is_empty()
+    c.set_trace_limit(2)
+    host.set_trace_limit(3)
+    let file = c.memory_file([1u8])?
+    wlgen.demo_echo_v1_request_echo_send(mut c,p,7,"maré")?
+    wlgen.demo_echo_v1_request_transfer_send(mut c,p,p,[1,2,3],file)?
+    c.close_fd(file)?
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    let .Some(.Transfer { arg_handle, .. }) = wlserver.demo_echo_v1_decode_request(host,batch[1])? else { fail wlserver.Error.Protocol }
+    host.close_fd(arg_handle)?
+    wlserver.demo_echo_v1_event_reply_send(mut host,r,7,"maré")?
+    host.flush()
+    let reply = c.dispatch(500)?
+    assert reply[0].args[1] == wlgen.Value.Text("maré")
+    let rejected = try c.send(p,0,[])
+    assert rejected is .Err(.Argument)
+    let history = c.take_trace()
+    assert history.dropped == 1 && history.entries.len() == 2
+    let transfer = history.entries[0]
+    assert transfer.direction == .Request && transfer.interface == "demo_echo_v1" && transfer.message == "transfer"
+    assert transfer.bytes == 20 && transfer.descriptors == 1 && transfer.object_id == r.id
+    assert transfer.opcode == 3 && transfer.client_id == 0 && transfer.version == 2
+    let response = history.entries[1]
+    assert response.direction == .Event && response.message == "reply" && response.bytes == 24
+    let server = host.take_trace()
+    assert server.dropped == 0 && server.entries.len() == 3
+    assert server.entries[0].client_id == r.client.id && server.entries[0].bytes == 24
+    assert server.entries[1].descriptors == 1 && server.entries[1].bytes == transfer.bytes
+    assert server.entries[2].direction == .Event && server.entries[2].message == "reply"
+    assert c.take_trace().entries.is_empty()
+    host.set_trace_limit(0)
+    wlgen.demo_echo_v1_request_destroy_send(mut c,p)?
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    assert host.take_trace().entries.is_empty()
+    let end = c.take_trace()
+    assert end.dropped == 0 && end.entries.len() == 1 && end.entries[0].message == "destroy"
+}

@@ -1,0 +1,37 @@
+namespace multi
+
+priv fn registry_versions() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let old = host.publish(wlserver.demo_echo_v1_interface(),1)?
+    let newer = host.publish(wlserver.demo_echo_v1_interface(),2)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    let missing = try wlgen.demo_echo_v1_bind(mut c,1,2)
+    assert missing is .Err(.MissingGlobal)
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    let _ = host.dispatch(500)?
+    host.flush()
+    let _ = c.dispatch(500)?
+    let high = wlgen.demo_echo_v1_bind(mut c,2,100)?
+    let capped = wlgen.demo_echo_v1_bind(mut c,1,1)?
+    assert high.version == 2 && capped.version == 1
+    let zero = try wlgen.demo_echo_v1_bind(mut c,0,1)
+    let inverted = try wlgen.demo_echo_v1_bind(mut c,2,1)
+    let unknown = try wlgen.demo_echo_v1_bind(mut c,3,3)
+    assert zero is .Err(.Version) && inverted is .Err(.Version) && unknown is .Err(.Version)
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    assert batch.len() == 2
+    let .Bound { global: best, .. } = batch[0] else { fail wlserver.Error.Protocol }
+    let .Bound { global: first, .. } = batch[1] else { fail wlserver.Error.Protocol }
+    assert best == newer && first == old
+    host.remove(newer)?
+    host.flush()
+    let _ = c.dispatch(500)?
+    let unavailable = try wlgen.demo_echo_v1_bind(mut c,2,2)
+    assert unavailable is .Err(.Version)
+    let fallback = wlgen.demo_echo_v1_bind(mut c,1,2)?
+    assert fallback.version == 1
+}

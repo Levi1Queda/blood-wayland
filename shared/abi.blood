@@ -120,6 +120,7 @@ priv struct Argument { kind: u32, nullable: bool, schema: Option<u64> }
 priv enum Constructor { None, Typed { slot: u64, schema: u64 }, Unsupported }
 
 priv struct Layout {
+    name: str
     since: u32
     destructor: bool
     fields: Vec<Argument>
@@ -164,7 +165,7 @@ priv fn layout(m: Message, names: Map<str,u64>) -> Layout fails { Error } {
         nullable = false
     }
     if !refs.is_empty() && refs.len() != fields.len() { fail .Protocol }
-    Layout { since: m.since, destructor: m.destructor, fields, constructor, fixed_bytes }
+    Layout { name: m.name.clone(), since: m.since, destructor: m.destructor, fields, constructor, fixed_bytes }
 }
 
 priv fn messages(mut s: Storage, rows: Vec<Message>, names: Map<str,u64>, pointers: Vec<u64>) -> (u64,Vec<Layout>) needs { Native } fails { Error } {

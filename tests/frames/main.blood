@@ -1,0 +1,105 @@
+namespace frames
+
+@derive(Copy, Eq, Show)
+priv enum Path { Rows, Rect, Reuse }
+
+// Drive both peers on one thread. Every measured frame includes a client
+// upload, surface commit, complete server read and matching release.
+priv fn measure(width: i32, height: i32, format: wlgen.wl_shm_enum_format_Type, path: Path,
+    count: u64) -> u64 needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+    let _ = host.publish(wlserver.wl_shm_interface(),1)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    let _ = host.dispatch(500)?
+    host.flush()
+    let _ = c.dispatch(500)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let shm = wlgen.wl_shm_bind(mut c,1,1)?
+    assert c.flush()?
+    let setup = host.dispatch(500)?
+    let .Bound { resource, .. } = setup[2] else { fail wlserver.Error.Protocol }
+    let code = wlgen.wl_shm_enum_format_to_wire(format)
+    wlserver.wl_shm_event_format_send(mut host,resource,wlserver.wl_shm_enum_format_from_wire(code))?
+    host.flush()
+    assert c.dispatch(500)?.len() == 1
+
+    let stride = width*4
+    let size = height.to_u64()*stride.to_u64()
+    let pixels = Vec.filled(size,255u8)
+    let copy = Vec.zeroed_u8(size)
+    let chain: Option<wlgen.ShmSwapchain> = if path == .Reuse {
+        .Some(c.create_shm_swapchain(shm,width,height,stride,format)?)
+    } else { .None }
+    let start: u64 = 0
+    for frame in 0..count+2 {
+        if frame == 2 { start = std.perf.now_ns() }
+        pixels[0] = frame.to_u8()
+        pixels[size-4] = (frame+1).to_u8()
+        if chain is .Some(pair) {
+            assert c.present_shm(pair,surface,pixels)?
+        } else {
+            let buffer = c.create_shm_buffer(shm,width,height,stride,format,pixels)?
+            wlgen.wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
+            wlgen.wl_surface_request_damage_buffer_send(mut c,surface,0,0,width,height)?
+            wlgen.wl_surface_request_commit_send(mut c,surface)?
+        }
+        assert c.flush()?
+        let attached: Option<wlserver.Resource> = .None
+        let committed = false
+        for event in host.dispatch(500)? {
+            host.track_shm(event)?
+            match wlserver.wl_surface_decode_request(host,event)? {
+                .Some(.Attach { arg_buffer, .. }) => attached = arg_buffer
+                .Some(.Commit) => committed = true
+                _ => ()
+            }
+        }
+        let .Some(buffer) = attached else { fail wlserver.Error.Protocol }
+        let layout = host.shm_layout(buffer)?
+        assert committed && layout.format() == code
+        if path == .Rows {
+            for y in 0..height.to_u64() {
+                let at = y*stride.to_u64()
+                host.read_pixels(layout,0,y.to_u32(),mut copy[at..at+stride.to_u64()])?
+            }
+        } else {
+            host.read_rect(layout,0,0,width.to_u32(),height.to_u32(),mut copy)?
+        }
+        assert copy[0] == pixels[0] && copy[size-4] == pixels[size-4]
+        wlserver.wl_buffer_event_release_send(mut host,buffer)?
+        host.flush()
+        let replies = c.dispatch(500)?
+        assert replies.len() == 1 && c.object_id(replies[0].source)? == buffer.id
+        assert wlgen.wl_buffer_decode_event(c,replies[0])? is .Some(.Release)
+        if chain.is_none() { wlgen.wl_buffer_request_destroy_send(mut c,replies[0].source)? }
+    }
+    std.perf.now_ns()-start
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    provide { wlserver.Native, wlgen.Native } {
+        std.sys.Stdio.write_out("round\twidth\theight\tformat\tpath\tframes\tns\n")?
+        let paths = [Path.Rows,Path.Rect,Path.Reuse]
+        for round in 0..9u64 {
+            for factor in 1..=2i32 {
+                let width = 1920*factor
+                let height = 1080*factor
+                let count = if factor == 1 { 16u64 } else { 4u64 }
+                for format in [wlgen.wl_shm_enum_format_Type.Entry_xrgb8888,wlgen.wl_shm_enum_format_Type.Entry_argb8888] {
+                    let label = if format is .Entry_xrgb8888 { "XRGB8888" } else { "ARGB8888" }
+                    for i in 0..paths.len() {
+                        let path = paths[(round+i)%paths.len()]
+                        let ns = measure(width,height,format,path,count)?
+                        std.sys.Stdio.write_out("$round\t$width\t$height\t$label\t$path\t$count\t$ns\n")?
+                    }
+                }
+            }
+        }
+    }
+}

@@ -25,17 +25,19 @@ run_echo() {
     "${prefix[@]}" timeout 300 ./tests/compare.sh
 }
 
-run_scale() {
+run_local() {
     local mode=$1
+    local app=scale
+    if [[ $mode == shm ]]; then app=frames; fi
     local dir
     dir=$(mktemp -d "$tmp/$mode.XXXXXXXX")
     (cd scan && blood build scan.main --release -o "$dir/wl-scan")
     WL_SCAN="$dir/wl-scan" ./assemble.sh "$dir/wlgen" tests/echo.xml
     WL_SCAN="$dir/wl-scan" ./assemble.sh --server "$dir/wlserver" tests/echo.xml
-    cp -r tests/scale "$dir/scale"
+    cp -r "tests/$app" "$dir/$app"
     (
         cd "$dir"
-        echo 'Workspace { members: ["wlgen","wlserver","scale"] }' > workspace.blood
+        printf 'Workspace { members: ["wlgen","wlserver","%s"] }\n' "$app" > workspace.blood
         blood pkg lock
         mkdir -m700 runtime
         export XDG_RUNTIME_DIR="$dir/runtime"
@@ -43,7 +45,11 @@ run_scale() {
             "${prefix[@]}" timeout 180 blood profile scale.main --alloc --release --limit 20 --no-checksum -- 1 1
             exit
         fi
-        blood build scale.main --release -o ./sample
+        blood build "$app.main" --release -o ./sample
+        if [[ $mode == shm ]]; then
+            "${prefix[@]}" timeout -k 2 180 ./sample
+            exit
+        fi
         client_counts=(1 8 64 256 1 1)
         object_counts=(1 1 1 1 1000 10000)
         printf 'clients\tobjects\tbind_ns\techo_ns_8192\tallocs\talloc_bytes\tcopies\trss_kib\tdestroy_ns\n'
@@ -85,7 +91,7 @@ for section in "${sections[@]}"; do
     case $section in
         echo) run_echo ;;
         stress) "${prefix[@]}" ./tests/compare.sh --stress ;;
-        scale|alloc) run_scale "$section" ;;
+        scale|alloc|shm) run_local "$section" ;;
         scanner) run_scanner ;;
         *) echo "unknown section: $section" >&2; exit 2 ;;
     esac

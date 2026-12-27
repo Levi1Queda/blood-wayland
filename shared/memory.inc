@@ -1,5 +1,6 @@
     priv fn calloc(n: u64, size: u64) -> u64 = "calloc"
     priv fn free(p: u64) = "free"
+    priv fn zero(dest: u64, byte: i32, n: u64) -> u64 = "memset"
     priv fn copy(@ptr mut dest: [u64], src: u64, n: u64) -> u64 = "memcpy"
     priv fn copy_raw(dest: u64, src: u64, n: u64) -> u64 = "memcpy"
     priv fn write(dest: u64, @ptr src: [u64], n: u64) -> u64 = "memcpy"

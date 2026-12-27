@@ -18,6 +18,24 @@ For a dedicated connection without a reactor, `dispatch(ms)` uses the same read 
 
 Create a bounded set of queues with `create_queue()`. Assign a proxy with `set_queue(proxy,.Some(q))` or restore the default with `set_queue(proxy,.None)`. Children inherit their parent's native queue at creation. Already queued events stay on their original queue. Drain it before a handoff if order matters.
 
-One read can fill every queue. Dispatch each with `dispatch_queue_pending(q)` and service the default queue with `dispatch_pending()` for registry changes and sync callbacks. Before sleeping, drain all queues your loop owns. `prepare_read_queue(q)` checks only the selected queue. A successful preparation reserves the same display-wide reader. The convenience waits only dispatch the default queue.
+One read can fill every queue. Dispatch each with `dispatch_queue_pending(q)` and service the default queue with `dispatch_pending()` for registry changes. Before sleeping, drain all queues your loop owns. `prepare_read_queue(q)` checks only the selected queue. A successful preparation reserves the same display-wide reader.
+
+Use `dispatch_queue(q,ms)` to wait for one read or drain already queued events. A read that fills only another queue can return an empty batch. `roundtrip_queue(q,ms)` puts the sync callback on the selected queue and dispatches it through that barrier. Registry changes stay pending on the default queue. A barrier timeout invalidates the connection. [Queue handoff tests](../tests/multi/loop.blood) · [C peer barrier test](../tests/consumer/main.blood)
 
 Keep interdependent proxies together, especially when an event references a server-created object whose constructor has yet to run. Separate queues have no global callback order. Use one thread per connection. Queue handles are specific to that connection and live until close. Reuse them across frames.
+
+## Presenting SHM frames
+
+Bind `wl_shm`, choose an advertised format and finish the xdg-shell configure handshake first. A single upload uses `conn.create_shm_buffer(shm,width,height,stride,format,pixels)?`. Attach and commit the returned proxy, then destroy it after release. [Window example](../examples/window/main.blood)
+
+For repeated frames, use a v4 or newer `wl_surface`. The swapchain shares one memfd across two images by default. Pass `3` as the final argument for triple buffering. Each upload takes exactly `stride * height` bytes including any row padding.
+
+```blood
+let chain = conn.create_shm_swapchain(shm,width,height,width*4,.Entry_xrgb8888)?
+defer { let _ = try conn.destroy_shm_swapchain(chain) }
+let submitted = conn.present_shm(chain,surface,pixels)?
+```
+
+A successful call queues attach, full buffer damage and commit. Flush or dispatch to send the requests. If every buffer is busy, the call returns false before writing pixels or queuing requests. Retry after dispatching `wl_buffer.release` on the queue inherited from `wl_shm`. A frame callback controls pacing. Only a buffer release permits reuse.
+
+Leave buffer attachments and destruction to the swapchain. Create a new chain on resize and retire the old one with `destroy_shm_swapchain`. The connection also reclaims outstanding buffers and files at close. [Out-of-order release test](../tests/multi/shm.blood)

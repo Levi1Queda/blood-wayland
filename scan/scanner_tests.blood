@@ -73,14 +73,14 @@ test "typed outgoing bindings keep low-level APIs and check target interfaces" {
     assert client.contains("Value.Uint(probe_enum_mode_to_wire(arg_mode)), Value.Text(move arg_label)")
     assert client.contains("probe_request_set_values(arg_mode: probe_enum_mode_Type, move arg_label: str) -> Vec<Value>")
     assert client.contains("let args: [Value; 2] = [Value.Uint(probe_enum_mode_to_wire(arg_mode)), Value.Text(move arg_label)]")
-    assert client.contains("marshal(mut c,target,probe_request_set_opcode,args,false)?")
-    assert client.contains("if c.interface_name(target)? != \"probe\"")
+    assert client.contains("marshal(mut c,target,probe_request_set_opcode,args,false,\"probe\")?")
+    assert client.contains("bind_best(mut c,\"probe\",probe_version,minimum,ceiling)?")
     assert client.contains("probe_event_changed_decode(words: [u64])")
     assert client.contains("probe_request_make_construct(mut c: Connection, target: Proxy)")
     let server = emit(xml,.Server)?
     assert server.contains("pub fn probe_event_changed_send(mut s: Server, target: Resource, arg_serial: u32)")
-    assert server.contains("emit(mut s,target,probe_event_changed_opcode,args,false)?")
-    assert server.contains("if s.interface_name(target)? != \"probe\"")
+    assert server.contains("emit(mut s,target,probe_event_changed_opcode,args,false,\"probe\")?")
+    assert !server.contains("bind_best(")
     assert server.contains("probe_request_set_decode(words: [u64])")
     let cross = "<protocol name='cross'><interface name='probe' version='1'><request name='set'><arg name='mode' type='uint' enum='other.mode'/></request></interface><interface name='other' version='1'><enum name='mode'><entry name='fast' value='1'/></enum></interface></protocol>"
     let cross_bindings = emit(cross,.Client)?
@@ -165,4 +165,17 @@ test "ambiguous incoming variant names fail generation" {
     let xml = sample("<event name='one_two'/><event name='one__two'/>")
     let result = try emit(xml,.Client)
     assert result is .Err(_)
+}
+
+test "wire slot limit includes new_id and dynamic bind expansion" {
+    let args = ""
+    for i in 0..18 { args.push("<arg name='v$i' type='uint'/>") }
+    let typed = "<arg name='id' type='new_id' interface='probe'/>"
+    let xml = sample("<request name='make'>$args$typed<arg name='end' type='int'/></request>")
+    assert emit(xml,.Client)?.contains("let args: [Value; 19]")
+    let dynamic = sample("<request name='bind'>$args<arg name='id' type='new_id'/></request>")
+    for mode in [Mode.Server,Mode.Client] {
+        let invalid = try emit(dynamic,mode)
+        assert invalid is .Err(_)
+    }
 }

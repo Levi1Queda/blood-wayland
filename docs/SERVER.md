@@ -18,4 +18,12 @@ Use the returned `Source` handle to match `.Ready { source, mask }` in ordinary 
 - `add_fd(fd, mask)` watches a borrowed descriptor. Keep it open until removal. Combine `READABLE` and `WRITABLE` with bitwise OR. `update_fd(source, mask)` changes interest. Handle `HANGUP` and `IO_ERROR` even if only input was requested. The application owns I/O.
 - `add_signal(number)` uses libwayland's Linux signal source. Its event mask is zero. Manage signal masks on the event loop thread and block the signal on other threads before using process-directed signals. Registration can block the signal on the calling thread. Removal does not restore the previous mask. The integration test raises SIGUSR1 on its own thread in a disposable process.
 
-For SHM, see [the checked layout and row reader](../server/shm.blood). The SDK uses copied pixels from application-managed pools. It does not install a second built-in wl_shm global or expose mapped pointers.
+## Shared memory
+
+Publish `wl_shm` and send the supported formats on bind. To delegate pool ownership to the SDK, call `host.track_shm(event)?` exactly once for **every** event in dispatch order, including `.Released` after disconnect. Process each event immediately after that call. A buffer used in one request can be destroyed later in the same batch. [Headless server](../examples/headless-server/main.blood)
+
+The tracker takes ownership of each `create_pool` descriptor and invalidates the original handle. It accepts growing pools and keeps a retired pool's file until the last buffer is gone. A layout from `host.shm_layout(resource)?` expires when you process that buffer's `.Released` notification. Sending `wl_buffer.release` simply tells the client that it can reuse the storage. Finish copying before sending that event.
+
+For application-managed pools, retain the descriptor, construct layouts with `host.shm_buffer` and close the descriptor after the last dependent buffer. Choose one ownership model per pool.
+
+Both paths support XRGB8888, ARGB8888, XBGR8888, ABGR8888 and RGB565. `read_pixels` reads whole pixels in a single row. `read_rect(layout,x,y,width,height,mut bytes)` copies the original little-endian bytes, skipping stride padding. Allocate exactly `width * height * layout.bytes_per_pixel()` bytes using widened arithmetic. Check dimensions against your memory budget before allocating. A short file read fails with `.Transport`. Discard the output on failure. [Layout and lifetime tests](../tests/multi/shm.blood)

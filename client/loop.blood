@@ -124,8 +124,8 @@ pub fn Connection.dispatch_queue_pending(mut c: Connection, q: EventQueue) -> Ve
 
 // Absolute monotonic deadline, including interrupted waits and write retries.
 // Always allow the first nonblocking poll, including dispatch(0).
-priv fn pump(mut c: Connection, deadline: u64) needs { Native } fails { Error } {
-    if !c.prepare_read()? { pending(mut c,0)?; return }
+priv fn pump(mut c: Connection, queue: u64, deadline: u64) needs { Native } fails { Error } {
+    if !prepare(mut c,queue)? { pending(mut c,queue)?; return }
     let flushed = c.flush()?
     loop {
         let mask = if flushed { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
@@ -141,7 +141,7 @@ priv fn pump(mut c: Connection, deadline: u64) needs { Native } fails { Error } 
                     flushed = c.flush()?
                 } else {
                     c.read_events()?
-                    pending(mut c,0)?
+                    pending(mut c,queue)?
                     return
                 }
             }

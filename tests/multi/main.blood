@@ -27,6 +27,8 @@ priv fn check_first(mut host: wlserver.Server, socket: str, other: wlserver.Reso
     let (proxy,resource) = bind(mut host,mut first,1)?
     let invalid = try first.set_queue(proxy,.Some(foreign))
     assert invalid is .Err(.Closed)
+    let foreign_sync = try first.roundtrip_queue(foreign,1)
+    assert foreign_sync is .Err(.Closed)
     assert resource.client != other.client && resource.id == other.id
     let too_new = try wlserver.demo_echo_v1_decode_request(host,.Request { target: resource, opcode: wlserver.demo_echo_v1_request_clear_opcode, args: [] })
     assert too_new is .Err(.Version)
@@ -194,6 +196,10 @@ pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.s
     provide { wlserver.Native, wlgen.Native, Poller, TestSignal, TableSeals } {
         run()?
         owned_geometry()?
+        registry_versions()?
+        managed_pools()?
+        swapchain()?
+        trace_messages()?
         viewport()?
         reconnect()?
         server_extensions()?

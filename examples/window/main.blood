@@ -8,18 +8,11 @@ priv struct Window {
     shm: wlgen.Proxy
 }
 
-priv fn lookup(c: wlgen.Connection, name: str) -> u32 fails { wlgen.Error } {
-    for g in c.globals() {
-        if g.name == name { return g.id }
-    }
-    fail .MissingGlobal
-}
-
 priv fn open_window(mut c: wlgen.Connection) -> Window needs { wlgen.Native } fails { wlgen.Error } {
     let _ = c.roundtrip(1500)?
-    let comp = c.bind(lookup(c,"wl_compositor")?,wlgen.wl_compositor_interface(),4)?
-    let wm = c.bind(lookup(c,"xdg_wm_base")?,wlgen.xdg_wm_base_interface(),1)?
-    let shm = c.bind(lookup(c,"wl_shm")?,wlgen.wl_shm_interface(),1)?
+    let comp = wlgen.wl_compositor_bind(mut c,1,4)?
+    let wm = wlgen.xdg_wm_base_bind(mut c,1,1)?
+    let shm = wlgen.wl_shm_bind(mut c,1,1)?
     let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
     let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,wm,surface)?
     let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
@@ -64,20 +57,11 @@ priv fn handle(mut c: wlgen.Connection, win: Window, mut state: State, e: wlgen.
     }
 }
 
-priv fn make_buffer(mut c: wlgen.Connection, shm: wlgen.Proxy, width: i32, height: i32) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
-    let pixels = draw(width.to_u64(),height.to_u64())
-    let file = c.memory_file(pixels)?
-    let pool = wlgen.wl_shm_request_create_pool_construct(mut c,shm,file,pixels.len().to_i32())?
-    c.close_fd(file)?
-    let buffer = wlgen.wl_shm_pool_request_create_buffer_construct(mut c,pool,0,width,height,width*4,.Entry_xrgb8888)?
-    wlgen.wl_shm_pool_request_destroy_send(mut c,pool)?
-    buffer
-}
-
 // Damage only when the compositor gives us a new size. Until release a
 // buffer belongs to the compositor, even if its frame callback already ran.
 priv fn present(mut c: wlgen.Connection, win: Window, state: State, mut pending: Vec<wlgen.Proxy>) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
-    let buffer = make_buffer(mut c,win.shm,state.width,state.height)?
+    let pixels = draw(state.width.to_u64(),state.height.to_u64())
+    let buffer = c.create_shm_buffer(win.shm,state.width,state.height,state.width*4,.Entry_xrgb8888,pixels)?
     pending.push(buffer)
     let callback = wlgen.wl_surface_request_frame_construct(mut c,win.surface)?
     wlgen.wl_surface_request_attach_send(mut c,win.surface,.Some(buffer),0,0)?

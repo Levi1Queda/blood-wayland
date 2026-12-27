@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run both Blood executables in a fresh runtime, without a desktop.
+# Run the server and one client command on a private Wayland socket.
 set -euo pipefail
 runtime=$(mktemp -d)
 cleanup() {
@@ -17,7 +17,8 @@ pid=$HOST_PID
 exec 4<&"${HOST[0]}"
 read -r -t 5 socket <&4
 [[ "$socket" == wayland-* && -S "$runtime/$socket" ]]
-WAYLAND_DISPLAY="$socket" "$2" 4<&-
+shift
+WAYLAND_DISPLAY="$socket" "$@" 4<&-
 cat <&4
 wait "$pid"
 test -z "$(ls -A "$runtime")"

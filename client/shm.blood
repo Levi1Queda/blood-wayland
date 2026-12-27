@@ -1,0 +1,83 @@
+namespace wlgen
+
+priv fn frame_size(c: Connection, shm: Proxy, width: i32, height: i32, stride: i32, format: wl_shm_enum_format_Type) -> u64 fails { Error } {
+    if c.interface_name(shm)? != "wl_shm" { fail .Argument }
+    let _ = pixel_size(width,height,stride,wl_shm_enum_format_to_wire(format))?
+    let size = height.to_u64()*stride.to_u64()
+    if size > 2147483647 { fail .Argument }
+    size
+}
+
+/// Upload a single packed or padded image. Use a format advertised by this
+/// wl_shm global. The returned wl_buffer retains the pool's backing storage.
+pub fn Connection.create_shm_buffer(mut c: Connection, shm: Proxy, width: i32, height: i32, stride: i32,
+    format: wl_shm_enum_format_Type, pixels: [u8]) -> Proxy needs { Native } fails { Error } {
+    let size = frame_size(c,shm,width,height,stride,format)?
+    if pixels.len() != size { fail .Argument }
+    let file = c.memory_file(pixels)?
+    defer { let _ = try c.close_fd(file) }
+    let pool = wl_shm_request_create_pool_construct(mut c,shm,file,size.to_i32())?
+    defer { let _ = try wl_shm_pool_request_destroy_send(mut c,pool) }
+    wl_shm_pool_request_create_buffer_construct(mut c,pool,0,width,height,stride,format)?
+}
+
+/// The connection owns the backing file and all buffers. Copies of this
+/// handle refer to the same release state, even across native event queues.
+pub struct ShmSwapchain {
+    priv file: Descriptor
+    priv buffers: Vec<Proxy>
+    priv bytes: u64
+    priv width: i32
+    priv height: i32
+}
+
+/// Two or three non-overlapping images in a single, fixed-size memfd.
+pub fn Connection.create_shm_swapchain(mut c: Connection, shm: Proxy, width: i32, height: i32, stride: i32,
+    format: wl_shm_enum_format_Type, count: u32 = 2) -> ShmSwapchain needs { Native } fails { Error } {
+    let bytes = frame_size(c,shm,width,height,stride,format)?
+    if count < 2 || count > 3 || bytes*count.to_u64() > 2147483647 { fail .Argument }
+    let total = bytes*count.to_u64()
+    let file = c.memory_file([])?
+    errdefer { let _ = try c.close_fd(file) }
+    if Native.resize_file(file_number(c,file)?,total.to_i64()) != 0 { fail .Transport }
+    let pool = wl_shm_request_create_pool_construct(mut c,shm,file,total.to_i32())?
+    defer { let _ = try wl_shm_pool_request_destroy_send(mut c,pool) }
+    let buffers: Vec<Proxy> = Vec.with_capacity(count.to_u64())
+    errdefer {
+        for b in buffers { let _ = try wl_buffer_request_destroy_send(mut c,b) }
+    }
+    for i in 0..count.to_u64() {
+        let offset = (bytes*i).to_i32()
+        buffers.push(wl_shm_pool_request_create_buffer_construct(mut c,pool,offset,width,height,stride,format)?)
+    }
+    ShmSwapchain { file, buffers: move buffers, bytes, width, height }
+}
+
+/// Attach, damage and commit one frame to a v4+ surface. False means all
+/// buffers are in flight. Dispatch releases before retrying with fresh pixels.
+pub fn Connection.present_shm(mut c: Connection, chain: ShmSwapchain, surface: Proxy, pixels: [u8]) -> bool needs { Native } fails { Error } {
+    let fd = file_number(c,chain.file)?
+    if pixels.len() != chain.bytes || c.interface_name(surface)? != "wl_surface" { fail .Argument }
+    if surface.version < wl_surface_request_damage_buffer_since { fail .Version }
+    for i in 0..chain.buffers.len() {
+        let buffer = chain.buffers[i]
+        let slot = checked(c,buffer)?
+        if c.objects[slot].in_flight { continue }
+        write_all_at(fd,chain.bytes*i,pixels)?
+        wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
+        wl_surface_request_damage_buffer_send(mut c,surface,0,0,chain.width,chain.height)?
+        wl_surface_request_commit_send(mut c,surface)?
+        c.objects[slot].in_flight = true
+        return true
+    }
+    false
+}
+
+/// Retire the entire pool. Pending images will never be written again.
+pub fn Connection.destroy_shm_swapchain(mut c: Connection, chain: ShmSwapchain) needs { Native } fails { Error } {
+    let _ = file_number(c,chain.file)?
+    for buffer in chain.buffers {
+        if (try checked(c,buffer)).is_ok() { wl_buffer_request_destroy_send(mut c,buffer)? }
+    }
+    c.close_fd(chain.file)?
+}

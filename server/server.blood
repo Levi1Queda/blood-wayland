@@ -40,9 +40,12 @@ pub linear struct Server {
     priv peers: Map<u64,u64> = Map.new()
     priv globals: Vec<Publication>
     priv files: Vec<FileSlot>
+    priv pools: Map<u64,Pool> = Map.new()
+    priv buffers: Map<u64,TrackedBuffer> = Map.new()
     priv failed: bool
     priv listening: bool
     priv sources: Vec<Registration> = []
+    priv trace: Trace = Trace {}
 }
 
 /// Open a display without creating a socket. The caller owns the event loop.
@@ -59,9 +62,7 @@ pub fn Server.open() -> Server needs { Native } fails { Error } {
         if !flags.is_empty() { store_words(ptr,flags) }
         store_words(types.pointers[i]+40,[i,ptr])
     }
-    let q = Native.calloc(QUEUE_WORDS+3,8)
-    if q == 0 { fail .Memory }
-    store_words(q+64,[q])
+    let q = new_queue_storage()?
     // A wl_listener is a wl_list link followed by a callback pointer.
     let listener = q + QUEUE_WORDS*8
     store_words(listener+16,[Native.connected().raw()])
@@ -220,9 +221,10 @@ priv fn wire_object(s: Server, client: u64, other: Resource, want: Option<u64>) 
     ptr
 }
 
-priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: bool) -> Option<Resource> needs { Native } fails { Error } {
+priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: bool, expected: str = "") -> Option<Resource> needs { Native } fails { Error } {
     let r = resource_ptr(s,target)?
     let api = s.types.schemas[target.schema]
+    if !expected.is_empty() && api.name != expected { fail .Argument }
     if op.to_u64() >= api.events.len() { fail .Argument }
     let m = api.events[op.to_u64()]
     if m.since > target.version { fail .Version }
@@ -236,6 +238,9 @@ priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: boo
         let ptr = install(Native.owner(r),s.types.pointers[schema],target.version,0)?
         words[slot] = ptr
         child = .Some(snapshot(s.opened,Native.resource_data(ptr)+8))
+    }
+    if s.trace.limit > 0 {
+        record(mut s.trace,.Event,target.schema,target.client.id,target.id,target.version,op,m,args)
     }
     Native.post(r,op,words)
     if m.destructor { Native.release(r) }

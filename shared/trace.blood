@@ -1,0 +1,83 @@
+namespace wlgen
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Request, Event }
+
+/// Only protocol metadata. The server's client_id distinguishes peers with
+/// identical wire IDs. On a client connection client_id is always zero.
+@derive(Show, Eq)
+pub struct TraceEntry {
+    pub direction: Direction
+    pub interface: str
+    pub message: str
+    pub client_id: u64
+    pub object_id: u32
+    pub version: u32
+    pub opcode: u32
+    pub bytes: u64
+    pub descriptors: u32
+}
+
+pub struct TraceBatch { pub entries: Vec<TraceEntry>, pub dropped: u64 }
+
+// Store indices while dispatching. Resolve names only when the caller asks.
+@derive(Copy)
+priv struct Record {
+    direction: Direction
+    schema: u64
+    client_id: u64
+    object_id: u32
+    version: u32
+    opcode: u32
+    bytes: u64
+    descriptors: u32
+}
+
+priv struct Trace {
+    limit: u64 = 0
+    dropped: u64 = 0
+    rows: Vec<Record> = []
+}
+
+/// Start a fresh history of the most recent messages. Zero disables tracing.
+pub fn Connection.set_trace_limit(mut c: Connection, limit: u32) {
+    c.trace = Trace { limit: limit.to_u64() }
+}
+
+priv fn record(mut trace: Trace, direction: Direction, schema: u64, client_id: u64, object_id: u32,
+    version: u32, opcode: u32, layout: Layout, args: [Value]) {
+    let descriptors: u32 = 0
+    for a in args { if a is .Fd(_) { descriptors += 1 } }
+    let row = Record { direction, schema, client_id, object_id, version, opcode, descriptors,
+        bytes: wire_size(layout.fixed_bytes,args) }
+    if trace.rows.len() < trace.limit {
+        trace.rows.push(row)
+    } else {
+        trace.rows[trace.dropped%trace.limit] = row
+        trace.dropped += 1
+    }
+}
+
+/// Drain in dispatch order, keeping the configured limit and reusable storage.
+pub fn Connection.take_trace(mut c: Connection) -> TraceBatch {
+    let dropped = c.trace.dropped
+    let n = c.trace.rows.len()
+    let entries: Vec<TraceEntry> = Vec.with_capacity(n)
+    for i in 0..n {
+        let row = c.trace.rows[(dropped+i)%n]
+        let schema = c.types.schemas[row.schema]
+        let op = row.opcode.to_u64()
+        let message = match row.direction {
+            .Request => schema.requests[op].name.clone()
+            .Event => schema.events[op].name.clone()
+        }
+        entries.push(TraceEntry {
+            direction: row.direction, interface: schema.name.clone(), message,
+            client_id: row.client_id, object_id: row.object_id, version: row.version,
+            opcode: row.opcode, bytes: row.bytes, descriptors: row.descriptors
+        })
+    }
+    c.trace.rows.clear()
+    c.trace.dropped = 0
+    TraceBatch { entries, dropped }
+}

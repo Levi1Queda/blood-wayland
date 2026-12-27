@@ -3,13 +3,16 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 land=
+port=
 stress=0
 if [[ $# == 2 && $1 == --bloodland ]]; then
     land=$(realpath -- "$2")
+elif [[ $# == 2 && $1 == --libwayland-blood ]]; then
+    port=$(realpath -- "$2")
 elif [[ $# == 1 && $1 == --stress ]]; then
     stress=1
 elif (( $# )); then
-    echo 'usage: tests/compare.sh [--bloodland CHECKOUT | --stress]' >&2
+    echo 'usage: tests/compare.sh [--bloodland CHECKOUT | --libwayland-blood CHECKOUT | --stress]' >&2
     exit 2
 fi
 rounds=${BENCH_ROUNDS:-7}
@@ -72,6 +75,25 @@ if [[ -n $land ]]; then
     )
     echo "Bloodland $revision"
 fi
+if [[ -n $port ]]; then
+    revision=62082a193da23414ef19616a7362713cb2c8ba13
+    mkdir "$tmp/port"
+    git -C "$port" archive "$revision" package.blood package.lock native src scanner cabi/include \
+        examples/package.blood examples/src/globals.blood LICENSE |
+        tar -x -C "$tmp/port"
+    (
+        cd "$tmp/port"
+        echo 'Workspace { members: [".","scanner","examples"], toolchain: "0.0.23" }' > workspace.blood
+        blood pkg fetch
+        blood build wayland.scanner.main --release -o ./scanner-bin
+        for role in client server; do
+            ./scanner-bin "blood-$role" "wayland.examples.echo_$role" "$root/tests/echo.xml" "examples/src/$role.blood"
+        done
+        cp "$root/tests/libwayland-blood/main.blood" examples/src/main.blood
+        blood build wayland.examples.echo.main --release -o ./echo
+    )
+    echo "libwayland-blood $revision"
+fi
 cd "$tmp"
 echo 'Workspace { members: ["wlgen","wlserver","bench","demo"] }' > workspace.blood
 blood pkg lock
@@ -92,6 +114,11 @@ if [[ -n $land ]]; then
     names+=(Bloodland)
     clients+=(./land/echo)
     servers+=(./land/echo)
+fi
+if [[ -n $port ]]; then
+    names+=(Port)
+    clients+=(./port/echo)
+    servers+=(./port/echo)
 fi
 sides=${#names[@]}
 pairs=$((sides*sides))

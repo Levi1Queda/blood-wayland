@@ -26,6 +26,8 @@ priv fn echo(mut conn: wlgen.Connection, server: u32, ceiling: u32) needs { wlge
     let id = catalog[0].id
     let target = conn.bind(id,wlgen.demo_echo_v1_interface(),ceiling)?
     assert target.version == std.num.min(server,ceiling)
+    let queue = conn.create_queue()?
+    conn.set_queue(target,.Some(queue))?
     let invalid_ctor = try conn.construct(target,wlgen.demo_echo_v1_request_destroy_opcode,[])
     assert invalid_ctor is .Err(.Argument)
     let clear = try conn.send(target,wlgen.demo_echo_v1_request_clear_opcode,[])
@@ -51,10 +53,12 @@ priv fn echo(mut conn: wlgen.Connection, server: u32, ceiling: u32) needs { wlge
         assert stale is .Err(.Closed)
         conn.close_fd(other)?
     }
-    let replies = conn.roundtrip(1500)?
+    let replies = conn.roundtrip_queue(queue,1500)?
     if target.version == 2 { assert replies.len() == 5 }
     else { assert replies.len() == 2 }
-    assert conn.globals().is_empty()
+    // The global_remove arrived before the barrier on the default queue.
+    assert conn.globals().len() == 1
+    assert conn.dispatch_pending()?.is_empty() && conn.globals().is_empty()
     let missing = try conn.bind(id,wlgen.demo_echo_v1_interface(),ceiling)
     assert missing is .Err(.MissingGlobal)
     conn.send(target,wlgen.demo_echo_v1_request_destroy_opcode,[])?

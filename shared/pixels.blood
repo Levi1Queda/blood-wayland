@@ -1,0 +1,13 @@
+namespace wlgen
+
+// The pool is limited to a positive signed 32-bit byte count. Widen before
+// multiplying so that even the largest protocol dimensions are safe to check.
+priv fn pixel_size(width: i32, height: i32, stride: i32, format: u32) -> u64 fails { Error } {
+    let size = match wl_shm_enum_format_from_wire(format) {
+        .Entry_argb8888 | .Entry_xrgb8888 | .Entry_abgr8888 | .Entry_xbgr8888 => 4u64
+        .Entry_rgb565 => 2u64
+        _ => fail .Unsupported
+    }
+    if width <= 0 || height <= 0 || stride <= 0 || width.to_u64()*size > stride.to_u64() { fail .Argument }
+    size
+}

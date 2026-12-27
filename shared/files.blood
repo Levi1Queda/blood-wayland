@@ -55,15 +55,19 @@ priv fn create_memory_file(data: [u8], flags: u32) -> i32 needs { Native } fails
     let fd = Native.memfd(c"blood-wayland",MEMFD_CLOEXEC | flags)
     if fd < 0 { fail .Memory }
     errdefer { let _ = Native.close_fd(fd) }
+    write_all_at(fd,0,data)?
+    fd
+}
+
+priv fn write_all_at(fd: i32, offset: u64, data: [u8]) needs { Native } fails { Error } {
     let done: u64 = 0
     while done < data.len() {
-        match try Native.write_at(fd,data[done..data.len()],data.len()-done,done) {
+        match try Native.write_at(fd,data[done..data.len()],data.len()-done,offset+done) {
             .Ok(n) if n > 0 => done += n.to_u64()
             .Err(e) if e.code == std.os.EINTR => continue
             _ => fail .Transport
         }
     }
-    fd
 }
 
 /// A seekable, close-on-exec Linux memfd populated before it is shared.

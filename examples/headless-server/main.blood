@@ -1,20 +1,10 @@
 namespace headless
 
-// A deliberately small compositor for the bundled sunset client. One toplevel,
-// one pool with multiple XRGB8888 buffers, no input devices or physical display.
-priv struct Buffer {
-    resource: wlserver.Resource
-    layout: wlserver.ShmBuffer
-}
-
+// One toplevel for the sunset client. The SDK tracks pools and buffer lifetimes.
 priv struct Scene {
     role: Option<wlserver.Resource> = .None
     top: Option<wlserver.Resource> = .None
     frame: Option<wlserver.Resource> = .None
-    file: Option<wlserver.Descriptor> = .None
-    pool: Option<wlserver.Resource> = .None
-    pool_size: i32 = 0
-    buffers: Vec<Buffer> = []
     serial: u32 = 0
     configured: bool = false
     acknowledged: bool = false
@@ -38,20 +28,17 @@ priv fn commit(mut host: wlserver.Server, mut scene: Scene) needs { wlserver.Nat
     let .Some(buffer) = scene.attached else { return }
     if scene.presented || !scene.acknowledged { fail .Protocol }
     let .Some(callback) = scene.frame else { fail .Protocol }
-    let .Some(file) = scene.file else { fail .Protocol }
     // Check two pixels in the submitted memory, independently of the client.
-    let selected: Option<wlserver.ShmBuffer> = .None
-    for entry in scene.buffers {
-        if entry.resource == buffer { selected = .Some(entry.layout); break }
+    let layout = host.shm_layout(buffer)?
+    if layout.width() != WIDTH.to_u32() || layout.height() != HEIGHT.to_u32()
+        || layout.format() != wlserver.wl_shm_enum_format_entry_xrgb8888 {
+        fail .Protocol
     }
-    let .Some(layout) = selected else { fail .Protocol }
     let pixel: [u8; 4] = [0; 4]
     host.read_pixels(layout,0,0,mut pixel)?
     if pixel[2] >= 120 { fail .Protocol }
     host.read_pixels(layout,(WIDTH/2).to_u32(),149,mut pixel)?
     if pixel[2] <= 220 || pixel[0] >= 190 { fail .Protocol }
-    host.close_fd(file)?
-    scene.file = .None
     let time = ((std.perf.now_ns()/1000000) & 4294967295u64).to_u32()
     wlserver.wl_callback_event_done_send(mut host,callback,time)?
     if host.alive(callback) { fail .Protocol }
@@ -73,19 +60,6 @@ priv fn handle(mut host: wlserver.Server, mut scene: Scene, event: wlserver.Even
             }
             _ => ()
         }
-    } else if wlserver.wl_shm_decode_request(host,event)? is .Some(.CreatePool { arg_id, arg_fd, arg_size }) {
-        if scene.pool.is_some() || arg_size < WIDTH*HEIGHT*4 { fail .Protocol }
-        scene.pool = .Some(arg_id)
-        scene.pool_size = arg_size
-        scene.file = .Some(arg_fd)
-    } else if wlserver.wl_shm_pool_decode_request(host,event)? is .Some(.CreateBuffer {
-        arg_id, arg_offset, arg_width, arg_height, arg_stride, arg_format
-    }) {
-        if scene.pool != .Some(target) || arg_width != WIDTH || arg_height != HEIGHT { fail .Protocol }
-        let .Entry_xrgb8888 = arg_format else { fail .Protocol }
-        let .Some(file) = scene.file else { fail .Protocol }
-        let layout = host.shm_buffer(file,scene.pool_size,arg_offset,WIDTH,HEIGHT,arg_stride,wlserver.wl_shm_enum_format_entry_xrgb8888)?
-        scene.buffers.push(Buffer { resource: arg_id, layout })
     } else if wlserver.wl_surface_decode_request(host,event)? is .Some(req) {
         match req {
             .Attach { arg_buffer, .. } => scene.attached = arg_buffer
@@ -109,6 +83,7 @@ pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } 
         let start = std.perf.now_ns()
         while std.perf.now_ns()-start < 10000000000 {
             for event in host.dispatch(500)? {
+                host.track_shm(event)?
                 match event {
                     .Bound { global, resource } if global == shm => {
                         wlserver.wl_shm_event_format_send(mut host,resource,.Entry_xrgb8888)?

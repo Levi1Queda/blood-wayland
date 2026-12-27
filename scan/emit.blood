@@ -105,19 +105,17 @@ priv fn typed_message(mut out: str, t: Tag, iface: str, args: [Tag], server: boo
     let sig = if fields.is_empty() { "$receiver, target: $target" } else { "$receiver, target: $target, $params" }
     let owner = if server { "s" } else { "c" }
     out.push("pub fn ${key}_${function}($sig)$return_type needs { Native } fails { Error } {\n")
-    out.push("    if $owner.interface_name(target)? != \"$iface\" { fail .Argument }\n")
     // Typed calls borrow a fixed array for the duration of the checked send.
     // Keep the public vector builders for callers that store or edit values.
-    if values.is_empty() || values.len() > 20 {
-        out.push("    $owner.$function(target,${key}_opcode,[$items])?\n")
-    } else {
-        let send = if server { "emit" } else { "marshal" }
-        let call = "$send(mut $owner,target,${key}_opcode,args,$creates)?"
+    let send = if server { "emit" } else { "marshal" }
+    let arguments = if values.is_empty() { "[]" } else { "args" }
+    if !values.is_empty() {
         out.push("    let args: [Value; ${values.len()}] = [$items]\n")
-        if creates {
-            out.push("    let .Some(child) = $call else { fail .Protocol }\n    child\n")
-        } else { out.push("    let _ = $call\n") }
     }
+    let call = "$send(mut $owner,target,${key}_opcode,$arguments,$creates,\"$iface\")?"
+    if creates {
+        out.push("    let .Some(child) = $call else { fail .Protocol }\n    child\n")
+    } else { out.push("    let _ = $call\n") }
     out.push("}\n")
 }
 
@@ -203,6 +201,9 @@ priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: [
                 else { "(words[$idx] & 4294967295u64).to_u32()" }
             values.push("$field: $expr")
         }
+    }
+    if typed && targets.len() > 20 {
+        fail Invalid { offset: t.at, reason: "more than 20 wire arguments in $key" }
     }
     out.push("\n$meta")
     out.push("pub const ${key}_name: str = \"$name\"\n")
@@ -350,6 +351,10 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
                 requests.clear()
                 events.clear()
                 out.push("\npub const ${iface}_version: u32 = ${version}u32\n")
+                if mode is .Client && iface != "wl_display" && iface != "wl_registry" {
+                    out.push("pub fn ${iface}_bind(mut c: Connection, minimum: u32, ceiling: u32) -> Proxy needs { Native } fails { Error } {\n")
+                    out.push("    bind_best(mut c,\"$iface\",${iface}_version,minimum,ceiling)?\n}\n")
+                }
             }
             "request" | "event" => {
                 let start = i

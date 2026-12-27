@@ -1,0 +1,113 @@
+namespace probe
+
+// An isolated xdg-shell peer for external SHM clients. Only the first
+// toplevel is sampled. Cursor and decoration surfaces have independent state.
+priv struct Window {
+    surface: Option<wlserver.Resource> = .None
+    role: Option<wlserver.Resource> = .None
+    top: Option<wlserver.Resource> = .None
+    pending: Option<wlserver.Resource> = .None
+    callbacks: Vec<wlserver.Resource> = []
+    serial: Option<u32> = .None
+    acknowledged: bool = false
+    presented: bool = false
+}
+
+priv fn commit(mut host: wlserver.Server, mut window: Window) needs { wlserver.Native, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    let .Some(role) = window.role else { fail wlserver.Error.Protocol }
+    let .Some(top) = window.top else { fail wlserver.Error.Protocol }
+    if window.serial.is_none() {
+        if window.pending.is_some() { fail wlserver.Error.Protocol }
+        let serial = host.next_serial()
+        wlserver.xdg_toplevel_event_configure_send(mut host,top,0,0,[])?
+        wlserver.xdg_surface_event_configure_send(mut host,role,serial)?
+        window.serial = .Some(serial)
+        return
+    }
+    let .Some(buffer) = window.pending else { return }
+    if !window.acknowledged { fail wlserver.Error.Protocol }
+    let layout = host.shm_layout(buffer)?
+    let w = layout.width()
+    let h = layout.height()
+    if w > 4096 || h > 4096 { fail wlserver.Error.Argument }
+    let pixels = Vec.zeroed_u8(w.to_u64()*h.to_u64()*layout.bytes_per_pixel())
+    host.read_rect(layout,0,0,w,h,mut pixels)?
+    if !pixels.any({ b => b != 0 }) { fail wlserver.Error.Protocol }
+    wlserver.wl_buffer_event_release_send(mut host,buffer)?
+    wlserver.xdg_toplevel_event_close_send(mut host,top)?
+    for callback in window.callbacks {
+        wlserver.wl_callback_event_done_send(mut host,callback,0)?
+    }
+    std.sys.Stdio.write_out("SHM client presented ${w}x$h, ${pixels.len()} packed bytes\n")?
+    window.presented = true
+}
+
+priv fn request(mut host: wlserver.Server, mut w: Window, event: wlserver.Event) needs { wlserver.Native, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    let .Request { target, .. } = event else { return }
+    if w.presented { return }
+    if wlserver.xdg_wm_base_decode_request(host,event)? is .Some(.GetXdgSurface { arg_id, arg_surface }) && w.role.is_none() {
+        w.surface = .Some(arg_surface)
+        w.role = .Some(arg_id)
+    } else if w.role == .Some(target) {
+        match wlserver.xdg_surface_decode_request(host,event)? {
+            .Some(.GetToplevel { arg_id }) => w.top = .Some(arg_id)
+            .Some(.AckConfigure { arg_serial }) => w.acknowledged = w.serial == .Some(arg_serial)
+            _ => ()
+        }
+    } else if w.surface == .Some(target) {
+        match wlserver.wl_surface_decode_request(host,event)? {
+            .Some(.Attach { arg_buffer, .. }) => w.pending = arg_buffer
+            .Some(.Frame { arg_callback }) => w.callbacks.push(arg_callback)
+            .Some(.Commit) => commit(mut host,mut w)?
+            _ => ()
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+        let _ = host.publish(wlserver.wl_subcompositor_interface(),1)?
+        let _ = host.publish(wlserver.wl_data_device_manager_interface(),3)?
+        let _ = host.publish(wlserver.xdg_wm_base_interface(),1)?
+        let shm = host.publish(wlserver.wl_shm_interface(),1)?
+        let seat = host.publish(wlserver.wl_seat_interface(),7)?
+        let output = host.publish(wlserver.wl_output_interface(),3)?
+        let socket = host.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        let window = Window {}
+        let start = std.perf.now_ns()
+        while std.perf.now_ns()-start < 10000000000 {
+            for event in host.dispatch(500)? {
+                host.track_shm(event)?
+                match event {
+                    .Bound { global, resource } if global == seat => {
+                        if resource.version >= 2 { wlserver.wl_seat_event_name_send(mut host,resource,"private")? }
+                        wlserver.wl_seat_event_capabilities_send(mut host,resource,.Unknown(0))?
+                    }
+                    .Bound { global, resource } if global == output => {
+                        wlserver.wl_output_event_geometry_send(mut host,resource,0,0,300,180,.Entry_unknown,"test","headless",.Entry_normal)?
+                        wlserver.wl_output_event_mode_send(mut host,resource,.Entry_current,1280,720,60000)?
+                        if resource.version >= 2 {
+                            wlserver.wl_output_event_scale_send(mut host,resource,1)?
+                            wlserver.wl_output_event_done_send(mut host,resource)?
+                        }
+                    }
+                    .Bound { global, resource } if global == shm => {
+                        wlserver.wl_shm_event_format_send(mut host,resource,.Entry_xrgb8888)?
+                        wlserver.wl_shm_event_format_send(mut host,resource,.Entry_argb8888)?
+                    }
+                    .Request { .. } => request(mut host,mut window,event)?
+                    .Disconnected(_) => {
+                        if !window.presented { fail wlserver.Error.Protocol }
+                        return
+                    }
+                    _ => ()
+                }
+            }
+        }
+        fail wlserver.Error.Timeout
+    }
+}

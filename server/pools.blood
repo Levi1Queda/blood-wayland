@@ -1,0 +1,81 @@
+namespace wlserver
+
+// Keys are server-issued resource serials. Client wire IDs can be recycled
+// while a buffer from an earlier pool still holds its file open.
+priv struct Pool {
+    resource: Resource
+    file: Descriptor
+    size: i32
+    buffers: u64 = 0
+    retired: bool = false
+}
+
+priv struct TrackedBuffer { resource: Resource, pool: u64, layout: ShmBuffer }
+
+priv fn release_shm(mut s: Server, r: Resource) needs { Native } fails { Error } {
+    if r.client.owner != s.opened { fail .Closed }
+    let buffer = s.buffers.get_view(r.serial)
+    let key = if buffer is .Some(b) { b.pool } else { r.serial }
+    let .Some(pool) = s.pools.lookup(key) else { return }
+    if buffer is .Some(b) {
+        if b.resource != r { fail .Closed }
+        let _ = s.buffers.remove(r.serial)
+        pool.buffers -= 1
+    } else {
+        if pool.resource != r { fail .Closed }
+        pool.retired = true
+    }
+    if pool.retired && pool.buffers == 0 {
+        let _ = s.pools.remove(key)
+        s.close_fd(pool.file)?
+    } else {
+        s.pools.insert(key,move pool)
+    }
+}
+
+/// Feed every dispatch event once in order, including releases on disconnect.
+/// CreatePool transfers its fd to the tracker. Other protocols are ignored.
+pub fn Server.track_shm(mut s: Server, event: Event) needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    if event is .Released(r) { release_shm(mut s,r)?; return }
+    let .Request { target, .. } = event else { return }
+    if wl_shm_decode_request(s,event)? is .Some(.CreatePool { arg_id, arg_fd, arg_size }) {
+        if arg_size <= 0 || s.pools.contains(arg_id.serial) {
+            s.close_fd(arg_fd)?
+            fail .Argument
+        }
+        // Invalidate the application's descriptor handle without duplicating the fd.
+        let fd = s.take_fd(arg_fd)?
+        let file = s.adopt_fd(move fd)
+        s.pools.insert(arg_id.serial,Pool { resource: arg_id, file, size: arg_size })
+        return
+    }
+    let .Some(request) = wl_shm_pool_decode_request(s,event)? else { return }
+    let .Some(pool) = s.pools.lookup(target.serial) else { fail .Closed }
+    if pool.retired || pool.resource != target { fail .Closed }
+    match request {
+        .Resize { arg_size } => {
+            if arg_size <= pool.size { fail .Argument }
+            pool.size = arg_size
+        }
+        .CreateBuffer { arg_id, arg_offset, arg_width, arg_height, arg_stride, arg_format } => {
+            if s.buffers.contains(arg_id.serial) { fail .Argument }
+            let format = wl_shm_enum_format_to_wire(arg_format)
+            let layout = s.shm_buffer(pool.file,pool.size,arg_offset,arg_width,arg_height,arg_stride,format)?
+            layout.tracked = arg_id.serial
+            s.buffers.insert(arg_id.serial,TrackedBuffer { resource: arg_id, pool: target.serial, layout })
+            pool.buffers += 1
+        }
+        // The following Released event also covers server-side destruction.
+        .Destroy => return
+    }
+    s.pools.insert(target.serial,move pool)
+}
+
+/// Valid through the last request before this buffer's Released notification.
+pub fn Server.shm_layout(s: Server, buffer: Resource) -> ShmBuffer fails { Error } {
+    if s.failed || buffer.client.owner != s.opened { fail .Closed }
+    let .Some(row) = s.buffers.get_view(buffer.serial) else { fail .Closed }
+    if row.resource != buffer { fail .Closed }
+    row.layout
+}
