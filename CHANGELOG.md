@@ -2,7 +2,7 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
-## 0.1.2 · Release candidate
+## [0.1.2] - 2026-12-26
 
 ### Added
 
