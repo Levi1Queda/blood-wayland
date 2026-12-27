@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://levi1queda.github.io/blood-wayland/sitemap.xml
