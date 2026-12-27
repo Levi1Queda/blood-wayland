@@ -129,10 +129,17 @@ priv fn swapchain() needs { wlserver.Native, wlgen.Native } fails { wlserver.Err
     let huge = try c.create_shm_swapchain(shm_proxy,1,536870911,4,.Entry_xrgb8888)
     assert huge is .Err(.Argument)
     let chain = c.create_shm_swapchain(shm_proxy,1,1,4,.Entry_xrgb8888)?
+    assert chain.width() == 1 && chain.height() == 1 && chain.stride() == 4 && chain.byte_len() == 4
+    assert c.shm_ready(chain)?
     let short = try c.present_shm(chain,surface,[1u8,2])
     assert short is .Err(.Argument)
+    let bad_dmg = try c.present_shm_damaged(chain,surface,[1u8,2,3,4],1,0,1,1)
+    let zero_dmg = try c.present_shm_damaged(chain,surface,[1u8,2,3,4],0,0,0,1)
+    assert bad_dmg is .Err(.Argument) && zero_dmg is .Err(.Argument)
     assert c.present_shm(chain,surface,[1u8,2,3,4])?
-    assert c.present_shm(chain,surface,[5u8,6,7,8])?
+    assert c.shm_ready(chain)?
+    assert c.present_shm_damaged(chain,surface,[5u8,6,7,8],0,0,1,1)?
+    assert !c.shm_ready(chain)?
     assert !c.present_shm(chain,surface,[9u8,0,0,0])?
     assert c.flush()?
     let buffers: Vec<wlserver.Resource> = []
@@ -182,6 +189,10 @@ priv fn swapchain() needs { wlserver.Native, wlgen.Native } fails { wlserver.Err
     for event in host.dispatch(500)? { host.track_shm(event)? }
     let closed = try host.read_pixels(first,0,0,mut bytes)
     assert closed is .Err(.Closed)
+    let mem = host.memory_file([1u8,2,3,4])?
+    let overflow = try host.read_at(mem,9223372036854775807u64,mut bytes)
+    assert overflow is .Err(.Argument)
+    host.close_fd(mem)?
 }
 
 priv fn bind_shm(mut host: wlserver.Server, mut c: wlgen.Connection) -> (wlgen.Proxy,wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {

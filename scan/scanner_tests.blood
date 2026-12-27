@@ -126,11 +126,14 @@ test "preserve protocol notice text in generated comments" {
     }
 }
 
-test "XML declaration permits XML whitespace after xml" {
+test "XML declaration permits XML whitespace after xml and leading UTF-8 BOM" {
     let body = sample("<request name='ping'/>")
     for sep in [" ", "\t", "\n", "\r\n"] {
         assert generate("<?xml${sep}version='1.0'?>$body")? == generate(body)?
     }
+    let bom = std.text.from_scalar(65279u32)
+    assert generate("${bom}<?xml version='1.0'?>$body")? == generate(body)?
+    assert generate("${bom}$body")? == generate(body)?
     let wrong = try generate("<?xmlfoo version='1.0'?>$body")
     assert wrong is .Err(_)
 }

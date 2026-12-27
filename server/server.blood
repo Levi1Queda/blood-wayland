@@ -40,6 +40,7 @@ pub linear struct Server {
     priv peers: Map<u64,u64> = Map.new()
     priv globals: Vec<Publication>
     priv files: Vec<FileSlot>
+    priv free_files: Vec<u64> = []
     priv pools: Map<u64,Pool> = Map.new()
     priv buffers: Map<u64,TrackedBuffer> = Map.new()
     priv failed: bool
@@ -57,7 +58,7 @@ pub fn Server.open() -> Server needs { Native } fails { Error } {
     errdefer release(types.storage)
     for i in 0..types.schemas.len() {
         let requests = types.schemas[i].requests
-        let flags: Vec<u64> = [if m.destructor { 1u64 } else { 0u64 } for m in requests]
+        let flags: Vec<u64> = [(m.since.to_u64() << 1) | (if m.destructor { 1u64 } else { 0u64 }) for m in requests]
         let ptr = allocate(mut types.storage,8*std.num.max(1u64,flags.len()))?
         if !flags.is_empty() { store_words(ptr,flags) }
         store_words(types.pointers[i]+40,[i,ptr])
@@ -87,6 +88,8 @@ pub fn Server.close(move s: Server) needs { Native } {
     release(types.storage)
 }
 
+pub fn Server.is_failed(s: Server) -> bool { s.failed }
+
 /// Let libwayland select an unused socket under XDG_RUNTIME_DIR.
 pub fn Server.listen_auto(mut s: Server) -> str needs { Native } fails { Error } {
     if s.failed { fail .Closed }
@@ -95,6 +98,16 @@ pub fn Server.listen_auto(mut s: Server) -> str needs { Native } fails { Error }
     if name == 0 { fail .Connect }
     s.listening = true
     read_text(name)?
+}
+
+/// Bind a named Wayland socket under XDG_RUNTIME_DIR (or an absolute path).
+pub fn Server.listen_named(mut s: Server, name: str) needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    if s.listening || name.is_empty() { fail .Argument }
+    let storage = Storage {}
+    defer release(storage)
+    if Native.socket_named(s.display,put_text(mut storage,name)?) != 0 { fail .Connect }
+    s.listening = true
 }
 
 /// Adopt a connected Unix socket. Its ownership passes to the display.

@@ -29,6 +29,12 @@ pub struct Event {
     in_flight: bool = false
 }
 
+@derive(Copy) priv struct Mapping {
+    addr: u64
+    size: u64
+    generation: u64
+}
+
 pub linear struct Connection {
     priv display: u64
     priv opened: u64
@@ -40,6 +46,9 @@ pub linear struct Connection {
     priv free_slots: Vec<u64> = []
     priv types: Tables
     priv files: Vec<FileSlot>
+    priv free_files: Vec<u64> = []
+    priv mappings: Vec<Mapping> = []
+    priv free_mappings: Vec<u64> = []
     priv queues: Vec<u64> = []
     priv trace: Trace = Trace {}
     priv prepared: bool = false
@@ -80,7 +89,7 @@ priv fn initialize(d: u64) -> Connection needs { Native } fails { Error } {
 }
 
 pub fn Connection.close(move c: Connection) needs { Native } {
-    let Connection { display, registry, queue, objects, types, files, prepared, queues, .. } = move c
+    let Connection { display, registry, queue, objects, types, files, mappings, prepared, queues, .. } = move c
     if prepared { Native.cancel(display) }
     // Pending native callbacks hand us server-created proxies before we
     // discard their nodes. A fatal display error can prevent this dispatch.
@@ -93,11 +102,34 @@ pub fn Connection.close(move c: Connection) needs { Native } {
     clear_queue(queue)
     for q in queues { Native.free_queue(q) }
     Native.disconnect(display)
+    for m in mappings { if m.addr != 0 { let _ = Native.munmap(m.addr,m.size) } }
     for f in files { if f.fd >= 0 { let _ = Native.close_fd(f.fd) } }
     release(types.storage)
 }
 
+pub fn Connection.is_failed(c: Connection) -> bool { c.failed }
+
 pub fn Connection.globals(c: Connection) -> Vec<Global> { c.globals.clone() }
+
+pub fn Connection.has_global(c: Connection, name: str) -> bool {
+    for g in c.globals {
+        if g.name == name { return true }
+    }
+    false
+}
+
+/// Highest advertised version for this interface in the registry cache.
+pub fn Connection.global_version(c: Connection, name: str) -> Option<u32> {
+    let best: Option<u32> = .None
+    for g in c.globals {
+        if g.name != name { continue }
+        match best {
+            .Some(v) if g.version <= v => ()
+            _ => best = .Some(g.version)
+        }
+    }
+    best
+}
 
 priv fn update(mut globals: Vec<Global>, op: u32, args: Vec<Value>) fails { Error } {
     if args.is_empty() { fail .Protocol }

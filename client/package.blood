@@ -19,7 +19,8 @@ Package {
             "poll",
             "wl_proxy_destroy", "wl_proxy_get_class", "wl_proxy_get_version", "wl_proxy_get_id", "wl_proxy_marshal_array_flags",
             "wl_proxy_add_dispatcher", "wlgen_dispatch", "calloc", "free",
-            "memfd_create", "ftruncate", "pread", "pwrite", "close", "memcpy", "memset", "strlen"
+            "memfd_create", "ftruncate", "pread", "pwrite", "close", "memcpy", "memset", "strlen",
+            "mmap", "munmap", "fcntl"
         ]
         linux: Link { libs: ["wayland-client"] }
     }

@@ -130,6 +130,11 @@ pub fn Connection.object_id(c: Connection, target: Proxy) -> u32 needs { Native 
     Native.object_id(c.objects[checked(c,target)?].ptr)
 }
 
+priv fn has_interface(c: Connection, target: Proxy, name: str) -> bool fails { Error } {
+    let slot = checked(c,target)?
+    c.types.schemas[c.objects[slot].handle.schema].name == name
+}
+
 pub fn Connection.interface_name(c: Connection, target: Proxy) -> str fails { Error } {
     let slot = checked(c,target)?
     c.types.schemas[c.objects[slot].handle.schema].name.clone()

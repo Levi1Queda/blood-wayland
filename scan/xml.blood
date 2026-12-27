@@ -128,7 +128,8 @@ priv fn notice_text(text: str, at: u64, mut out: str) fails { Invalid } {
 priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
     let stack: Vec<str> = []
     let out: Vec<Tag> = []
-    let i: u64 = 0
+    let start_pos: u64 = if s.len() >= 3 && s.byte(0) == 239 && s.byte(1) == 187 && s.byte(2) == 191 { 3 } else { 0 }
+    let i: u64 = start_pos
     let root = false
     while i < s.len() {
         let parent = if stack.is_empty() { "" } else { stack[stack.len()-1].clone() }
@@ -148,7 +149,7 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
             continue
         }
         let comment = starts(s,i,"<!--")
-        let declaration = i == 0 && starts(s,i,"<?xml") && s.len() > 5 && space(s.byte(5))
+        let declaration = i == start_pos && starts(s,i,"<?xml") && s.len() > start_pos+5 && space(s.byte(start_pos+5))
         if comment || declaration {
             let end = if comment { "-->" } else { "?>" }
             let pos = s.find_from(end,i+4) catch { _ => { fail Invalid { offset: i, reason: "unterminated XML block" } } }

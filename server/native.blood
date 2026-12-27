@@ -11,6 +11,7 @@ pub extern service Native {
     priv fn serial(display: u64) -> u32 = "wl_display_next_serial"
     priv fn pump(events: u64, timeout: i32) -> i32 = "wl_event_loop_dispatch"
     priv fn flush(display: u64) = "wl_display_flush_clients"
+    priv fn socket_named(display: u64, name: u64) -> i32 = "wl_display_add_socket"
     priv fn socket_auto(display: u64) -> u64 = "wl_display_add_socket_auto"
     priv fn on_connect(display: u64, listener: u64) = "wl_display_add_client_created_listener"
     priv fn unlink(link: u64) = "wl_list_remove"

@@ -9,8 +9,8 @@ pub struct ProtocolError { pub interface: str, pub id: u32, pub code: u32 }
 
 pub fn Connection.protocol_error(c: Connection) -> Option<ProtocolError> needs { Native } {
     if Native.display_error(c.display) != std.os.EPROTO { return .None }
-    let ty: Vec<u64> = [0]
-    let id: Vec<u32> = [0]
+    let ty: [u64; 1] = [0]
+    let id: [u32; 1] = [0]
     let code = Native.protocol_error(c.display,mut ty,mut id)
     let name = if ty[0] == 0 { "" } else { read_text(load_word(ty[0])) ?? "" }
     .Some(ProtocolError { interface: name, id: id[0], code })
@@ -103,7 +103,8 @@ pub fn Connection.read_events(mut c: Connection) needs { Native } fails { Error 
 priv fn pending(mut c: Connection, q: u64) needs { Native } fails { Error } {
     idle(c)?
     let n = if q == 0 { Native.pending(c.display) } else { Native.pending_queue(c.display,q) }
-    if load_word(c.queue+32) != 0 { c.failed = true; fail .Protocol }
+    let err = load_word(c.queue+32)
+    if err != 0 { c.failed = true; fail if err == 2 { Error.Memory } else { Error.Protocol } }
     if n < 0 { fail broken(mut c) }
 }
 

@@ -15,10 +15,12 @@ priv fn copy_scalar(mut q: Queue, kind: u64, raw: u64) -> u64 needs { Native } f
         return ptr
     }
     if kind == STRING {
-        let n = Native.length(raw)+1
-        let ptr = reserve(mut q,n)
+        let n = Native.length(raw)
+        if n > 65535 { fail .Protocol }
+        let ptr = reserve(mut q,8+n)
         if ptr == 0 { fail .Memory }
-        let _ = Native.copy_raw(ptr,raw,n)
+        store_words(ptr,[n])
+        if n != 0 { let _ = Native.copy_raw(ptr+8,raw,n) }
         return ptr
     }
     raw
@@ -34,7 +36,7 @@ priv fn decode_scalar(kind: u64, raw: u64) -> Value needs { Native } fails { Err
     }
     if kind == STRING {
         if raw == 0 { return .Null }
-        return .Text(read_text(raw)?)
+        return .Text(read_sized_text(raw+8,load_word(raw))?)
     }
     let bits = raw & 4294967295u64
     let signed = ((bits ^ 2147483648u64).to_i64() - 2147483648i64).to_i32()

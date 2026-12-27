@@ -1,7 +1,16 @@
 namespace wlgen
 
+priv const MEMFD_ALLOW_SEALING: u32 = 2
+priv const ADD_SEALS: i32 = 1033
+// F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW: keep writes allowed for our
+// swapchain while preventing any peer from shrinking our mapped backing store.
+priv const SWAPCHAIN_SEALS: i32 = 7
+priv const PROT_RW: i32 = 3
+priv const MAP_SHARED: i32 = 1
+priv const MAP_FAILED: u64 = 18446744073709551615
+
 priv fn frame_size(c: Connection, shm: Proxy, width: i32, height: i32, stride: i32, format: wl_shm_enum_format_Type) -> u64 fails { Error } {
-    if c.interface_name(shm)? != "wl_shm" { fail .Argument }
+    if !has_interface(c,shm,"wl_shm")? { fail .Argument }
     let _ = pixel_size(width,height,stride,wl_shm_enum_format_to_wire(format))?
     let size = height.to_u64()*stride.to_u64()
     if size > 2147483647 { fail .Argument }
@@ -21,25 +30,65 @@ pub fn Connection.create_shm_buffer(mut c: Connection, shm: Proxy, width: i32, h
     wl_shm_pool_request_create_buffer_construct(mut c,pool,0,width,height,stride,format)?
 }
 
-/// The connection owns the backing file and all buffers. Copies of this
-/// handle refer to the same release state, even across native event queues.
+/// The connection owns the backing file, mapping and all buffers. Copies of
+/// this handle refer to the same release state, even across native event queues.
 pub struct ShmSwapchain {
     priv file: Descriptor
+    priv mapping: u64
+    priv mapping_gen: u64
     priv buffers: Vec<Proxy>
     priv bytes: u64
     priv width: i32
     priv height: i32
+    priv stride: i32
 }
 
-/// Two or three non-overlapping images in a single, fixed-size memfd.
+pub fn ShmSwapchain.width(chain: ShmSwapchain) -> i32 { chain.width }
+pub fn ShmSwapchain.height(chain: ShmSwapchain) -> i32 { chain.height }
+pub fn ShmSwapchain.stride(chain: ShmSwapchain) -> i32 { chain.stride }
+pub fn ShmSwapchain.byte_len(chain: ShmSwapchain) -> u64 { chain.bytes }
+
+priv fn register_mapping(mut c: Connection, addr: u64, size: u64) -> (u64,u64) {
+    let slot = c.free_mappings.pop() ?? c.mappings.len()
+    let generation = if slot == c.mappings.len() { 1u64 } else { c.mappings[slot].generation + 1 }
+    let entry = Mapping { addr, size, generation }
+    if slot == c.mappings.len() { c.mappings.push(entry) }
+    else { c.mappings[slot] = entry }
+    (slot,generation)
+}
+
+priv fn mapping_addr(c: Connection, chain: ShmSwapchain) -> u64 fails { Error } {
+    let _ = file_number(c,chain.file)?
+    if chain.mapping >= c.mappings.len() { fail .Closed }
+    let entry = c.mappings[chain.mapping]
+    if entry.addr == 0 || entry.generation != chain.mapping_gen { fail .Closed }
+    entry.addr
+}
+
+priv fn release_mapping(mut c: Connection, slot: u64) needs { Native } {
+    let entry = c.mappings[slot]
+    if entry.addr != 0 {
+        let _ = Native.munmap(entry.addr,entry.size)
+        c.mappings[slot].addr = 0
+        c.free_mappings.push(slot)
+    }
+}
+
+/// Two or three non-overlapping images in a single, sealed, mapped memfd.
 pub fn Connection.create_shm_swapchain(mut c: Connection, shm: Proxy, width: i32, height: i32, stride: i32,
     format: wl_shm_enum_format_Type, count: u32 = 2) -> ShmSwapchain needs { Native } fails { Error } {
     let bytes = frame_size(c,shm,width,height,stride,format)?
     if count < 2 || count > 3 || bytes*count.to_u64() > 2147483647 { fail .Argument }
     let total = bytes*count.to_u64()
-    let file = c.memory_file([])?
+    let raw_fd = create_memory_file([],MEMFD_ALLOW_SEALING)?
+    let file = adopt(mut c,raw_fd)
     errdefer { let _ = try c.close_fd(file) }
-    if Native.resize_file(file_number(c,file)?,total.to_i64()) != 0 { fail .Transport }
+    if Native.resize_file(raw_fd,total.to_i64()) != 0 { fail .Transport }
+    if Native.fcntl(raw_fd,ADD_SEALS,SWAPCHAIN_SEALS) < 0 { fail .Transport }
+    let addr = Native.mmap(0,total,PROT_RW,MAP_SHARED,raw_fd,0)
+    if addr == 0 || addr == MAP_FAILED { fail .Memory }
+    let (mapping,mapping_gen) = register_mapping(mut c,addr,total)
+    errdefer release_mapping(mut c,mapping)
     let pool = wl_shm_request_create_pool_construct(mut c,shm,file,total.to_i32())?
     defer { let _ = try wl_shm_pool_request_destroy_send(mut c,pool) }
     let buffers: Vec<Proxy> = Vec.with_capacity(count.to_u64())
@@ -50,22 +99,36 @@ pub fn Connection.create_shm_swapchain(mut c: Connection, shm: Proxy, width: i32
         let offset = (bytes*i).to_i32()
         buffers.push(wl_shm_pool_request_create_buffer_construct(mut c,pool,offset,width,height,stride,format)?)
     }
-    ShmSwapchain { file, buffers: move buffers, bytes, width, height }
+    ShmSwapchain { file, mapping, mapping_gen, buffers: move buffers, bytes, width, height, stride }
 }
 
-/// Attach, damage and commit one frame to a v4+ surface. False means all
-/// buffers are in flight. Dispatch releases before retrying with fresh pixels.
-pub fn Connection.present_shm(mut c: Connection, chain: ShmSwapchain, surface: Proxy, pixels: [u8]) -> bool needs { Native } fails { Error } {
-    let fd = file_number(c,chain.file)?
-    if pixels.len() != chain.bytes || c.interface_name(surface)? != "wl_surface" { fail .Argument }
+/// True when at least one swapchain buffer is free to render into immediately.
+pub fn Connection.shm_ready(c: Connection, chain: ShmSwapchain) -> bool fails { Error } {
+    let _ = mapping_addr(c,chain)?
+    for buffer in chain.buffers {
+        let slot = checked(c,buffer)?
+        if !c.objects[slot].in_flight { return true }
+    }
+    false
+}
+
+/// Attach, damage a checked sub-rectangle and commit one frame to a v4+ surface.
+/// False means all buffers are in flight.
+pub fn Connection.present_shm_damaged(mut c: Connection, chain: ShmSwapchain, surface: Proxy, pixels: [u8],
+    x: i32, y: i32, width: i32, height: i32) -> bool needs { Native } fails { Error } {
+    let base = mapping_addr(c,chain)?
+    if pixels.len() != chain.bytes || !has_interface(c,surface,"wl_surface")? { fail .Argument }
+    if x < 0 || y < 0 || width <= 0 || height <= 0
+        || x.to_u64()+width.to_u64() > chain.width.to_u64()
+        || y.to_u64()+height.to_u64() > chain.height.to_u64() { fail .Argument }
     if surface.version < wl_surface_request_damage_buffer_since { fail .Version }
     for i in 0..chain.buffers.len() {
         let buffer = chain.buffers[i]
         let slot = checked(c,buffer)?
         if c.objects[slot].in_flight { continue }
-        write_all_at(fd,chain.bytes*i,pixels)?
+        let _ = Native.write_bytes(base+chain.bytes*i,pixels,pixels.len())
         wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
-        wl_surface_request_damage_buffer_send(mut c,surface,0,0,chain.width,chain.height)?
+        wl_surface_request_damage_buffer_send(mut c,surface,x,y,width,height)?
         wl_surface_request_commit_send(mut c,surface)?
         c.objects[slot].in_flight = true
         return true
@@ -73,11 +136,19 @@ pub fn Connection.present_shm(mut c: Connection, chain: ShmSwapchain, surface: P
     false
 }
 
-/// Retire the entire pool. Pending images will never be written again.
+/// Attach, damage and commit one frame to a v4+ surface. False means all
+/// buffers are in flight. Dispatch releases before retrying with fresh pixels.
+pub fn Connection.present_shm(mut c: Connection, chain: ShmSwapchain, surface: Proxy, pixels: [u8]) -> bool needs { Native } fails { Error } {
+    c.present_shm_damaged(chain,surface,pixels,0,0,chain.width,chain.height)?
+}
+
+/// Retire the entire pool and release its mapping. Pending images will never
+/// be written again.
 pub fn Connection.destroy_shm_swapchain(mut c: Connection, chain: ShmSwapchain) needs { Native } fails { Error } {
-    let _ = file_number(c,chain.file)?
+    let _ = mapping_addr(c,chain)?
     for buffer in chain.buffers {
         if (try checked(c,buffer)).is_ok() { wl_buffer_request_destroy_send(mut c,buffer)? }
     }
+    release_mapping(mut c,chain.mapping)
     c.close_fd(chain.file)?
 }

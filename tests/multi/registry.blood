@@ -14,6 +14,11 @@ priv fn registry_versions() needs { wlserver.Native, wlgen.Native } fails { wlse
     let _ = host.dispatch(500)?
     host.flush()
     let _ = c.dispatch(500)?
+    assert c.has_global("demo_echo_v1") && !c.has_global("nonexistent_v1")
+    assert c.global_version("demo_echo_v1") == .Some(2u32)
+    assert c.global_version("nonexistent_v1") == .None
+    assert !c.is_failed() && !host.is_failed()
+    assert wlgen.Error.MissingGlobal.message().contains("global")
     let high = wlgen.demo_echo_v1_bind(mut c,2,100)?
     let capped = wlgen.demo_echo_v1_bind(mut c,1,1)?
     assert high.version == 2 && capped.version == 1

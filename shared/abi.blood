@@ -3,6 +3,21 @@ namespace wlgen
 @derive(Copy, Show, Eq)
 pub enum Error { Connect, Memory, Transport, Timeout, Protocol, MissingGlobal, Unsupported, Version, Argument, Closed }
 
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Connect => "failed to connect to Wayland display"
+        .Memory => "out of memory"
+        .Transport => "Wayland transport or I/O error"
+        .Timeout => "Wayland operation timed out"
+        .Protocol => "Wayland protocol error"
+        .MissingGlobal => "required Wayland global not advertised"
+        .Unsupported => "unsupported Wayland interface, format or operation"
+        .Version => "incompatible Wayland interface version"
+        .Argument => "invalid argument"
+        .Closed => "Wayland connection, handle or descriptor is closed"
+    }
+}
+
 priv struct Message {
     name: str
     signature: str
@@ -37,8 +52,7 @@ priv fn store_words(p: u64, data: [u64]) needs { Native } {
     let _ = Native.write(p,data,data.len()*8)
 }
 
-priv fn read_text(p: u64) -> str needs { Native } fails { Error } {
-    let n = Native.length(p)
+priv fn read_sized_text(p: u64, n: u64) -> str needs { Native } fails { Error } {
     if n == 0 { return "" }
     if n <= 64 {
         let bytes: [u8; 64] = [0; 64]
@@ -48,6 +62,10 @@ priv fn read_text(p: u64) -> str needs { Native } fails { Error } {
     let bytes = Vec.filled(n,0u8)
     let _ = Native.read_bytes(mut bytes,p,n)
     std.bytes.Bytes.from_vec(move bytes).into_str() catch { _ => { fail .Protocol } }
+}
+
+priv fn read_text(p: u64) -> str needs { Native } fails { Error } {
+    read_sized_text(p,Native.length(p))?
 }
 
 // libwayland 1.26 limits a closure to 20 arguments. Allow one nullable

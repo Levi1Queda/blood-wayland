@@ -64,6 +64,15 @@ priv fn object_copy(mut q: Queue, peer: u64, r: u64) -> u64 needs { Native } fai
 priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) needs { Native } fails { Error } {
     let wire = WireArgs {}
     let count = read_arguments(msg.signature,args,mut wire)?
+    let data = Native.resource_data(r)
+    let version = load_word(data+32).to_u32()
+    let meta = load_word(load_word(Native.resource_type(r)+48)+op.to_u64()*8)
+    if (meta >> 1) > version.to_u64() {
+        for i in 0..count {
+            if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
+        }
+        fail .Protocol
+    }
     let node = reserve(mut q,(NODE+2*count)*8)
     if node == 0 {
         for i in 0..count {
@@ -72,7 +81,6 @@ priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) ne
         fail .Memory
     }
     store_words(node+8,[REQUEST,op.to_u64(),count])
-    let data = Native.resource_data(r)
     let _ = Native.copy_raw(node+32,data+8,40)
     // Capture every fd first so error cleanup also covers later arguments.
     for i in 0..count {
@@ -80,22 +88,29 @@ priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) ne
     }
     errdefer discard_fds(node)
     let peer = Native.owner(r)
+    // Validate and copy all existing arguments before installing any new_id
+    // resource so a failed request never leaves a dangling resource on peer.
     for i in 0..count {
         let kind = wire.kinds[i].to_u64()
-        if kind == FD { continue }
+        if kind == FD || kind == NEW_ID { continue }
         let value = wire.words[i]
-        if kind == NEW_ID {
-            let ty = load_word(msg.types+i*8)
-            if ty == 0 { fail .Unsupported }
-            value = install(peer,ty,load_word(data+32).to_u32(),(value & 4294967295u64).to_u32())?
-        }
-        if kind == OBJECT || kind == NEW_ID { value = object_copy(mut q,peer,value)? }
+        if kind == OBJECT { value = object_copy(mut q,peer,value)? }
         else { value = copy_scalar(mut q,kind,value)? }
         store_words(node+(NODE+2*i)*8,[kind,value])
     }
+    for i in 0..count {
+        let kind = wire.kinds[i].to_u64()
+        if kind != NEW_ID { continue }
+        let ty = load_word(msg.types+i*8)
+        if ty == 0 { fail .Unsupported }
+        let snap = reserve(mut q,40)
+        if snap == 0 { fail .Memory }
+        let created = install(peer,ty,version,(wire.words[i] & 4294967295u64).to_u32())?
+        let _ = Native.copy_raw(snap,Native.resource_data(created)+8,40)
+        store_words(node+(NODE+2*i)*8,[kind,snap])
+    }
     append_node(mut q,node)
-    let flags = load_word(Native.resource_type(r)+48)
-    if load_word(flags+op.to_u64()*8) != 0 { Native.release(r) }
+    if (meta & 1) != 0 { Native.release(r) }
 }
 
 @c_fn("wlserver_request")

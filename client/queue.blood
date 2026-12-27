@@ -73,8 +73,8 @@ priv fn enqueue(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, a
 @c_fn("wlgen_dispatch")
 priv fn receive(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, args: u64) -> i32 needs { Native } {
     let result = try enqueue(mut queue,proxy,opcode,msg,args)
-    if result.is_err() {
-        queue.failed = 1
+    if result is .Err(reason) {
+        queue.failed = if reason == Error.Memory { 2 } else { 1 }
         return -1
     }
     0

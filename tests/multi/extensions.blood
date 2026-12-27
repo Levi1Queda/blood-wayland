@@ -54,7 +54,22 @@ priv fn server_extensions() needs { wlserver.Native, wlgen.Native, TestSignal } 
     host.flush()
     let rejected = try c.dispatch(500)
     assert rejected is .Err(.Protocol)
+    assert c.is_failed()
     let .Some(detail) = c.protocol_error() else { fail wlgen.Error.Protocol }
     assert detail.interface == "demo_echo_v1" && detail.code == 73 && detail.id == r.id
     assert host.alive(survivor)
+
+    // Verify Server.listen_named validation and connection.
+    let named = wlserver.Server.open()?
+    defer named.close()
+    let empty_name = try named.listen_named("")
+    let nul_name = try named.listen_named("bad\0sock")
+    assert empty_name is .Err(.Argument) && nul_name is .Err(.Argument)
+    named.listen_named("blood-wayland-named-test")?
+    let double_listen = try named.listen_named("blood-wayland-named-test-2")
+    assert double_listen is .Err(.Argument)
+    let client_named = wlgen.Connection.open_named("blood-wayland-named-test")?
+    defer client_named.close()
+    assert client_named.flush()?
+    assert !named.dispatch(500)?.is_empty()
 }

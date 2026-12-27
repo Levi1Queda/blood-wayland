@@ -5,7 +5,7 @@ Package {
         symbols: [
             "wl_display_create", "wl_display_destroy", "wl_display_destroy_clients",
             "wl_display_flush_clients", "wl_display_get_event_loop", "wl_display_next_serial",
-            "wl_display_add_socket_auto", "wl_display_add_client_created_listener",
+            "wl_display_add_socket", "wl_display_add_socket_auto", "wl_display_add_client_created_listener",
             "wl_event_loop_dispatch", "wl_event_loop_get_fd", "wl_list_remove",
             "wl_display_get_client_list", "wl_client_from_link", "wl_client_get_object", "wl_resource_get_id",
             "wl_client_create", "wl_client_destroy", "wl_client_get_user_data",
