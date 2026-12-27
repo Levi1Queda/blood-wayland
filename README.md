@@ -83,7 +83,9 @@ The timeout is in milliseconds. An idle timeout returns an empty batch. The [com
 
 ## For coding agents
 
-Use the [blood-wayland skill](skills/blood-wayland/SKILL.md) for setup and troubleshooting. The [documentation index](llms.txt) links to each task and the [single-file reference](https://levi1queda.github.io/blood-wayland/llms-full.txt) collects the release guides as Markdown. To locate the project by its unhyphenated name, search GitHub for [topic:bloodwayland](https://github.com/topics/bloodwayland).
+Use the [blood-wayland skill](skills/blood-wayland/SKILL.md) for setup and troubleshooting. The [documentation index](llms.txt) links to each task and the [single-file reference](https://levi1queda.github.io/blood-wayland/llms-full.txt) collects the release guides as Markdown.
+
+For searchable examples from `main`, use the [Context7 library](https://context7.com/levi1queda/blood-wayland) with ID `/levi1queda/blood-wayland`. For a short walkthrough pinned to v0.1.3, see [Made with Blood](https://madewithblood.com/p/levi1queda/blood-wayland).
 
 ## Developer guides
 
