@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Build a Wayland server in Blood with wlserver · blood-wayland</title>
+<meta name="description" content="Use a private Wayland display to configure an xdg-shell client, read XRGB8888 pixels and release its buffer. The example handles one window on the CPU.">
+<link rel="canonical" href="https://levi1queda.github.io/blood-wayland/wayland-server/">
+<link rel="stylesheet" href="../style.css">
+<link rel="alternate" type="text/plain" title="SDK reference" href="../llms-full.txt">
+<meta property="og:title" content="Build a Wayland server in Blood with wlserver">
+<meta property="og:description" content="Use a private Wayland display to configure an xdg-shell client, read XRGB8888 pixels and release its buffer. The example handles one window on the CPU.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://levi1queda.github.io/blood-wayland/wayland-server/">
+<meta property="og:image" content="https://levi1queda.github.io/blood-wayland/assets/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Build a Wayland server in Blood with wlserver",
+  "description": "Use a private Wayland display to configure an xdg-shell client, read XRGB8888 pixels and release its buffer. The example handles one window on the CPU.",
+  "url": "https://levi1queda.github.io/blood-wayland/wayland-server/",
+  "inLanguage": "en",
+  "about": {
+    "@type": "SoftwareSourceCode",
+    "@id": "https://levi1queda.github.io/blood-wayland/#sdk",
+    "name": "blood-wayland",
+    "version": "0.1.3",
+    "codeRepository": "https://github.com/Levi1Queda/blood-wayland"
+  },
+  "author": {
+    "@type": "Person",
+    "name": "Levi1Queda",
+    "url": "https://github.com/Levi1Queda"
+  },
+  "image": "https://levi1queda.github.io/blood-wayland/assets/card.png",
+  "datePublished": "2026-12-27"
+}
+</script>
+</head>
+<body>
+<main class="guide">
+<article>
+<header>
+<a href="../">← blood-wayland</a>
+<h1>Build a Wayland server in Blood with wlserver</h1>
+<p class="lead">Use a private Wayland display to configure an xdg-shell client, read XRGB8888 pixels and release its buffer. The example handles one window on the CPU.</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.3#quick-start">v0.1.3 preview</a> · Linux x86-64 · Blood 0.0.23 or 0.0.25</p>
+</header>
+<section>
+<h2>Create a private display</h2>
+<p>After the <a href="../#quick-start">toolchain setup</a>, run <code>./examples/window.sh --blood</code> at the SDK root. Open the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood">server source</a> alongside the output. The main function starts a display under <code>provide { wlserver.Native }</code> and publishes the globals the client expects.</p>
+<pre><code>let host = wlserver.Server.open()?
+defer host.close()
+let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+let _ = host.publish(wlserver.xdg_wm_base_interface(),1)?
+let shm = host.publish(wlserver.wl_shm_interface(),1)?
+let socket = host.listen_auto()?</code></pre>
+<p>The runner connects the client to this socket. When the client binds the SHM global, the server advertises XRGB8888. On each dispatch, it passes events to <code>host.track_shm(event)?</code> in order before handling requests and flushes outgoing messages after the batch.</p>
+</section>
+<section>
+<h2>Configure before reading a buffer</h2>
+<p>On the initial empty commit, the server sends <code>xdg_toplevel.configure</code> with the size, then <code>xdg_surface.configure</code> with a fresh serial. The example checks that the client acknowledges that serial before presenting a frame.</p>
+<p>On the next commit with a buffer, obtain its SHM layout. After checking dimensions and format, read one pixel at the top left and one inside the sun. These excerpts come from <code>commit</code>.</p>
+<pre><code>let layout = host.shm_layout(buffer)?</code></pre>
+<pre><code>let pixel: [u8; 4] = [0; 4]
+host.read_pixels(layout,0,0,mut pixel)?
+if pixel[2] &gt;= 120 { fail .Protocol }
+host.read_pixels(layout,(WIDTH/2).to_u32(),149,mut pixel)?
+if pixel[2] &lt;= 220 || pixel[0] &gt;= 190 { fail .Protocol }</code></pre>
+<p>On little-endian x86-64, byte 2 holds red and byte 0 holds blue. The first sample should be dark and the second bright red with less blue. Those thresholds describe this drawing only.</p>
+</section>
+<section>
+<h2>Finish the frame and release storage</h2>
+<p>The server completes the frame callback, releases the buffer after the final read and asks the toplevel to close. A general compositor also needs policies for input, placement, output and multiple clients. For a multi-client server, check <code>host.alive(target)</code> before replying because a resource can be destroyed in the same batch.</p>
+<p>Read the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md">server integration guide</a> for descriptor ownership, timers and private globals. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md">compatibility report</a> separates these tests from external compositor and client runs.</p>
+</section>
+</article>
+<footer>
+<a href="../xml-bindings/">Generate a custom protocol →</a>
+<span><a href="../llms.txt">Documentation index</a> · <a href="https://github.com/Levi1Queda/blood-wayland">GitHub</a></span>
+</footer>
+</main>
+</body>
+</html>

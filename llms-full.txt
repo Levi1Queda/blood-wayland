@@ -1,0 +1,828 @@
+# blood-wayland
+
+[![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
+
+Build Wayland clients and servers in [Blood](https://blood-lang.org/) from standard or custom protocol XML. The scanner generates typed calls for client requests and server events, and typed decoders for incoming requests and events. The runtime checks object lifetimes and negotiated versions, and delivers messages as owned batches.
+
+Use **`wlgen`** for clients, **`wlserver`** for servers, or both in one process. Each package links directly to its system libwayland library and ships without C sources. The scanner uses only the Blood standard library.
+
+**0.1.3 developer preview** · Linux x86-64 · Tested with Blood 0.0.23 and 0.0.25 · [MIT](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/LICENSE)
+
+Version 0.1.3 adds version-aware binding, reusable SHM buffers and per-connection message tracing. Regenerate both packages together to use the new APIs. [Benchmarks](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-27.md) · [Changelog](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/CHANGELOG.md#013---2026-12-27)
+
+## Quick start
+
+Blood 0.0.25 works with blood-wayland 0.1.3. The scanner and CI pin Blood 0.0.23. To use 0.0.25, confirm it with `blood --version` and run `export BLOOD_TOOLCHAIN=local` in your shell before running the commands below. This tells Blood to use the compiler on `PATH`. [Blood installation and platform requirements](https://github.com/anomalyco/blood/blob/v0.0.25/README.md#get-started)
+
+On Linux x86-64, you also need Clang 16+, Git, Bash, `pkg-config`, the Wayland client and server development files, and `wayland-protocols`. Both Blood versions passed the window test on Weston 15.0.2 headless with Pixman, using libwayland 1.26.0 and wayland-protocols 1.50.
+
+Run from the repository root. This builds the scanner and runs a private xdg-shell client and server.
+
+```sh
+./examples/window.sh --blood
+```
+
+Expect `frame 640x360 XRGB8888` and `buffers released, window closed`. The server checks pixels in shared memory before releasing the buffer. This runs without a desktop or GPU. [Client source](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/window/main.blood) · [Server source](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood) · [Mar Morto resize demo](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md#consume-the-sdk-from-a-compositor)
+
+To see the window in your Wayland session, run `./examples/window.sh`. To list advertised interfaces and versions, run `./examples/inspect.sh`.
+
+Procedural sunset drawn by the Blood Wayland window example
+
+## Start a project
+
+Generate an editable app with two pinned Git dependencies. Replace `tests/echo.xml` with your protocol or omit it for core Wayland. Choose a new directory.
+
+```sh
+./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
+./my-wayland/app/run.sh
+```
+
+The starter creates and destroys a surface on a private display. Edit `app/main.blood` to use your bindings. [Integration guide](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md)
+
+## Generate bindings
+
+Pass the same XML to each side of your protocol. The assembler includes the system core protocol automatically and writes each package to a new directory.
+
+```sh
+./assemble.sh ./wlgen tests/echo.xml
+./assemble.sh --server ./wlserver tests/echo.xml
+```
+
+For example, the [echo protocol](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/echo.xml) defines a request with a serial number and a string. After registry discovery, the generated helper selects the highest version in the requested range, here 1 through 2.
+
+```blood
+let echo = wlgen.demo_echo_v1_bind(mut conn, 1, 2)?
+wlgen.demo_echo_v1_request_echo_send(mut conn, echo, 1, "hello")?
+let replies = conn.dispatch(1500)?
+```
+
+The timeout is in milliseconds. An idle timeout returns an empty batch. The [complete client and server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/ECHO.md) show how to check the reply and release resources.
+
+## Developer guides
+
+- [Bindings](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md) — typed calls and decoders, enums, constructors and low-level ABI helpers.
+- [Cookbook](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md) — short programs for the common recipes.
+- [Client event loops](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/LOOP.md) — polling, queue-specific deadlines and double or triple buffering.
+- [Server integration](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md) — credentials, private globals, event sources and SHM pool tracking.
+- [Message tracing](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md#message-tracing) — a bounded history of requests and events with payloads omitted.
+- [DMA-BUF format tables](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DMABUF.md) — announce and read linux-dmabuf feedback formats.
+- [Versioning](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/VERSIONING.md) — 0.x policy, pinning and compatibility.
+- [Compatibility and testing](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md) — supported configurations, interoperability and benchmarks.
+- [Performance](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-27.md) — typed echo with libwayland-blood and C, plus 1080p and 4K SHM delivery. [Earlier Bloodland and stress results](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-26-v0.1.2.md)
+- [Changelog](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/CHANGELOG.md) — release history.
+
+## License
+
+[MIT](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/LICENSE). Generated bindings retain the original protocol notices.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/README.md)
+
+---
+
+# Cookbook
+
+Short recipes for common tasks. `tests/verify.sh` builds the three programs against pinned Git packages and runs the echo pair on a private socket. The commands below run the recipes on their own.
+
+## Run the recipes
+
+From the SDK checkout, use the quick start toolchain. This builds the snippets as a temporary workspace and runs the echo pair. Expect `7 hello`. [Quick start requirements](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/README.md#quick-start)
+
+```bash
+(
+    set -euo pipefail
+    unset BLOOD_DB
+    root=$PWD
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    (cd scan && blood build scan.main --release -o "$work/wl-scan")
+    WL_SCAN="$work/wl-scan" ./assemble.sh "$work/wlgen" tests/echo.xml
+    WL_SCAN="$work/wl-scan" ./assemble.sh --server "$work/wlserver" tests/echo.xml
+    cd "$work"
+    echo 'Workspace { members: ["wlgen", "wlserver", "registry", "cookbook_client", "private_server"] }' > workspace.blood
+    for name in registry cookbook_client private_server; do
+        dep=wlgen
+        if [[ $name == private_server ]]; then dep=wlserver; fi
+        mkdir "$name"
+        awk -v ns="$name" '
+            /^```blood$/ { block=1; next }
+            /^```$/ { block=copy=0 }
+            block && $0=="namespace " ns { copy=1 }
+            copy { print }
+        ' "$root/docs/COOKBOOK.md" > "$name/main.blood"
+        cat > "$name/package.blood" <<EOF
+Package {
+    name: "$name"
+    entry: "$name.main"
+    deps: [Dep { name: "$dep", allow_ffi: true }]
+}
+EOF
+    done
+    blood pkg lock
+    for name in registry cookbook_client private_server; do
+        blood build "$name.main" --release -o "$work/$name-bin"
+    done
+    timeout -k 2 10 "$root/tests/blood-pair.sh" "$work/private_server-bin" "$work/cookbook_client-bin"
+)
+```
+
+## List globals and bind one
+
+`Connection.open()` uses `WAYLAND_DISPLAY` or `WAYLAND_SOCKET`. A roundtrip updates the registry. `bind` selects the lowest of advertised, generated and caller-supported versions.
+
+```blood
+namespace registry
+
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    provide { wlgen.Native } {
+        let conn = wlgen.Connection.open()?
+        defer conn.close()
+        let _ = conn.roundtrip(1500)?
+        for g in conn.globals() {
+            std.sys.Stdio.write_out("${g.id} ${g.name} v${g.version}\n")?
+            if g.name == "wl_compositor" {
+                let compositor = conn.bind(g.id,wlgen.wl_compositor_interface(),4)?
+                std.sys.Stdio.write_out("bound at v${compositor.version}\n")?
+            }
+        }
+    }
+}
+```
+
+Use the [registry inspector](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/inspect/main.blood) to query a live session.
+
+## Send a typed request and decode the reply
+
+The generated send helper checks the target interface and argument types. The typed decoder borrows the event and returns owned copies of its text and arrays. Use the generated destructor when the protocol provides one.
+
+```blood
+namespace cookbook_client
+
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    provide { wlgen.Native } {
+        let conn = wlgen.Connection.open()?
+        defer conn.close()
+        let _ = conn.roundtrip(1500)?
+        let echo = wlgen.demo_echo_v1_bind(mut conn,1,1)?
+        wlgen.demo_echo_v1_request_echo_send(mut conn,echo,7,"hello")?
+        let replies = conn.dispatch(1500)?
+        if replies.is_empty() { fail wlgen.Error.Timeout }
+        let .Some(.Reply { arg_serial, arg_text }) = wlgen.demo_echo_v1_decode_event(conn,replies[0])? else { fail wlgen.Error.Protocol }
+        std.sys.Stdio.write_out("$arg_serial $arg_text\n")?
+        wlgen.demo_echo_v1_request_destroy_send(mut conn,echo)?
+        let _ = conn.roundtrip(1500)?
+    }
+}
+```
+
+The recipe runner gives both processes a private `XDG_RUNTIME_DIR` and connects the client to the server's printed socket. For a manual run, use the same private runtime directory for both processes, set `WAYLAND_DISPLAY` to that socket name and clear `WAYLAND_SOCKET`.
+
+## Publish a global for one client
+
+`publish_for` advertises and binds a global only for that exact client generation. Handle `.Connected` to learn the client, then flush. Check `.Disconnected` to remove private state; the SDK releases the resources.
+
+```blood
+namespace private_server
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let server = wlserver.Server.open()?
+        defer server.close()
+        let socket = server.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        loop {
+            for ev in server.dispatch(1000)? {
+                match ev {
+                    .Connected(client) => {
+                        let _ = server.publish_for(client,wlserver.demo_echo_v1_interface(),1)?
+                    }
+                    .Request { target, .. } => {
+                        match wlserver.demo_echo_v1_decode_request(server,ev)? {
+                            .Some(.Echo { arg_serial, arg_text }) => {
+                                if server.alive(target) {
+                                    wlserver.demo_echo_v1_event_reply_send(mut server,target,arg_serial,move arg_text)?
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                    .Disconnected(_) => return
+                    _ => ()
+                }
+            }
+            server.flush()
+        }
+    }
+}
+```
+
+Use `server.credentials(client)` when the application needs the peer PID, UID and GID. See [server integration](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md).
+
+## Add a protocol
+
+Point the assembler at the XML on both sides. The core protocol is included automatically.
+
+```sh
+./assemble.sh ./wlgen tests/echo.xml
+./assemble.sh --server ./wlserver tests/echo.xml
+```
+
+The assembler generates `catalog.blood` to connect references between files. Interfaces must be unique across the input set. The [echo guide](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/ECHO.md) walks through the full pair, and [bindings](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md) covers enums, constructors, nullable objects and low-level helpers.
+
+## Integrate an external poll loop
+
+Use `prepare_read`, `flush`, `read_events`, `cancel_read` and `dispatch_pending` as described in [the loop guide](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/LOOP.md). The complete iteration is in [step.blood](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/poll/step.blood), compiled and exercised by the test suite. Always pair a successful prepare with exactly one read or cancel.
+
+## Exchange DMA-BUF format tables
+
+Encode a table on the server with `Server.dmabuf_table` and indices with `dmabuf_indices`. On the client, read the received file with `Connection.read_dmabuf_table`, close the descriptor, and resolve a tranche with `dmabuf_tranche`. Limits, 64-bit modifiers and error cases are in [the DMA-BUF guide](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DMABUF.md); the multi-client test runs a full v4 feedback exchange.
+
+## Read pixels from a SHM buffer
+
+Pass each dispatch event to `host.track_shm(event)?` before handling it. On a surface commit, look up the attached buffer with `host.shm_layout(buffer)?`. Read one row with `host.read_pixels` or copy a tightly packed area with `host.read_rect`. The [headless server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood) checks two pixels and releases the submitted buffer. See [pool ownership and pixel formats](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md#shared-memory).
+
+## Consume the SDK from a compositor
+
+Mar Morto is the maintainer's separate headless compositor prototype based on Maré. It uses the generated `wlserver` package. Its window test passed with the published 0.1.1 tag and the 0.1.2 candidate. The SDK client and an independent bwl client each opened at 640 × 360, resized to 768 × 432 and closed on request. [Original Maré compositor](https://github.com/Levi1Queda/mare)
+
+![Two frames captured by Mar Morto from the SDK window at 640 × 360 and 768 × 432](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/mar-morto.gif)
+
+These two frames came from the SDK client's shared memory before each buffer release. The animation holds each frame for 1.5 seconds to show the change in dimensions.
+
+The compositor kept its SHM pool descriptors until the last buffer referencing each pool was destroyed. It could then release the descriptors through `close_fd`. The generated xdg-shell bindings carried configure serials and frame events.
+
+To exercise the same package integration with the bundled examples, run `tests/verify.sh --release` in a checkout of this release. It builds the [headless server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood) and [window client](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/window/main.blood) as separate Git consumers and runs them over a private socket. The [distribution guide](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md#use-a-release) shows how to export those package dependencies for another project.
+
+## More examples
+
+- [Window client](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/window/main.blood) and [headless server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood): xdg-shell, SHM pixels, resizes and buffers.
+- [Echo server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/echo-server/main.blood): descriptors, arrays, object transfer and socket pairs.
+- [Self-testing client](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/consumer/main.blood): error cases and lifecycle checks.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md)
+
+---
+
+# Local Git distribution
+
+The client and server are generated Blood packages. Each package is an ordinary local Git repository so a consumer can lock an exact commit with a `.Git` dependency. The export includes generated Blood source and the runtime template; it does not bundle libwayland or protocol XML files.
+
+## Start from a working app
+
+```sh
+./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
+./my-wayland/app/run.sh
+```
+
+The first command generates both Git repositories and a starter in `app/`. Its `package.blood` contains the exact package commits, local URLs and callback grants. The runner locks those dependencies, opens a private display, binds the compositor and verifies surface creation and destruction. Expect `Created and destroyed a Wayland surface`.
+
+Choose a new path containing letters, digits, slashes, dots, underscores or hyphens. Blood 0.0.23 restricts local Git URLs. Update both absolute URLs if you move the repositories. Edit [the starter](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/consumer/main.blood) in your copy or copy the relevant `Dep` blocks into an existing app.
+
+## Create pinned package repositories
+
+The exporter uses Blood, Clang, Git, `pkg-config`, and the Wayland development files used by `assemble.sh`. Choose a new output directory.
+
+From the project root, pass any extra protocol XML files after the output directory. The system core XML is included automatically in both packages.
+
+```sh
+scripts/export-local-git.sh /tmp/blood-wayland-packages tests/echo.xml \
+  "$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
+```
+
+The command builds `wl-scan` from `scan/`, assembles `wlgen` and `wlserver`, and creates one Git repository for each package. It prints their full commit IDs and writes the same IDs to `REVISIONS.txt`. The output path is new and the completed directory appears only after both package commits have been created.
+
+Use those exact IDs in a consumer manifest. Keep the URL as a local `file://` URL and copy all callback names declared by each package's `@c_symbol` declarations into `allow_callbacks`.
+
+```blood
+Package {
+    name: "my_app"
+    entry: "my_app.main"
+    deps: [
+        Dep {
+            name: "wlgen",
+            source: .Git {
+                url: "file:///tmp/blood-wayland-packages/wlgen",
+                rev: "<wlgen revision from REVISIONS.txt>"
+            },
+            allow_ffi: true,
+            allow_callbacks: ["wlgen_dispatch"]
+        }
+        Dep {
+            name: "wlserver",
+            source: .Git {
+                url: "file:///tmp/blood-wayland-packages/wlserver",
+                rev: "<wlserver revision from REVISIONS.txt>"
+            },
+            allow_ffi: true,
+            allow_callbacks: [
+                "wlserver_bind", "wlserver_connect", "wlserver_disconnect",
+                "wlserver_fd", "wlserver_global_filter", "wlserver_release",
+                "wlserver_request", "wlserver_signal", "wlserver_timer"
+            ]
+        }
+    ]
+}
+```
+
+Run the normal consumer commands from that application's directory:
+
+```sh
+blood pkg lock
+blood check
+blood lint
+blood build my_app.main --release
+```
+
+The local Git revisions pin the generated package source. They do not pin the host libwayland or extra XML inputs; record the Blood, libwayland, wayland-protocols, and XML versions alongside the revisions when sharing a reproduction. Use the same ordered XML inputs when exporting again.
+
+Git commit identity and timestamps are fixed for reproducibility. `SOURCE_DATE_EPOCH` defaults to `0`. Use the same non-negative value for every export if you need a different timestamp. Identical source files, Blood compiler, system core XML, ordered extra XML files, and timestamp produce identical package commits. Exports use Git's SHA-1 object format for compatibility with Blood 0.0.23. If you export from `v0.1.1` with a SHA-256 Git default, run the exporter with `GIT_DEFAULT_HASH=sha1`.
+
+The exporter derives callback grants from the generated `@c_symbol` declarations. The distribution check builds the generated manifest against both repositories.
+
+## Use a release
+
+Build the scanner and templates from the same tag. These commands reproduce 0.1.3.
+
+```sh
+git clone --branch v0.1.3 https://github.com/Levi1Queda/blood-wayland.git
+cd blood-wayland
+scripts/export-local-git.sh /tmp/blood-wayland-packages tests/echo.xml
+```
+
+Use the revisions from `REVISIONS.txt` in the consumer manifest above. Record the release tag together with the Blood, libwayland, wayland-protocols and XML versions in the consumer notes. See [versioning](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/VERSIONING.md) for the 0.x policy.
+
+## Continuous integration
+
+[GitHub Actions](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/.github/workflows/ci.yml) uses a disposable Fedora 45 container on a GitHub-hosted x86-64 runner. It verifies the Blood 0.0.23 download against a pinned SHA-256 digest and checks the Wayland library and protocol versions. The workflow runs the [development and release suites](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md), including Weston headless, interoperability with pinned bwl, and the Git distribution test. The window tests use private sockets.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md)
+
+---
+
+# Generated typed bindings
+
+The `--client` and `--server` scanner modes keep the low-level ABI helpers and add typed helpers for messages sent and received by that side. The standalone mode stays low level. Generated code remains ordinary Blood and uses the existing `wlgen` client or `wlserver` server runtime.
+
+## Binding a global
+
+After `conn.roundtrip(1500)?`, use `wlgen.wl_compositor_bind(mut conn,4,6)?` to require version 4 and accept up to version 6. The scanner emits `<interface>_bind` for each client interface except the display and registry. It searches the current registry cache and caps the version at the generated schema and caller ceiling. Ties use announcement order. The call fails with `.MissingGlobal` for an absent interface and `.Version` for an invalid range or insufficient version.
+
+Use `conn.bind(id, interface, ceiling)` to select a particular output or seat by registry ID. [Version selection tests](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/registry.blood)
+
+## Message helpers
+
+For an outgoing request, client output provides a function named `<interface>_request_<name>_send` or `<interface>_request_<name>_construct`. The construct form is used when the request creates a statically named `new_id`. For an outgoing server event, the names are `<interface>_event_<name>_send` and `<interface>_event_<name>_spawn` when the event creates a child object.
+
+The generated function takes the runtime, the target proxy or resource, and one typed parameter per argument (excluding the constructor's `new_id`). It checks the target interface before using the generated opcode. Strings, arrays, descriptors, and nullable values are passed with their declared Blood types. Object arguments use `Proxy` on the client and `Resource` on the server.
+
+For example, an echo request with a `uint` serial and a string payload produces `demo_echo_v1_request_echo_send`:
+
+```blood
+wlgen.demo_echo_v1_request_echo_send(
+    mut conn,
+    echo,
+    1,
+    "hello"
+)?
+```
+
+For a request that creates a named child interface, the client wrapper returns its proxy:
+
+```blood
+let child = wlgen.wl_compositor_request_create_surface_construct(mut conn, compositor)?
+```
+
+Server event wrappers return a resource for an event that creates a child. Ordinary send wrappers return `()`.
+
+## Incoming messages
+
+Each receiving side also gets a typed enum and decoder: `<interface>_Event` with `<interface>_decode_event` on the client, and `<interface>_Request` with `<interface>_decode_request` on the server. Variants are named after the message in PascalCase and carry fields named `arg_<name>` with the declared Blood types. Enum arguments use the generated enum type.
+
+The decoder returns `.None` when the message belongs to a different interface, such as a connection event or another proxy. It fails with `.Version` when the negotiated version is too low, `.Protocol` for an unknown opcode, wrong argument count or type, a referenced object of the wrong interface, or an unknown descriptor slot, and `.Closed` while the runtime snapshot is no longer valid.
+
+The checks use the interface recorded in the handle. A final event that arrived in the same batch as a destructor stays decodable after the proxy or resource has been released, but decoding never revives the object or authorizes a send.
+
+```blood
+let .Some(.Reply { arg_serial, arg_text }) =
+    wlgen.demo_echo_v1_decode_event(conn, replies[0])?
+else { fail .Protocol }
+```
+
+Text and array fields are copies owned by the caller. Object fields are checked handles and descriptor fields refer to slots already owned by the runtime. Release received descriptors with `close_fd` when they are no longer needed.
+
+## Enum arguments
+
+In typed output, each XML enum becomes an enum named `<interface>_enum_<name>_Type`. Its variants are `Entry_<entry-name>` plus `Unknown(u32)`. The `Unknown` case preserves values introduced by a newer protocol version. Bitfields use the same representation, so callers can also pass an unknown combination unchanged.
+
+```blood
+let format = wlgen.wl_shm_enum_format_Type.Entry_xrgb8888
+```
+
+Enum values are converted to and from their wire representation by generated helpers. A local reference such as `enum="format"` resolves within the argument's interface. A qualified reference such as `enum="wl_shm.format"` resolves to that interface, including when it is declared in another XML file. `--catalog` rejects unresolved or malformed enum references across the complete input set.
+
+## Low-level API
+
+The existing `<interface>_<direction>_<name>_args` builders and `<interface>_<direction>_<name>_decode` functions remain available. They expose ABI words and are useful for generic dispatch, testing, and custom codecs. Applications using these functions must still choose the correct target, maintain object lifetimes, respect nullability and negotiated versions, and interpret enum integers themselves.
+
+High-level helpers are generated for statically typed messages representable by the runtime. The typed scanner counts the expanded wire slots for dynamic constructors and rejects messages over libwayland's 20-slot limit. The raw scanner can still inspect these declarations. Both bind APIs handle the dynamic `wl_registry.bind` request.
+
+## Message tracing
+
+Enable a bounded history with `conn.set_trace_limit(128)` or `host.set_trace_limit(128)`. Calling `take_trace()` drains it in order. The `dropped` count reports how many earlier records were overwritten since the previous drain. Setting a new limit clears the history. Zero disables tracing and is the default.
+
+Each entry identifies the direction (`.Request` or `.Event`), interface, message, opcode, object ID, version, wire byte count including headers and padding, and descriptor count. The server includes the client ID. The client reports zero for that field. Text, arrays and descriptor numbers stay out of the trace.
+
+The trace covers application messages accepted for marshalling and delivered by dispatch. Internal display and registry traffic, connection lifecycle events and rejected sends are outside the trace. Outgoing entries record submission before transport delivery. [Roundtrip, overflow and descriptor tests](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/trace.blood)
+
+## Scanner modes
+
+Use [generated typed calls](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md#message-helpers) for outgoing messages and [typed decoders](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md#incoming-messages) for incoming ones. The window example uses typed constructors, nullable objects, enum arguments and destructors. The multi-client test exercises both decoders on malformed messages and expired handles.
+
+```sh
+(cd scan && env -u BLOOD_DB blood build scan.main --release -o ../wl-scan)
+./wl-scan tests/echo.xml > /tmp/echo-raw.blood
+./wl-scan --client tests/echo.xml > /tmp/echo-client.blood
+./wl-scan --server tests/echo.xml > /tmp/echo-server.blood
+```
+
+Each command above reads one file and writes Blood source to stdout. Redirect to a temporary file and check the exit status before replacing generated code. Diagnostics for malformed declarations include a byte offset.
+
+- Default output is standalone low-level code for a package called `wlgen`. It includes request builders, event decoders, interface versions, opcodes, signatures, interface references, enum values and destructor flags.
+- `--client` also emits interface descriptors for the client template. The registry demo uses these descriptors to construct native tables for a private protocol without exported library symbols.
+- `--catalog` takes one or more XML files and emits the interface index used by both packages. The assembler invokes it automatically.
+- `--server` generates request decoders and event builders plus descriptors. The assembler combines them with [the shared ABI definitions](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/shared/abi.blood) and [server runtime](https://github.com/Levi1Queda/blood-wayland/tree/v0.1.3/server/), changing the standalone namespace to `wlserver`.
+
+Choose one mode per interface. Compile legacy protocols separately if they reuse stable names. Low-level argument slots represent the in-memory libwayland ABI. Addresses are borrowed u64 values. Fixed-point values use the signed 24.8 representation. A caller using the raw API is responsible for object lifetimes, nullability, negotiated versions and file descriptors.
+
+Use trusted protocol XML. The reader handles the Wayland vocabulary, quoted attributes, comments, an optional XML declaration and CDATA in descriptions and copyright notices. Generated comments preserve notice text, including numeric references and the five predefined XML entities. The scanner does not implement DTDs, external entities, or general entity expansion. Interface and enum references are checked during package assembly.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md)
+
+---
+
+# A private echo protocol
+
+Run the assembly commands from the repository root using the [quick start tools](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/README.md#quick-start). The assembler builds the scanner automatically. Both packages use the same [protocol XML](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/echo.xml).
+
+## Build a server package
+
+```sh
+./assemble.sh --server ./wlserver tests/echo.xml
+(cd wlserver && blood check)
+```
+
+The output includes the core protocol and every XML passed to the assembler. A workspace dependency needs `Dep { name: "wlserver", allow_ffi: true }`. External Git consumers also grant `allow_callbacks: ["wlserver_connect","wlserver_disconnect","wlserver_bind","wlserver_request","wlserver_release","wlserver_global_filter","wlserver_timer","wlserver_signal","wlserver_fd"]`. See [the example manifest](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/echo-server/package.blood) and [Git consumer builds](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/verify.sh).
+
+Save this as `main.blood` in a `demo` package using the example manifest. The server prints a socket name and serves echo version 1 until a client disconnects. The [complete echo example](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/echo-server/main.blood) also handles v2 descriptors and connected sockets.
+
+```blood
+namespace demo
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let server = wlserver.Server.open()?
+        defer server.close()
+        let _ = server.publish(wlserver.demo_echo_v1_interface(),1)?
+        let socket = server.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        loop {
+            for event in server.dispatch(1000)? {
+                match event {
+                    .Request { target, opcode, args } if opcode == wlserver.demo_echo_v1_request_echo_opcode => {
+                        if server.alive(target) {
+                            server.send(target,wlserver.demo_echo_v1_event_reply_opcode,args)?
+                        }
+                    }
+                    .Disconnected(_) => return
+                    _ => ()
+                }
+            }
+            server.flush()
+        }
+    }
+}
+```
+
+For several protocols, dispatch on `server.interface_name(target)?` **and** opcode. Opcodes are local to the interface and direction.
+
+### Server lifetime and events
+
+See [server integration](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md) for credentials, per-client globals, fatal protocol errors, timers, signal masks and descriptor watches.
+
+- [Server.open](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/server/server.blood) creates a display. `listen_auto()` selects an unused socket in `XDG_RUNTIME_DIR`. `attach(fd)` consumes an already connected Unix socket. Use `next_serial()` for display serials.
+- `publish(interface, version)` returns a distinct global handle. `remove(global)` withdraws the advertisement. Existing resources keep working. Removed global metadata stays allocated until server shutdown to handle in-flight binds.
+- `dispatch(timeout_ms)` services the event loop on the calling thread. It delivers pending lifecycle events first. Zero means nonblocking. An idle timeout produces an empty batch. Call `flush()` after sending replies. In an external loop, call `dispatch(0)` while `has_pending()` is true or when `poll_fd()` becomes readable. Never read from or close that borrowed fd.
+- Batches contain `.Connected`, `.Bound`, `.Request`, `.Released`, `.Disconnected` and `.Ready`. Resource handles are snapshots tied to the server, client and object generation. A peer can destroy a resource in the same batch. Check `alive(resource)` before answering. Handle release and disconnect independently when cleaning up application state.
+- Request constructors register typed `new_id` objects during the callback, before subsequent requests can refer to them. Read the new object from `.Object(resource)`. Use `send` for ordinary events or `spawn` for an event creating one object, omitting the new ID from the argument list. XML destructors invalidate handles automatically. Use `destroy` or `disconnect` for explicit teardown.
+- The server owns incoming descriptors until `close_fd`, `take_fd` or server shutdown. Release them even if the sending client has disconnected. Outgoing descriptors remain yours. Use `read_at` to inspect a seekable file without changing its offset.
+- For application-managed SHM pools, [shm_buffer](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/server/shm.blood) validates signed geometry, stride, offset and declared pool extent for ARGB8888 and XRGB8888. Keep the borrowed file alive while buffers reference it. `read_pixels` copies complete pixels from a single row using `pread`. Treat short reads as failed submissions and discard the destination on error. The [headless server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood) demonstrates this path.
+- The application implements protocol semantics, such as configure acknowledgments and buffer ownership. A sync barrier can complete before application-level replies from a batch. Wait for each expected event with a deadline.
+
+## Build a client package
+
+```sh
+./assemble.sh ./wlgen tests/echo.xml
+(cd wlgen && blood check)
+```
+
+The output directory must be new. To use xdg-shell, pass `"$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"` as another argument. Include XML for all referenced interfaces. The generated catalog connects interface tables in two passes so file order and cycles are supported. Missing and duplicate interfaces fail assembly.
+
+The assembler copies the runtime template from [client/](https://github.com/Levi1Queda/blood-wayland/tree/v0.1.3/client/) and generates bindings for the system core XML and each additional XML argument. Use the resulting directory as the package. A local workspace dependency needs `Dep { name: "wlgen", allow_ffi: true }`. For an external Git package, also approve `allow_callbacks: ["wlgen_dispatch"]` on the dependency. See the [external build test](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/verify.sh).
+
+Run this `client` package with `WAYLAND_DISPLAY` set to the socket name printed by the server above and `WAYLAND_SOCKET` unset. For an explicit display name in code, use `Connection.open_named(socket)`. The private global exists only when the server implements the example protocol.
+
+```blood
+namespace client
+
+pub fn main() fails { wlgen.Error } {
+    provide { wlgen.Native } {
+        let conn = wlgen.Connection.open()?
+        defer conn.close()
+        let _ = conn.roundtrip(1500)?
+        for g in conn.globals() {
+            if g.name == "demo_echo_v1" {
+                let echo = conn.bind(g.id, wlgen.demo_echo_v1_interface(), 2)?
+                wlgen.demo_echo_v1_request_echo_send(mut conn,echo,1,"hello")?
+                let replies = conn.dispatch(1500)?
+                if replies.is_empty() { fail wlgen.Error.Timeout }
+                let reply = replies[0]
+                if reply.source != echo || reply.opcode != wlgen.demo_echo_v1_event_reply_opcode
+                    || reply.args[0] != wlgen.Value.Uint(1) || reply.args[1] != wlgen.Value.Text("hello") {
+                    fail wlgen.Error.Protocol
+                }
+                wlgen.demo_echo_v1_request_destroy_send(mut conn,echo)?
+                let _ = conn.roundtrip(1500)?
+                return
+            }
+        }
+        fail wlgen.Error.MissingGlobal
+    }
+}
+```
+
+- A roundtrip sends a sync request, updates the registry and returns events dispatched through that barrier. It does not guarantee an asynchronous server will already have replied. A failed barrier invalidates the connection. Close it and reconnect.
+- Binding selects the lowest of advertised, generated and caller-supported versions. A removed global cannot be bound again. Existing handles remain valid until destruction or disconnect. A request introduced after the negotiated version fails locally.
+- Use `dispatch(timeout_ms)` to wait for a batch without issuing a sync request. An idle timeout returns an empty batch and keeps the connection open.
+- [Typed objects](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/client/objects.blood) carry a connection identity and slot generation. Use `construct(parent, opcode, args)` for a statically typed constructor. Omit the new_id slot. Use `send` for other requests. Incoming object references and server-created objects arrive as `.Object(proxy)`. A destructor invalidates earlier copies. Dynamic new_id is supported through registry binding only.
+- Arrays arrive as owned `.Array(Vec<u8>)`. Text, object and array arguments accept `.Null` when the signature permits it. Decode array elements according to the specific protocol.
+- [Descriptors](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/shared/files.blood) belong to one connection. `memory_file(bytes)` creates a Linux memfd. `adopt_fd` consumes an owned Blood file descriptor. Submit the resulting handle through `.Fd(file)`. The caller can use `close_fd` immediately after sending. For received handles, call `take_fd` to transfer ownership to a Blood `std.os.Fd`, or `close_fd` to release them. Closing the connection cleans up unclaimed slots.
+- Client code still decides when to respond to events, which buffer format to choose and how to interpret arrays and protocol-specific enums. A generated signature alone does not verify compositor support.
+
+Both high-level packages reject outgoing messages above libwayland 1.26’s 4096-byte limit with `.Argument` before submission. This includes the header, lengths, string terminators and four-byte padding. File descriptors travel separately.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/ECHO.md)
+
+---
+
+# Integrating a client with poll
+
+The [working example](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/poll/step.blood) watches the display and a second application descriptor in one poll call. [The integration test](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/loop.blood) supplies a private server's event fd as the second descriptor. Run `tests/verify.sh` to build and exercise it. The example declares `poll` in its own FFI manifest. An application with an existing reactor can use its own readiness API.
+
+## One reader per connection
+
+1. Register the borrowed `poll_fd()` for input. Leave all socket reads, writes and closing to the connection.
+2. Call `prepare_read()`. If it returns false, call `dispatch_pending()`, process its batch and retry before sleeping. An empty batch can still mean the registry changed.
+3. After a successful prepare, call `flush()`. If it returns false, the socket is full. Add write interest while keeping read interest. Reattempt the flush when writable and remove write interest once it succeeds.
+4. On input, hangup or socket error, call `read_events()` once. On any other wakeup, including timeout, interruption, an application event or write readiness alone, call `cancel_read()` once. Do this before processing unrelated work. A fatal flush error or closing the connection cancels automatically.
+5. Dispatch pending events after reading. Recompute the remaining time from an absolute monotonic deadline on each iteration. If both descriptors were ready, service both. Flush new requests before blocking again.
+
+Preparing twice, dispatching during a prepared read, or reading or cancelling without preparation returns `.Argument`. A failed transport or malformed event invalidates the connection. Inspect `protocol_error()` before closing. A protocol error exposes the numeric code, object ID and interface when available. The interface can be empty if libwayland cannot resolve the object. Record `object_id(proxy)` while the proxy is live if you need to correlate a failure. Object IDs can be recycled.
+
+For a dedicated connection without a reactor, `dispatch(ms)` uses the same read and write readiness path. It returns an empty batch on idle timeout. `roundtrip(ms)` waits for a sync callback on the default queue. A barrier timeout invalidates the connection.
+
+## Multiple queues
+
+Create a bounded set of queues with `create_queue()`. Assign a proxy with `set_queue(proxy,.Some(q))` or restore the default with `set_queue(proxy,.None)`. Children inherit their parent's native queue at creation. Already queued events stay on their original queue. Drain it before a handoff if order matters.
+
+One read can fill every queue. Dispatch each with `dispatch_queue_pending(q)` and service the default queue with `dispatch_pending()` for registry changes. Before sleeping, drain all queues your loop owns. `prepare_read_queue(q)` checks only the selected queue. A successful preparation reserves the same display-wide reader.
+
+Use `dispatch_queue(q,ms)` to wait for one read or drain already queued events. A read that fills only another queue can return an empty batch. `roundtrip_queue(q,ms)` puts the sync callback on the selected queue and dispatches it through that barrier. Registry changes stay pending on the default queue. A barrier timeout invalidates the connection. [Queue handoff tests](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/loop.blood) · [C peer barrier test](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/consumer/main.blood)
+
+Keep interdependent proxies together, especially when an event references a server-created object whose constructor has yet to run. Separate queues have no global callback order. Use one thread per connection. Queue handles are specific to that connection and live until close. Reuse them across frames.
+
+## Presenting SHM frames
+
+Bind `wl_shm`, choose an advertised format and finish the xdg-shell configure handshake first. A single upload uses `conn.create_shm_buffer(shm,width,height,stride,format,pixels)?`. Attach and commit the returned proxy, then destroy it after release. [Window example](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/window/main.blood)
+
+For repeated frames, use a v4 or newer `wl_surface`. The swapchain shares one memfd across two images by default. Pass `3` as the final argument for triple buffering. Each upload takes exactly `stride * height` bytes including any row padding.
+
+```blood
+let chain = conn.create_shm_swapchain(shm,width,height,width*4,.Entry_xrgb8888)?
+defer { let _ = try conn.destroy_shm_swapchain(chain) }
+let submitted = conn.present_shm(chain,surface,pixels)?
+```
+
+A successful call queues attach, full buffer damage and commit. Flush or dispatch to send the requests. If every buffer is busy, the call returns false before writing pixels or queuing requests. Retry after dispatching `wl_buffer.release` on the queue inherited from `wl_shm`. A frame callback controls pacing. Only a buffer release permits reuse.
+
+Leave buffer attachments and destruction to the swapchain. Create a new chain on resize and retire the old one with `destroy_shm_swapchain`. The connection also reclaims outstanding buffers and files at close. [Out-of-order release test](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/shm.blood)
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/LOOP.md)
+
+---
+
+# Server integration
+
+[The integration test](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/extensions.blood) exercises these APIs on private sockets. Use the [Git manifest](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md) for the full callback grant list. The new `.Ready` case must be handled by consumers with exhaustive event matches.
+
+## Client identity and visibility
+
+`credentials(client)` returns the kernel peer PID, UID and GID for a live client. Socket pairs and passed sockets can identify the process that created the socket. Avoid treating a PID as persistent identity.
+
+`publish_for(client, interface, version)` restricts both registry advertisement and binding to that exact client generation. Ordinary `publish` is public. The filter runs synchronously inside libwayland, including during publication. It reads a stable client token installed before the global is announced. Remove private globals after disconnect. Withdrawn global metadata lives until server shutdown. This is a fixed visibility rule per global. Arbitrary application callbacks and dynamic changes to an existing global's audience are outside this API.
+
+`post_error(resource, code, message)` sends a fatal protocol error to the resource owner. Use a protocol-defined code, avoid embedded NULs and stop processing requests from that client. The SDK passes the message as data to a fixed format string. Flush and continue servicing the display. Other clients remain independent.
+
+## Event sources
+
+Use the returned `Source` handle to match `.Ready { source, mask }` in ordinary dispatch batches. Remove it with `remove_source(source)`. Removed handles cannot control a later registration. A batch already returned to the caller can contain an older notification. The server removes outstanding registrations on close.
+
+- `add_timer()` creates a disarmed one-shot timer. Use `update_timer(source, milliseconds)` to arm or rearm and zero to disarm. The event mask is zero.
+- `add_fd(fd, mask)` watches a borrowed descriptor. Keep it open until removal. Combine `READABLE` and `WRITABLE` with bitwise OR. `update_fd(source, mask)` changes interest. Handle `HANGUP` and `IO_ERROR` even if only input was requested. The application owns I/O.
+- `add_signal(number)` uses libwayland's Linux signal source. Its event mask is zero. Manage signal masks on the event loop thread and block the signal on other threads before using process-directed signals. Registration can block the signal on the calling thread. Removal does not restore the previous mask. The integration test raises SIGUSR1 on its own thread in a disposable process.
+
+## Shared memory
+
+Publish `wl_shm` and send the supported formats on bind. To delegate pool ownership to the SDK, call `host.track_shm(event)?` exactly once for **every** event in dispatch order, including `.Released` after disconnect. Process each event immediately after that call. A buffer used in one request can be destroyed later in the same batch. [Headless server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/examples/headless-server/main.blood)
+
+The tracker takes ownership of each `create_pool` descriptor and invalidates the original handle. It accepts growing pools and keeps a retired pool's file until the last buffer is gone. A layout from `host.shm_layout(resource)?` expires when you process that buffer's `.Released` notification. Sending `wl_buffer.release` simply tells the client that it can reuse the storage. Finish copying before sending that event.
+
+For application-managed pools, retain the descriptor, construct layouts with `host.shm_buffer` and close the descriptor after the last dependent buffer. Choose one ownership model per pool.
+
+Both paths support XRGB8888, ARGB8888, XBGR8888, ABGR8888 and RGB565. `read_pixels` reads whole pixels in a single row. `read_rect(layout,x,y,width,height,mut bytes)` copies the original little-endian bytes, skipping stride padding. Allocate exactly `width * height * layout.bytes_per_pixel()` bytes using widened arithmetic. Check dimensions against your memory budget before allocating. A short file read fails with `.Transport`. Discard the output on failure. [Layout and lifetime tests](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/shm.blood)
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md)
+
+---
+
+# DMA-BUF format tables
+
+`linux-dmabuf-v1` carries the format table of a `zwp_linux_dmabuf_feedback_v1` object in a file descriptor, not in the protocol stream. Both packages include helpers for that table. They handle the wire format only; buffer import, GPU allocation and rendering stay in the application.
+
+A table is an array of 16-byte entries: a `u32` fourcc, 4 bytes of padding and a 64-bit DRM modifier. Modifiers are kept whole, including implicit and vendor-specific bits.
+
+## Server side
+
+`Server.dmabuf_table` encodes a slice of `DmabufFormat` into a fresh file sealed against writes, growth and truncation. It returns `(Descriptor, u32)` with the descriptor and byte size. Pass them to `zwp_linux_dmabuf_feedback_v1_event_format_table_send`, then close your copy of the descriptor.
+
+`dmabuf_indices` encodes the `u16` indices for a `tranche_formats` event and rejects out-of-range indices.
+
+```blood
+let (fd, size) = host.dmabuf_table(formats)?
+wlserver.zwp_linux_dmabuf_feedback_v1_event_format_table_send(
+    mut host, feedback, fd, size
+)?
+host.close_fd(fd)?
+let indices = wlserver.dmabuf_indices(formats, [0])?
+wlserver.zwp_linux_dmabuf_feedback_v1_event_tranche_formats_send(
+    mut host, feedback, move indices
+)?
+```
+
+## Client side
+
+After `zwp_linux_dmabuf_feedback_v1_decode_event` returns `.FormatTable`, call `Connection.read_dmabuf_table` with the received descriptor and advertised size. The read copies the table without mapping peer memory. The caller keeps ownership of the descriptor and may close it right after the read. A size that is not a multiple of 16 fails with `.Protocol`, a short read with `.Transport` and a table over the index bound with `.Unsupported`.
+
+`dmabuf_tranche` resolves a `tranche_formats` index list against the table, preserving wire order. Odd payloads or indices outside the table fail with `.Protocol`. Group events per tranche and publish the new preference at `tranche_done`.
+
+```blood
+let .Some(.FormatTable { arg_fd, arg_size }) =
+    wlgen.zwp_linux_dmabuf_feedback_v1_decode_event(conn, event)?
+else { fail .Protocol }
+let table = conn.read_dmabuf_table(arg_fd, arg_size)?
+conn.close_fd(arg_fd)?
+```
+
+`DmabufFormat.from_parts(fourcc, hi, lo)` builds a modifier from the driver's two words and `parts` splits it back. The multi-client test drives a full v4 feedback exchange over a private socket and checks these bounds and errors.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DMABUF.md)
+
+---
+
+# Compatibility and testing
+
+The supported ABI is little-endian Linux x86-64. Local release checks used Blood 0.0.23 and 0.0.25, libwayland 1.26.0 and wayland-protocols 1.50. Pin generated packages by revision while the API is in preview.
+
+On 2026-12-27 both compilers on the 0.1.3 candidate passed 22 unit tests and the release suite with Weston and Cage on Fedora 45. All three scanner modes matched the system scanner for 191 interfaces, 928 messages and 59 notices across 60 XML files. The checks below exercise a subset of those protocols over live connections.
+
+| Environment | Coverage |
+| --- | --- |
+| Private Blood client and server | Registry version selection, timed queues, resource reuse, file descriptors, bounded traces, SHM pool lifetimes, out-of-order buffer releases, DMA-BUF format tables, typed decoders and protocol errors |
+| [Viewport and fractional scale](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/multi/viewport.blood) | One surface, 125% preferred scale, fixed-point source coordinates, 640 × 360 destination and teardown over a private socket |
+| Independent C peers | Version negotiation, echo, object and descriptor transfer, resize and delayed buffer release |
+| bwl 61fefe7 | SDK client on bwl maps, resizes and presents a captured frame. The bwl client on the SDK server maps, presents a 640 × 360 frame and handles close. |
+| Weston 15.0.2 with Pixman | Isolated xdg-shell window at 640 × 360, frame completion and shutdown |
+| Cage with Pixman | Isolated xdg-shell window, frame completion and shutdown |
+| [External SHM clients](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/probe/main.blood) | One frame each from foot 1.28.0 (636 × 320), a GTK 4.24.2 window with Cairo (360 × 220) and the libwayland-blood window at `62082a1` (320 × 240) |
+| Mar Morto | Separate local compositor with SDK and bwl clients, two frames, resize and shutdown. [Captured SDK frames](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md#consume-the-sdk-from-a-compositor) |
+
+The client supports one reader per connection. Dynamic `new_id` is supported for registry binding. See the [client](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/LOOP.md) and [server](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md#shared-memory) guides for ownership rules and supported SHM formats.
+
+## Run the suite
+
+In addition to the [quick start requirements](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/README.md#quick-start), install Git, a C compiler and `wayland-scanner`. Run from the project root.
+
+```sh
+tests/verify.sh
+BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release
+scripts/test-distribution.sh
+```
+
+The verifier builds a fresh scanner and compares generated metadata with the system scanner. It checks both packages as Git dependencies and runs independent C peers on private sockets. The release profile also compiles and runs the programs in the [echo guide](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/ECHO.md).
+
+Use `--headless` for an isolated Cage session or `--weston` for an isolated Weston session. GitHub Actions runs the Weston check in the release profile. `--live` queries your current Wayland registry. Use `PROFILE_ALLOC=1` to profile allocations in the multi-client test.
+
+## Test a client against the SDK server
+
+The release suite builds a small xdg-shell peer and runs the bundled window against it. To substitute an external SHM client, put `--shm-client` last followed by its command and arguments. The probe waits for an acknowledged configure, reads a nonblank toplevel buffer of up to 4096 × 4096 pixels, sends release and close, then waits for the client to disconnect. It runs with a private socket, a seat with zero input capabilities and a single output. Coverage is limited to the first frame and shutdown.
+
+```sh
+tests/verify.sh --release --shm-client foot --config=/dev/null --log-no-syslog \
+    --hold --window-size-pixels=640x360 /usr/bin/printf blood-wayland
+tests/verify.sh --release --shm-client /path/to/libwayland-blood/build/examples/window
+```
+
+## Interoperability with bwl
+
+The cross-test builds both roles from [ribelo/bwl](https://github.com/ribelo/bwl) at commit `61fefe7` and exchanges windows with the SDK client and server over private sockets. CI fetches the pinned commit. For a local run, pass a checkout containing that revision or use `--fetch`.
+
+```sh
+tests/interop.sh /path/to/bwl
+tests/interop.sh --fetch
+```
+
+## Sustained traffic
+
+Run `tests/bench.sh stress` to keep a single private server alive through successive groups of eight clients for two minutes. Every client checks 1,024 warmup and 8,192 timed echoes, then reconnects through a new process. The test samples server RSS and open descriptors between groups. It fails on a client error, server exit, more than one extra group's worth of descriptors or more than 4 MiB of final RSS growth. For a five-minute run, use `STRESS_SECONDS=300 STRESS_CLIENTS=8 tests/bench.sh stress`. Use a separate sanitizer pass for leak detection.
+
+## Benchmark
+
+Run `tests/compare.sh` to measure all four combinations of Blood and C clients and servers. Each pair exchanges 1,024 warmup requests and 8,192 timed requests over a private socket. The client checks each reply. The script reports the minimum, median and maximum time per echo across seven runs for batches of one and 32.
+
+Compare runs on the same hardware under similar load. These timings measure protocol overhead and scheduling. Rendering runs outside this benchmark.
+
+Run `BENCH_CPU=8 tests/bench.sh shm` on an available CPU to compare row reads, contiguous reads and double buffering with full 1080p and 4K frames. [Typed echo and SHM measurements](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-27.md)
+
+### libwayland-blood and C reference peers
+
+Pass a local checkout containing [libwayland-blood at 62082a1](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13). The script extracts the pinned sources into a temporary workspace, fetches the port's locked XML package and uses its scanner for both sides of the [echo protocol](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/echo.xml). The first run may need network access. Both [the port adapter](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/libwayland-blood/main.blood) and [the SDK client](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/bench/main.blood) use generated typed calls and decoders. The output labels are `Port`, `Blood` and `C`.
+
+Use Blood 0.0.23, an available CPU and a new TSV path. With 27 rounds each of the nine combinations starts the rotation three times.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 BENCH_ROUNDS=27 BENCH_TSV=/tmp/port-echo.tsv \
+    taskset -c 8 tests/compare.sh --libwayland-blood /path/to/libwayland-blood
+```
+
+### Bloodland and C reference peers
+
+For a three-way comparison, start with a local checkout of [Bloodland](https://tangled.org/rockorager.dev/bloodland) containing commit `accc40d`. The script reads that commit through Git, regenerates the scanner's Blood XML dependency lock for 0.0.23 in a temporary copy and omits the upstream test-only dependency. The first run may need network access to resolve the scanner package. It generates all three peers from the same core XML and [echo protocol](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/echo.xml). The [Bloodland adapter](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/bloodland/main.blood) implements the same checks and timing boundaries.
+
+Choose an available CPU and a new TSV file. Each row records elapsed nanoseconds for 8,192 checked replies. The script rotates all nine client/server pairs, prints medians and accepts a positive odd `BENCH_ROUNDS`. [Methods and results](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-26-v0.1.2.md)
+
+```sh
+BENCH_ROUNDS=27 BENCH_TSV=/tmp/echo.tsv taskset -c 8 tests/compare.sh --bloodland /path/to/bloodland
+```
+
+`tests/bench.sh echo` runs the comparison above and `tests/bench.sh scanner` times generation over the installed protocol corpus. `tests/bench.sh scale` varies idle clients and live proxies and reports timing, allocation counters and RSS. `tests/bench.sh alloc` profiles the one-client workload with Blood's allocation profiler. Set `BENCH_CPU` to an available logical CPU to pin the measurements. See the [original baseline](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-26.md), [v0.1.1 comparison](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-26-v0.1.1.md) and [dispatch measurements](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-26-dispatch.md).
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md)
+
+---
+
+# Versioning and compatibility
+
+blood-wayland is a developer preview during the Blood 0.x series. The SDK stays on 0.x releases until Blood reaches 1.0 and the public API completes a stability review.
+
+## Releases
+
+- Tags are named `v0.x.y`. Build the scanner and runtime templates from the same tag. [GitHub Releases](https://github.com/Levi1Queda/blood-wayland/releases)
+- A new `0.x` minor release may change generated names, public functions, error cases or the supported Blood revision. Read the release notes before updating a consumer.
+- A patch release (`0.x.y+1`) contains fixes and compatible documentation or performance changes.
+- Every release updates the package manifests, [CHANGELOG](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/CHANGELOG.md) and the compatibility table in [TESTING](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md).
+
+## Pinning
+
+Clone the SDK tag and [export the generated packages](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md#use-a-release). Pin each dependency to its package commit from `REVISIONS.txt`:
+
+```blood
+Dep {
+    name: "wlgen",
+    source: .Git {
+        url: "file:///tmp/blood-wayland-packages/wlgen",
+        rev: "<wlgen revision from REVISIONS.txt>"
+    },
+    allow_ffi: true,
+    allow_callbacks: ["wlgen_dispatch"]
+}
+```
+
+The SDK tag identifies the scanner, runtime templates and documentation. Use `git rev-parse 'v0.1.3^{commit}'` in the SDK checkout to record its commit. Also record the Blood, libwayland, wayland-protocols and XML revisions when reproducing a build.
+
+## Compatibility
+
+The tested baseline is Linux x86-64 little-endian with the Blood and libwayland versions listed in [TESTING](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md). Validate each newer compiler in a separate checkout before updating the pin.
+
+## Before 1.0
+
+A 1.0 tag requires Blood 1.0 and an API freeze review covering public names, error cases, ownership rules and deprecation policy. Features outside the SDK scope (compositor policy, desktop integration, GPU import and rendering) do not block 1.0.
+
+[Source for v0.1.3](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/VERSIONING.md)
