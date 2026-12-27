@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0a0a0a">
-<title>blood-wayland — Wayland SDK for Blood with typed client and server bindings</title>
-<meta name="description" content="Build Wayland clients and servers in Blood. Generate typed bindings from protocol XML, link system libwayland directly and ship without C sources. MIT, v0.1.3.">
+<title>blood-wayland — Wayland SDK for Blood · Native windows and typed bindings</title>
+<meta name="description" content="Generate typed Wayland client and server bindings from XML in Anomaly’s Blood language. Run an xdg-shell window in Linux CI without a desktop or GPU.">
 <link rel="canonical" href="https://levi1queda.github.io/blood-wayland/">
+<link rel="alternate" type="text/plain" title="Documentation index for coding agents" href="llms.txt">
 <link rel="sitemap" type="application/xml" href="sitemap.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 144' fill='%23dc1f3a'%3E%3Cpath fill-rule='evenodd' d='M64 0C55 20 4 54 4 86a60 58 0 0 0 120 0C124 54 73 20 64 0ZM18 72h18l10 31 10-31h16l10 31 10-31h18l-18 51H74L64 94l-10 29H36Z'/%3E%3C/svg%3E">
 <meta property="og:title" content="blood-wayland — Wayland SDK for Blood">
@@ -17,71 +18,67 @@
 <meta property="og:image:alt" content="blood-wayland logo on a dark background">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"blood-wayland","description":"Wayland SDK for Blood with an XML protocol scanner, typed client and server bindings, and direct libwayland FFI.","programmingLanguage":"Blood","codeRepository":"https://github.com/Levi1Queda/blood-wayland","url":"https://levi1queda.github.io/blood-wayland/","license":"https://github.com/Levi1Queda/blood-wayland/blob/main/LICENSE","image":"https://levi1queda.github.io/blood-wayland/assets/card.png","operatingSystem":"Linux","softwareVersion":"0.1.3","applicationCategory":"DeveloperApplication","author":{"@type":"Person","name":"Levi1Queda","url":"https://github.com/Levi1Queda"}}
-</script>
-<style>
-:root{
-  --bg:#0a0a0a;
-  --surface:#111111;
-  --surface-hi:#171717;
-  --red:#dc1f3a;
-  --red-hi:#ff3b57;
-  --red-line:#4b131d;
-  --ink:#f2f2f2;
-  --ink-2:#a3a3a3;
-  --ink-3:#737373;
-  --rule:#262626;
-  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+{
+  "@context": "https://schema.org",
+  "@type": [
+    "SoftwareSourceCode",
+    "SoftwareApplication"
+  ],
+  "name": "blood-wayland",
+  "description": "Wayland SDK for Blood with an XML protocol scanner, typed client and server bindings, and direct libwayland FFI.",
+  "programmingLanguage": "Blood",
+  "codeRepository": "https://github.com/Levi1Queda/blood-wayland",
+  "url": "https://levi1queda.github.io/blood-wayland/",
+  "license": "https://github.com/Levi1Queda/blood-wayland/blob/main/LICENSE",
+  "image": "https://levi1queda.github.io/blood-wayland/assets/card.png",
+  "operatingSystem": "Linux",
+  "softwareVersion": "0.1.3",
+  "applicationCategory": "DeveloperApplication",
+  "author": {
+    "@type": "Person",
+    "name": "Levi1Queda",
+    "url": "https://github.com/Levi1Queda"
+  },
+  "@id": "https://levi1queda.github.io/blood-wayland/#sdk",
+  "alternateName": "bloodwayland",
+  "runtimePlatform": "Linux x86-64",
+  "releaseNotes": "https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3",
+  "softwareHelp": {
+    "@type": "CreativeWork",
+    "url": "https://levi1queda.github.io/blood-wayland/llms.txt"
+  },
+  "softwareRequirements": "Blood 0.0.23 or 0.0.25, Clang 16+, libwayland, wayland-protocols, Bash, Git and pkg-config",
+  "hasPart": [
+    {
+      "@type": "TechArticle",
+      "url": "https://levi1queda.github.io/blood-wayland/headless-window/"
+    },
+    {
+      "@type": "TechArticle",
+      "url": "https://levi1queda.github.io/blood-wayland/xml-bindings/"
+    },
+    {
+      "@type": "TechArticle",
+      "url": "https://levi1queda.github.io/blood-wayland/wayland-server/"
+    }
+  ]
 }
-*{box-sizing:border-box}
-::selection{background:var(--red);color:#0a0a0a}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 var(--mono);border-top:3px solid var(--red)}
-main{max-width:980px;margin:auto}
-header,section,footer{margin:0 5%;padding:2.6rem 0}
-section,footer{border-top:1px solid var(--rule)}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.kicker{display:inline-flex;align-items:center;gap:.55rem;margin-bottom:1.1rem;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2)}
-.stamp{display:inline-block;padding:.12rem .45rem;background:var(--red);color:#0a0a0a;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
-h2{margin:0 0 1rem;font-size:1.25rem;line-height:1.2;letter-spacing:.04em;text-transform:uppercase;color:var(--ink);display:flex;align-items:center;gap:.6rem}
-h2::before{content:"";display:inline-block;width:10px;height:10px;background:var(--red);flex-shrink:0}
-h3{margin:0 0 .45rem;font-size:1rem;line-height:1.3;color:var(--ink);letter-spacing:.01em}
-p{margin:.85rem 0 0;max-width:68ch;color:var(--ink-2)}
-strong{color:var(--ink)}
-a{color:var(--red-hi);text-decoration-color:var(--red-line);text-underline-offset:4px;transition:color .12s,text-decoration-color .12s}
-a:hover{color:#fff;text-decoration-color:var(--red)}
-code{font-family:var(--mono);font-size:.92em;color:var(--ink);background:var(--surface-hi);padding:.1rem .32rem;border:1px solid var(--rule)}
-pre code{background:none;border:0;padding:0;color:var(--ink)}
-.logo{display:block;width:min(620px,100%);height:auto}
-.lead{font-size:1.05rem;color:var(--ink);max-width:64ch}
-nav.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.6rem 0 .2rem}
-.btn{display:inline-block;padding:.65rem 1.15rem;border:1px solid var(--red);font:700 .88rem/1 var(--mono);letter-spacing:.05em;text-transform:uppercase;text-decoration:none;background:var(--red);color:#0a0a0a;transition:background .12s,color .12s,border-color .12s}
-.btn:hover{background:var(--red-hi);border-color:var(--red-hi);color:#0a0a0a}
-.btn.alt{background:var(--surface);color:var(--ink);border-color:var(--rule)}
-.btn.alt:hover{background:#1a0b0e;border-color:var(--red);color:#fff}
-pre{background:var(--surface);padding:1.05rem 1.15rem;border:1px solid var(--rule);border-left:3px solid var(--red);color:var(--ink);overflow:auto;font-size:14px;line-height:1.6;margin:1rem 0 0}
-ul{margin:.85rem 0 0;padding-left:1.15rem;color:var(--ink-2)}
-li{margin:.48rem 0}
-li::marker{color:var(--red)}
-img.demo{display:block;width:100%;height:auto;border:1px solid var(--rule);background:#000;margin-top:1.4rem}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
-.card{background:var(--surface);border:1px solid var(--rule);border-top:2px solid var(--red);padding:1.15rem 1.2rem}
-.card p{margin-top:.45rem;font-size:.92rem}
-footer{font-size:.85rem;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between}
-@media(max-width:680px){header,section,footer{padding:1.9rem 0}.grid{grid-template-columns:1fr}}
-</style>
+</script>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
 <header>
-<div class="kicker"><span class="stamp">v0.1.3</span><span>Wayland SDK · Linux x86-64 · Zero C sources</span></div>
+<div class="kicker"><span class="stamp">v0.1.3</span><span>Developer preview · Linux x86-64</span></div>
 <h1 class="sr-only">blood-wayland — Wayland SDK for Blood</h1>
 <img class="logo" src="assets/logo.png" alt="blood-wayland" width="620" height="96">
-<p class="lead" style="margin-top:1.4rem"><strong>Build Wayland clients and servers in <a href="https://blood-lang.org/">Blood</a>.</strong> Give it protocol XML and it generates typed calls and decoders while linking directly to your system libwayland. No C sources in the packages.</p>
+<p class="lead" style="margin-top:1.4rem"><strong>Build native Wayland clients and servers in <a href="https://blood-lang.org/">Blood</a>.</strong> Generate typed bindings from protocol XML and link directly to system libwayland. Test a window in CI without a desktop or GPU.</p>
 <nav class="actions">
 <a class="btn" href="https://github.com/Levi1Queda/blood-wayland">View on GitHub</a>
 <a class="btn alt" href="https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3">Release v0.1.3</a>
-<a class="btn alt" href="https://github.com/Levi1Queda/blood-wayland#quick-start">Quick start</a>
+<a class="btn alt" href="#quick-start">Quick start</a>
 </nav>
+<p><a href="llms.txt">llms.txt</a> · <a href="llms-full.txt">Full Markdown reference</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/main/skills/blood-wayland/SKILL.md">Agent skill</a></p>
 </header>
 <section>
 <h2>What you get</h2>
@@ -93,26 +90,34 @@ footer{font-size:.85rem;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:1rem;
 </div>
 <img class="demo" src="assets/mar-morto.gif" alt="A Wayland window opened and resized by Mar Morto using blood-wayland" loading="lazy">
 </section>
-<section>
-<h2>Quick start</h2>
-<p>On Linux x86-64 with Blood 0.0.23 or 0.0.25, Clang 16+, Git, Bash, pkg-config, wayland-protocols and the Wayland development files, run from the repository root:</p>
-<pre><code>git clone https://github.com/Levi1Queda/blood-wayland.git
+<section id="quick-start">
+<h2>Run a headless Wayland window</h2>
+<p>Use Linux x86-64 with Blood 0.0.23, Clang 16+, Git, Bash, pkg-config, wayland-protocols and the Wayland client and server development files. For Blood 0.0.25 on PATH, run <code>export BLOOD_TOOLCHAIN=local</code> first.</p>
+<pre><code>git clone --depth 1 --branch v0.1.3 https://github.com/Levi1Queda/blood-wayland.git
 cd blood-wayland
 ./examples/window.sh --blood</code></pre>
 <p>The private xdg-shell example prints <code>frame 640x360 XRGB8888</code> and <code>buffers released, window closed</code>. It runs headless without a desktop or GPU. To show the window in your session, run <code>./examples/window.sh</code>.</p>
-<p>Then generate a starter project with two pinned Git dependencies:</p>
+<p>Generate an editable starter app in a new directory. The script pins both generated packages as Git dependencies.</p>
 <pre><code>./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
 ./my-wayland/app/run.sh</code></pre>
 </section>
-<section>
-<h2>Performance, with the details published</h2>
+<section id="tutorials">
+<h2>Wayland tutorials for Blood</h2>
 <ul>
-<li><strong>32 requests in flight:</strong> 13.7% less time per echo response than libwayland-blood in the 27-round comparison.</li>
-<li><strong>Frame delivery:</strong> reusable SHM buffers cut time by 44% at 1080p and 43% at 4K compared with the previous code path.</li>
-<li><strong>Validated with Blood 0.0.23 and 0.0.25</strong>, 22 tests, 60 protocol XMLs and 928 messages checked against <code>wayland-scanner</code>.</li>
-<li><strong>Real Wayland software:</strong> Weston 15.0.2 headless, Cage, foot, GTK4, bwl interoperability and the Mar Morto compositor.</li>
+<li><a href="headless-window/">Run a native window in headless CI</a> and check the configure, frame and release sequence.</li>
+<li><a href="xml-bindings/">Generate typed bindings from protocol XML</a> and follow an echo request to its reply.</li>
+<li><a href="wayland-server/">Build a Wayland server in Blood</a> that reads pixels from a client buffer.</li>
 </ul>
-<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/perf/2026-12-27.md">Read the full benchmark methodology and limits</a>.</p>
+</section>
+<section>
+<h2>Performance and compatibility</h2>
+<ul>
+<li>With <strong>32 requests in flight</strong>, time per echo response was 13.7% lower than libwayland-blood in the 27-round comparison.</li>
+<li>For <strong>frame delivery</strong>, reusable SHM buffers cut time by 44% at 1080p and 43% at 4K compared with the previous code path.</li>
+<li><strong>Validated with Blood 0.0.23 and 0.0.25</strong>, 22 tests, 60 protocol XMLs and 928 messages checked against <code>wayland-scanner</code>.</li>
+<li><strong>Integration tests</strong> covered Weston 15.0.2 headless, Cage, foot, GTK4, bwl interoperability and the Mar Morto compositor.</li>
+</ul>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-27.md">Read the full benchmark methodology and limits</a>.</p>
 </section>
 <section>
 <h2>Built with blood-wayland</h2>
@@ -122,12 +127,12 @@ cd blood-wayland
 <section>
 <h2>Guides</h2>
 <ul>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/BINDINGS.md">Bindings</a>: typed calls, decoders, enums and constructors.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/LOOP.md">Client event loops</a>: polling, deadlines and double or triple buffering.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/SERVER.md">Server integration</a>: credentials, private globals and SHM pool tracking.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/COOKBOOK.md">Cookbook</a>: tested recipes from registry to DMA-BUF.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/DISTRIBUTION.md">Distribution</a>: pin the generated packages in your project.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/TESTING.md">Compatibility and testing</a>: supported configurations and CI.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/BINDINGS.md">Bindings</a> cover typed calls, decoders, enums and constructors.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/LOOP.md">Client event loops</a> cover polling, deadlines and double or triple buffering.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/SERVER.md">Server integration</a> covers credentials, private globals and SHM pool tracking.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md">The cookbook</a> includes tested recipes from registry to DMA-BUF.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md">The distribution guide</a> shows how to pin the generated packages in your project.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/TESTING.md">Compatibility and testing</a> list supported configurations and CI.</li>
 </ul>
 </section>
 <footer>

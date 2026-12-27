@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "blood-wayland",
+  "description": "Wayland SDK for Anomaly's Blood programming language. Generate typed wlgen client and wlserver server bindings from XML, open xdg-shell windows and test SHM frames on a private Wayland display in CI.",
+  "excludeFolders": ["site", "docs/perf", "scan", "tests", "client", "server", "shared"],
+  "excludeFiles": ["CHANGELOG.md"],
+  "includeExtensions": [".blood"],
+  "rules": [
+    "For a private client and server without a desktop, run ./examples/window.sh --blood from the SDK root.",
+    "Use the same SDK revision and protocol XML set for wlgen and wlserver. The assembler includes core Wayland automatically.",
+    "Pin the generated Git package commits from REVISIONS.txt and use the callback grants from the generated starter manifest."
+  ]
+}

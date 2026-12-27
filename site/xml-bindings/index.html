@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Generate typed Wayland bindings from XML in Blood · blood-wayland</title>
+<meta name="description" content="Turn a custom Wayland protocol into a wlgen client and a wlserver server. Follow one echo request from its XML declaration to a typed reply.">
+<link rel="canonical" href="https://levi1queda.github.io/blood-wayland/xml-bindings/">
+<link rel="stylesheet" href="../style.css">
+<link rel="alternate" type="text/plain" title="SDK reference" href="../llms-full.txt">
+<meta property="og:title" content="Generate typed Wayland bindings from XML in Blood">
+<meta property="og:description" content="Turn a custom Wayland protocol into a wlgen client and a wlserver server. Follow one echo request from its XML declaration to a typed reply.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://levi1queda.github.io/blood-wayland/xml-bindings/">
+<meta property="og:image" content="https://levi1queda.github.io/blood-wayland/assets/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Generate typed Wayland bindings from XML in Blood",
+  "description": "Turn a custom Wayland protocol into a wlgen client and a wlserver server. Follow one echo request from its XML declaration to a typed reply.",
+  "url": "https://levi1queda.github.io/blood-wayland/xml-bindings/",
+  "inLanguage": "en",
+  "about": {
+    "@type": "SoftwareSourceCode",
+    "@id": "https://levi1queda.github.io/blood-wayland/#sdk",
+    "name": "blood-wayland",
+    "version": "0.1.3",
+    "codeRepository": "https://github.com/Levi1Queda/blood-wayland"
+  },
+  "author": {
+    "@type": "Person",
+    "name": "Levi1Queda",
+    "url": "https://github.com/Levi1Queda"
+  },
+  "image": "https://levi1queda.github.io/blood-wayland/assets/card.png",
+  "datePublished": "2026-12-27"
+}
+</script>
+</head>
+<body>
+<main class="guide">
+<article>
+<header>
+<a href="../">← blood-wayland</a>
+<h1>Generate typed Wayland bindings from XML in Blood</h1>
+<p class="lead">Turn a custom Wayland protocol into a wlgen client and a wlserver server. Follow one echo request from its XML declaration to a typed reply.</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.3#quick-start">v0.1.3 preview</a> · Linux x86-64 · Blood 0.0.23 or 0.0.25</p>
+</header>
+<section>
+<h2>Generate both packages</h2>
+<p>From a <a href="../#quick-start">configured blood-wayland checkout</a>, choose two new output directories. Both commands include the system core Wayland XML and build the scanner automatically.</p>
+<pre><code>./assemble.sh ./wlgen tests/echo.xml
+./assemble.sh --server ./wlserver tests/echo.xml
+(cd wlgen &amp;&amp; blood check)
+(cd wlserver &amp;&amp; blood check)</code></pre>
+<p>To generate bindings for your own extension, replace <code>tests/echo.xml</code> with its XML and include the files that declare any referenced interfaces. Use the same set on both sides. Missing or duplicate interfaces fail assembly.</p>
+</section>
+<section>
+<h2>Trace a request from the schema</h2>
+<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/echo.xml">demo_echo_v1 interface</a> declares an unsigned serial and a string. The reply carries the same two fields.</p>
+<pre><code>&lt;request name="echo"&gt;
+  &lt;arg name="serial" type="uint"/&gt;
+  &lt;arg name="text" type="string"/&gt;
+&lt;/request&gt;</code></pre>
+<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md#send-a-typed-request-and-decode-the-reply">client recipe</a> reads the registry and binds version 1. Its generated helper takes the serial and string in wire order.</p>
+<pre><code>let _ = conn.roundtrip(1500)?
+let echo = wlgen.demo_echo_v1_bind(mut conn,1,1)?
+wlgen.demo_echo_v1_request_echo_send(mut conn,echo,7,"hello")?
+let replies = conn.dispatch(1500)?</code></pre>
+<p>The server decodes with <code>demo_echo_v1_decode_request</code> and replies with <code>demo_echo_v1_event_reply_send</code>. The client recovers the serial and text through <code>demo_echo_v1_decode_event</code>. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/COOKBOOK.md#run-the-recipes">complete runnable pair</a> prints <code>7 hello</code>.</p>
+<p>Getting <code>.MissingGlobal</code> on a normal desktop is expected for this private extension. The peer needs to advertise it. The generated code knows the schema but the desktop still chooses its globals.</p>
+</section>
+<section>
+<h2>Pin the generated packages</h2>
+<p>For a standalone app, export both packages to local Git repositories and generate a starter with the corresponding callback grants.</p>
+<pre><code>./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
+./my-wayland/app/run.sh</code></pre>
+<p>The starter verifies surface creation and destruction. To implement the echo exchange, adapt the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/ECHO.md">client and server</a> and keep the revisions from <code>REVISIONS.txt</code> together. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/DISTRIBUTION.md">distribution guide</a> explains how to move the dependencies.</p>
+</section>
+</article>
+<footer>
+<a href="../headless-window/">Test a native window →</a>
+<span><a href="../llms.txt">Documentation index</a> · <a href="https://github.com/Levi1Queda/blood-wayland">GitHub</a></span>
+</footer>
+</main>
+</body>
+</html>

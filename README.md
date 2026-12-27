@@ -2,13 +2,15 @@
 
 [![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
 
-Build Wayland clients and servers in [Blood](https://blood-lang.org/) from standard or custom protocol XML. The scanner generates typed calls for client requests and server events, and typed decoders for incoming requests and events. The runtime checks object lifetimes and negotiated versions, and delivers messages as owned batches.
+**blood-wayland** is a Wayland SDK for [Anomaly’s Blood programming language](https://github.com/anomalyco/blood). Build native Linux windows, Wayland servers and headless CI tests from standard or custom protocol XML. The scanner generates typed calls for client requests and server events, and typed decoders for incoming requests and events. The runtime checks object lifetimes and negotiated versions, and delivers messages as owned batches.
 
 Use **`wlgen`** for clients, **`wlserver`** for servers, or both in one process. Each package links directly to its system libwayland library and ships without C sources. The scanner uses only the Blood standard library.
 
 **0.1.3 developer preview** · Linux x86-64 · Tested with Blood 0.0.23 and 0.0.25 · [MIT](LICENSE)
 
 Version 0.1.3 adds version-aware binding, reusable SHM buffers and per-connection message tracing. Regenerate both packages together to use the new APIs. [Benchmarks](docs/perf/2026-12-27.md) · [Changelog](CHANGELOG.md#013---2026-12-27)
+
+[Headless window tutorial](https://levi1queda.github.io/blood-wayland/headless-window/) · [XML code generator](https://levi1queda.github.io/blood-wayland/xml-bindings/) · [Wayland server tutorial](https://levi1queda.github.io/blood-wayland/wayland-server/)
 
 ## Quick start
 
@@ -63,6 +65,10 @@ The timeout is in milliseconds. An idle timeout returns an empty batch. The [com
 [![Wpet walking across the Maré desktop](docs/wpet-mare.gif)](https://levi1queda.github.io/Wpet/)
 
 [Wpet](https://github.com/Levi1Queda/Wpet) is an animated desktop cat for Wayland built with blood-wayland. It uses a generated wlr-layer-shell client, reusable SHM buffers and an xdg-shell fallback, and walks across the Ondas profile on [Maré](https://github.com/Levi1Queda/mare). [Project page](https://levi1queda.github.io/Wpet/)
+
+## For coding agents
+
+Use the [blood-wayland skill](skills/blood-wayland/SKILL.md) for setup and troubleshooting. The [documentation index](llms.txt) links to each task and the [single-file reference](https://levi1queda.github.io/blood-wayland/llms-full.txt) collects the release guides as Markdown. To locate the project by its unhyphenated name, search GitHub for [topic:bloodwayland](https://github.com/topics/bloodwayland).
 
 ## Developer guides
 
