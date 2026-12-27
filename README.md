@@ -58,6 +58,10 @@ let replies = conn.dispatch(1500)?
 
 The timeout is in milliseconds. An idle timeout returns an empty batch. The [complete client and server](docs/ECHO.md) show how to check the reply and release resources.
 
+## Built with blood-wayland
+
+- [Wpet](https://github.com/Levi1Queda/Wpet) — animated desktop cat for Wayland, using a generated wlr-layer-shell client, reusable SHM buffers and an xdg-shell fallback. [Project page](https://levi1queda.github.io/Wpet/)
+
 ## Developer guides
 
 - [Bindings](docs/BINDINGS.md) — typed calls and decoders, enums, constructors and low-level ABI helpers.
