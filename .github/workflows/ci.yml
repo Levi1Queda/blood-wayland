@@ -47,6 +47,9 @@ jobs:
           pkg-config --modversion wayland-server
           pkg-config --modversion wayland-protocols
 
+      - name: Check the scanner from the workspace root
+        run: blood check
+
       - name: Run the quick start in a clean checkout
         run: ./examples/window.sh --blood
 
