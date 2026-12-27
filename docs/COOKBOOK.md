@@ -1,6 +1,48 @@
 # Cookbook
 
-Short recipes for common tasks. `tests/verify.sh` builds the three complete programs against pinned package revisions and runs the echo pair on a private socket. Run the assembly steps from [the echo guide](ECHO.md) first.
+Short recipes for common tasks. `tests/verify.sh` builds the three programs against pinned Git packages and runs the echo pair on a private socket. The commands below run the recipes on their own.
+
+## Run the recipes
+
+From the SDK checkout, use the quick start toolchain. This builds the snippets as a temporary workspace and runs the echo pair. Expect `7 hello`. [Quick start requirements](../README.md#quick-start)
+
+```bash
+(
+    set -euo pipefail
+    unset BLOOD_DB
+    root=$PWD
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    (cd scan && blood build scan.main --release -o "$work/wl-scan")
+    WL_SCAN="$work/wl-scan" ./assemble.sh "$work/wlgen" tests/echo.xml
+    WL_SCAN="$work/wl-scan" ./assemble.sh --server "$work/wlserver" tests/echo.xml
+    cd "$work"
+    echo 'Workspace { members: ["wlgen", "wlserver", "registry", "cookbook_client", "private_server"] }' > workspace.blood
+    for name in registry cookbook_client private_server; do
+        dep=wlgen
+        if [[ $name == private_server ]]; then dep=wlserver; fi
+        mkdir "$name"
+        awk -v ns="$name" '
+            /^```blood$/ { block=1; next }
+            /^```$/ { block=copy=0 }
+            block && $0=="namespace " ns { copy=1 }
+            copy { print }
+        ' "$root/docs/COOKBOOK.md" > "$name/main.blood"
+        cat > "$name/package.blood" <<EOF
+Package {
+    name: "$name"
+    entry: "$name.main"
+    deps: [Dep { name: "$dep", allow_ffi: true }]
+}
+EOF
+    done
+    blood pkg lock
+    for name in registry cookbook_client private_server; do
+        blood build "$name.main" --release -o "$work/$name-bin"
+    done
+    timeout -k 2 10 "$root/tests/blood-pair.sh" "$work/private_server-bin" "$work/cookbook_client-bin"
+)
+```
 
 ## List globals and bind one
 
@@ -56,7 +98,7 @@ pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
 }
 ```
 
-Connect it to the server below with `WAYLAND_DISPLAY` set to the printed socket name and `WAYLAND_SOCKET` unset.
+The recipe runner gives both processes a private `XDG_RUNTIME_DIR` and connects the client to the server's printed socket. For a manual run, use the same private runtime directory for both processes, set `WAYLAND_DISPLAY` to that socket name and clear `WAYLAND_SOCKET`.
 
 ## Publish a global for one client
 
@@ -124,7 +166,11 @@ Validate the buffer with `Server.shm_buffer` and copy rows with `Server.read_pix
 
 ## Consume the SDK from a compositor
 
-Mar Morto, a Blood rewrite of Maré, tested its first headless window using `wlserver` generated from `v0.1.0`. Its build fetched the SDK tag in a temporary checkout and pinned the exported package commit. The SDK client and the independent bwl client each opened at 640 × 360, resized to 768 × 432 and closed on the compositor's request. [Maré](https://github.com/Levi1Queda/mare)
+Mar Morto is the maintainer's separate headless compositor prototype based on Maré. It uses the generated `wlserver` package. Its window test passed with the published 0.1.1 tag and the 0.1.2 candidate. The SDK client and an independent bwl client each opened at 640 × 360, resized to 768 × 432 and closed on request. [Original Maré compositor](https://github.com/Levi1Queda/mare)
+
+![Two frames captured by Mar Morto from the SDK window at 640 × 360 and 768 × 432](mar-morto.gif)
+
+These two frames came from the SDK client's shared memory before each buffer release. The animation holds each frame for 1.5 seconds to show the change in dimensions.
 
 The compositor kept its SHM pool descriptors until the last buffer referencing each pool was destroyed. It could then release the descriptors through `close_fd`. The generated xdg-shell bindings carried configure serials and frame events.
 

@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 ./assemble.sh "$tmp/wlgen"
 cp -r examples/inspect "$tmp/inspect"
 cd "$tmp"
+unset BLOOD_DB
 echo 'Workspace { members: ["wlgen", "inspect"] }' >workspace.blood
 blood pkg lock >&2
 blood build inspect.main -o "$tmp/list" >&2

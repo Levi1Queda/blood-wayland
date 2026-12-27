@@ -53,7 +53,7 @@ priv fn decode_field(arg: Tag, iface: str, server: bool, i: u64) -> str fails { 
     "        let $field: $ty = match $slot { .$kind(v) => { $checks$body }, ${null_case}_ => fail .Protocol }\n"
 }
 
-priv fn add_incoming(mut messages: Incoming, iface: str, t: Tag, key: str, args: Vec<Tag>, server: bool) fails { Invalid } {
+priv fn add_incoming(mut messages: Incoming, iface: str, t: Tag, key: str, args: [Tag], server: bool) fails { Invalid } {
     // Dynamic new_id expands to extra wire slots and is handled by registry binding.
     for a in args { if code(a)? == "n" && attr(a,"interface").is_empty() { return } }
     let name = variant(ident(t,"name")?)

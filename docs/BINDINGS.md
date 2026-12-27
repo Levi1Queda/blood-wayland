@@ -64,6 +64,7 @@ High-level helpers are generated only for statically typed messages that can be 
 Use [generated typed calls](#message-helpers) for outgoing messages and [typed decoders](#incoming-messages) for incoming ones. The window example uses typed constructors, nullable objects, enum arguments and destructors. The multi-client test exercises both decoders on malformed messages and expired handles.
 
 ```sh
+(cd scan && env -u BLOOD_DB blood build scan.main --release -o ../wl-scan)
 ./wl-scan tests/echo.xml > /tmp/echo-raw.blood
 ./wl-scan --client tests/echo.xml > /tmp/echo-client.blood
 ./wl-scan --server tests/echo.xml > /tmp/echo-server.blood

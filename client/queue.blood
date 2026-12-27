@@ -1,9 +1,8 @@
 namespace wlgen
 
 // A callback cannot borrow the caller's stack. Queue one owned copy of each
-// event until dispatch returns. Header words: head, tail, sync proxy, done, error.
+// event until dispatch returns. Header: head, tail, sync proxy, done, error.
 // Node words: next, proxy, opcode, argument count, then (type, value) pairs.
-priv const HEADER: u64 = 5
 priv const NODE: u64 = 4
 priv const STRING: u64 = 115
 priv const ARRAY: u64 = 97
@@ -18,11 +17,9 @@ priv fn discard_node(node: u64) needs { Native } {
         read_words(mut pair,node+(NODE+2*i)*8)
         let kind = pair[0]
         let value = pair[1]
-        if kind == STRING || kind == ARRAY { Native.free(value) }
         if kind == NEW_ID && value != 0 { Native.destroy(value) }
         if kind == FD { let _ = Native.close_fd((value & 4294967295u64).to_i32()) }
     }
-    Native.free(node)
 }
 
 priv fn clear_queue(queue: u64) needs { Native } {
@@ -32,58 +29,52 @@ priv fn clear_queue(queue: u64) needs { Native } {
         discard_node(node)
         node = next
     }
+    release_batch(queue)
     Native.free(queue)
 }
 
-priv fn enqueue(queue: u64, proxy: u64, opcode: u32, msg: u64, args: u64) needs { Native } fails { Error } {
-    let header: [u64; 5] = [0; 5]
-    read_words(mut header,queue)
-    if proxy == header[2] {
-        store_words(queue+24,[1u64])
+priv fn enqueue(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, args: u64) needs { Native } fails { Error } {
+    if proxy == queue.sync_proxy {
+        queue.sync_done = 1
         return
     }
-    let sig = read_text(load_word(msg+8))?
-    let kinds = arguments(sig).replace("?","")
-    let words = load_words(args,kinds.len())
-    let node = Native.calloc(NODE+2*kinds.len(),8)
+    let wire = WireArgs {}
+    let count = read_arguments(msg.signature,args,mut wire)?
+    let node = reserve(mut queue,(NODE+2*count)*8)
     if node == 0 {
-        for i in 0..kinds.len() {
-            if kinds.byte(i).to_u64() == NEW_ID && words[i] != 0 { Native.destroy(words[i]) }
-            if kinds.byte(i).to_u64() == FD { let _ = Native.close_fd((words[i] & 4294967295u64).to_i32()) }
+        for i in 0..count {
+            if wire.kinds[i].to_u64() == NEW_ID && wire.words[i] != 0 { Native.destroy(wire.words[i]) }
+            if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
         }
         fail .Memory
     }
-    store_words(node,[0u64,proxy,opcode.to_u64(),kinds.len()])
+    store_words(node,[0u64,proxy,opcode.to_u64(),count])
     // Own all descriptors and new objects before any fallible deep copy.
-    for i in 0..kinds.len() {
-        let kind = kinds.byte(i).to_u64()
-        if kind == FD || kind == NEW_ID { store_words(node+(NODE+2*i)*8,[kind,words[i]]) }
+    for i in 0..count {
+        let kind = wire.kinds[i].to_u64()
+        if kind == FD || kind == NEW_ID { store_words(node+(NODE+2*i)*8,[kind,wire.words[i]]) }
     }
     errdefer discard_node(node)
-    for i in 0..kinds.len() {
-        let kind = kinds.byte(i).to_u64()
-        let value = words[i]
+    for i in 0..count {
+        let kind = wire.kinds[i].to_u64()
+        let value = wire.words[i]
         if kind == FD { continue }
         if kind == NEW_ID {
             // The child can receive messages in this same dispatch batch.
-            if value == 0 || Native.listen(value,Native.callback(),queue,0) != 0 { fail .Protocol }
+            if value == 0 || Native.listen(value,Native.callback(),queue.self_ptr,0) != 0 { fail .Protocol }
             continue
         }
-        value = copy_scalar(kind,value)?
+        value = copy_scalar(mut queue,kind,value)?
         store_words(node+(NODE+2*i)*8,[kind,value])
     }
-    if header[1] == 0 { store_words(queue,[node,node]) }
-    else {
-        store_words(header[1],[node])
-        store_words(queue+8,[node])
-    }
+    append_node(mut queue,node)
 }
 
 @c_fn("wlgen_dispatch")
-priv fn receive(queue: u64, proxy: u64, opcode: u32, msg: u64, args: u64) -> i32 needs { Native } {
-    let result = try enqueue(queue,proxy,opcode,msg,args)
+priv fn receive(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, args: u64) -> i32 needs { Native } {
+    let result = try enqueue(mut queue,proxy,opcode,msg,args)
     if result.is_err() {
-        store_words(queue+32,[1u64])
+        queue.failed = 1
         return -1
     }
     0

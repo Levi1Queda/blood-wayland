@@ -1,5 +1,40 @@
 namespace multi
 
+// Two strings share one send buffer. Keep the first batch alive across a
+// shorter send, another dispatch and the release of the output resource.
+priv fn owned_geometry() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_output_interface(),3)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    assert c.flush()?
+    let _ = host.dispatch(100)?
+    let _ = host.dispatch(100)?
+    host.flush()
+    let _ = c.dispatch(100)?
+    let output = c.bind(c.globals()[0].id,wlgen.wl_output_interface(),3)?
+    assert c.flush()?
+    let bound = host.dispatch(100)?
+    let .Bound { resource, .. } = bound[0] else { fail wlserver.Error.Protocol }
+    let model = ""
+    while model.len() < 90 { model.push("maré") }
+    wlserver.wl_output_event_geometry_send(mut host,resource,-10,0,600,340,.Unknown(0),"Recife",model.clone(),.Unknown(0))?
+    wlserver.wl_output_event_geometry_send(mut host,resource,0,0,600,340,.Unknown(0),"","A",.Unknown(0))?
+    host.flush()
+    let first = c.dispatch(100)?
+    assert first.len() == 2 && first[1].args[5] == wlgen.Value.Text("") && first[1].args[6] == wlgen.Value.Text("A")
+    wlserver.wl_output_event_done_send(mut host,resource)?
+    host.flush()
+    assert c.dispatch(100)?.len() == 1
+    wlgen.wl_output_request_release_send(mut c,output)?
+    assert c.flush()?
+    let _ = host.dispatch(100)?
+    assert !host.alive(resource)
+    let .Some(.Geometry { arg_x, arg_make, arg_model, .. }) = wlgen.wl_output_decode_event(c,first[0])? else { fail wlgen.Error.Protocol }
+    assert arg_x == -10 && arg_make == "Recife" && arg_model == model
+}
+
 // A batch can outlive its objects. Decoding a snapshot must never make it live.
 priv fn typed(mut host: wlserver.Server, mut c: wlgen.Connection, p: wlgen.Proxy, r: wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
     let file = c.memory_file([3u8])?

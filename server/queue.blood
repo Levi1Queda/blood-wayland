@@ -2,10 +2,9 @@ namespace wlserver
 
 // All callbacks run synchronously inside libwayland. Only owned snapshots
 // cross into the next Blood dispatch batch. Linux x86-64, offsets in words.
-// Queue: head, tail, failure, next token, closing, then the client listener.
+// Queue: head, tail, failure, next token, closing, batch state, self, client listener.
 // Resource data: queue, token, client token, wire ID, version, schema.
 // Node: next, kind, detail, argc, resource snapshot (5), then (kind,value) pairs.
-priv const QUEUE_WORDS: u64 = 5
 priv const NODE: u64 = 9
 priv const CONNECT: u64 = 1
 priv const BIND: u64 = 2
@@ -25,25 +24,27 @@ priv fn token(q: u64) -> u64 needs { Native } {
     id
 }
 
-priv fn push(q: u64, node: u64) needs { Native } {
-    let tail = load_word(q+8)
-    if tail == 0 { store_words(q,[node,node]) }
-    else {
-        store_words(tail,[node])
-        store_words(q+8,[node])
-    }
+// Listener callbacks get a raw address through their own user data.
+priv fn notification(q: u64) -> u64 needs { Native } {
+    let queue = Queue {}
+    let _ = Native.read_queue(mut queue,q,QUEUE_WORDS*8)
+    let node = reserve(mut queue,NODE*8)
+    if node == 0 { store_words(q+16,[1u64]); return 0 }
+    append_node(mut queue,node)
+    let _ = Native.write_queue(q,queue,QUEUE_WORDS*8)
+    node
 }
 
 priv fn notify(q: u64, kind: u64, detail: u64, data: u64) needs { Native } {
     if load_word(q+32) != 0 { return }
-    let node = Native.calloc(NODE,8)
-    if node == 0 { store_words(q+16,[1u64]); return }
+    let node = notification(q)
+    if node == 0 { return }
     store_words(node+8,[kind,detail])
-    if data != 0 { let _ = Native.copy_raw(node+32,data+8,40) }
-    push(q,node)
+    if kind == CONNECT { store_words(node+32,[data]) }
+    else if data != 0 { let _ = Native.copy_raw(node+32,data+8,40) }
 }
 
-priv fn free_node(node: u64) needs { Native } {
+priv fn discard_fds(node: u64) needs { Native } {
     let n = load_word(node+24)
     let pair: [u64; 2] = [0; 2]
     for i in 0..n {
@@ -51,18 +52,17 @@ priv fn free_node(node: u64) needs { Native } {
         let kind = pair[0]
         let value = pair[1]
         if kind == FD { let _ = Native.close_fd((value & 4294967295u64).to_i32()) }
-        if kind == STRING || kind == ARRAY || kind == OBJECT || kind == NEW_ID { Native.free(value) }
     }
-    Native.free(node)
 }
 
 priv fn free_queue(q: u64) needs { Native } {
     let node = load_word(q)
     while node != 0 {
         let next = load_word(node)
-        free_node(node)
+        discard_fds(node)
         node = next
     }
+    release_batch(q)
     Native.free(q)
 }
 
@@ -103,7 +103,7 @@ priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { 
 }
 
 priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
-    let events: Vec<Event> = []
+    let events: Vec<Event> = Vec.with_capacity(load_word(s.queue+40))
     let rejected: Vec<Client> = []
     let node = load_word(s.queue)
     while node != 0 {
@@ -116,9 +116,13 @@ priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
             events.push(.Ready { source, mask: load_word(node+32).to_u32() })
         } else if kind == CONNECT || kind == DISCONNECT || kind == REJECT {
             let client = Client { owner: s.opened, id: detail }
-            if kind == CONNECT { events.push(.Connected(client)) }
-            else if kind == REJECT { rejected.push(client) }
-            else { events.push(.Disconnected(client)) }
+            if kind == CONNECT {
+                s.peers.insert(detail,load_word(node+32))
+                events.push(.Connected(client))
+            } else if kind == DISCONNECT {
+                let _ = s.peers.remove(detail)
+                events.push(.Disconnected(client))
+            } else { rejected.push(client) }
         } else {
             let target = snapshot(s.opened,node+32)
             if kind == BIND {
@@ -132,14 +136,16 @@ priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
                     reason => { fail reason }
                 }
                 if valid { events.push(.Request { target, opcode: detail.to_u32(), args: move args }) }
-                else { rejected.push(target.client) }
+                else {
+                    discard_fds(node)
+                    rejected.push(target.client)
+                }
             }
         }
         store_words(s.queue,[h[0]])
-        free_node(node)
         node = h[0]
     }
-    store_words(s.queue,[0u64,0u64])
+    release_batch(s.queue)
     // Disconnect only after unlinking the batch. Destruction callbacks
     // append lifecycle events, and the peer may already have disconnected.
     for client in rejected {

@@ -1,0 +1,31 @@
+namespace app
+
+// A private server and client share the same generated core protocol.
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlserver.Error, std.sys.IoError } {
+    provide { wlgen.Native, wlserver.Native } {
+        let server = wlserver.Server.open()?
+        defer server.close()
+        let _ = server.publish(wlserver.wl_compositor_interface(),4)?
+        let c = wlgen.Connection.open_named(server.listen_auto()?)?
+        defer c.close()
+        assert c.flush()?
+        let _ = server.dispatch(500)?
+        let _ = server.dispatch(500)?
+        server.flush()
+        let _ = c.dispatch(500)?
+        let globals = c.globals()
+        assert globals.len() == 1 && globals[0].name == "wl_compositor"
+        let compositor = c.bind(globals[0].id,wlgen.wl_compositor_interface(),4)?
+        let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,compositor)?
+        assert c.flush()?
+        let events = server.dispatch(500)?
+        if events.len() != 2 { fail wlserver.Error.Protocol }
+        let .Some(.CreateSurface { arg_id }) = wlserver.wl_compositor_decode_request(server,events[1])? else { fail wlserver.Error.Protocol }
+        assert arg_id.id == c.object_id(surface)? && server.alive(arg_id)
+        wlgen.wl_surface_request_destroy_send(mut c,surface)?
+        assert c.flush()?
+        let _ = server.dispatch(500)?
+        assert !server.alive(arg_id)
+        std.sys.Stdio.write_out("Created and destroyed a Wayland surface\n")?
+    }
+}

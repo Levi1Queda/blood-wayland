@@ -8,10 +8,10 @@ cd "$(dirname "$0")/.."
 root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DBUS_SESSION_BUS_ADDRESS
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DBUS_SESSION_BUS_ADDRESS BLOOD_DB
 if [[ -z $peer ]]; then
     peer="$tmp/upstream"
-    git init -q "$peer"
+    git init -q --object-format=sha1 "$peer"
     git -C "$peer" fetch -q --no-tags --depth=1 https://github.com/ribelo/bwl.git "$revision"
 fi
 mkdir "$tmp/bwl"

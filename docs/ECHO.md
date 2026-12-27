@@ -1,6 +1,6 @@
 # A private echo protocol
 
-Build the scanner as shown in the [quick start](../README.md#quick-start). Run the assembly commands from the repository root. Both packages use the same [protocol XML](../tests/echo.xml).
+Run the assembly commands from the repository root using the [quick start tools](../README.md#quick-start). The assembler builds the scanner automatically. Both packages use the same [protocol XML](../tests/echo.xml).
 
 ## Build a server package
 

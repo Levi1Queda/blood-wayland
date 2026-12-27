@@ -5,7 +5,6 @@
     priv fn write(dest: u64, @ptr src: [u64], n: u64) -> u64 = "memcpy"
     priv fn read_bytes(@ptr mut dest: [u8], src: u64, n: u64) -> u64 = "memcpy"
     priv fn write_bytes(dest: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy"
-    priv fn dup(p: u64) -> u64 = "strdup"
     priv fn close_fd(fd: i32) -> i32 = "close"
     priv fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
     priv fn write_at(fd: i32, @ptr data: [u8], size: u64, offset: u64) -> i64 fails { std.os.Errno } = "pwrite"

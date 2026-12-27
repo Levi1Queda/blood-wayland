@@ -78,57 +78,50 @@ priv fn typed_encode_value(arg: Tag, iface: str) -> str fails { Invalid } {
     "match move $field { .Some(value) => $inner, .None => Value.Null }"
 }
 
-priv fn typed_message(mut out: str, t: Tag, iface: str, args: Vec<Tag>, server: bool, encode: bool) fails { Invalid } {
-    if !encode { return }
+priv fn typed_message(mut out: str, t: Tag, iface: str, args: [Tag], server: bool) fails { Invalid } {
     let key = "${iface}_${t.name}_${ident(t,"name")?}"
-    let request = t.name == "request"
-    let dynamic = false
     let creates = false
-    let fields: Vec<str> = []
-    let call_args: Vec<str> = []
-    for i in 0..args.len() {
-        let arg = args[i].clone()
+    let fields: Vec<str> = Vec.with_capacity(args.len())
+    let values: Vec<str> = Vec.with_capacity(args.len())
+    for arg in args {
         let c = code(arg)?
-        let target = attr(arg,"interface")
-        if c == "n" && target.is_empty() { dynamic = true }
-        if encode && c == "n" && !target.is_empty() { creates = true }
-        if encode && c == "n" { continue }
+        if c == "n" {
+            if attr(arg,"interface").is_empty() { return }
+            creates = true
+            continue
+        }
         let name = ident(arg,"name")?
         let ownership = if c == "s" || c == "a" { "move " } else { "" }
         fields.push("${ownership}arg_$name: ${typed_type(arg,iface,server)?}")
-        call_args.push("${ownership}arg_$name")
-    }
-    if dynamic { return }
-    let values: Vec<str> = []
-    for i in 0..args.len() {
-        let arg = args[i].clone()
-        if code(arg)? == "n" { continue }
         values.push(typed_encode_value(arg,iface)?)
     }
     let params = std.text.join(fields,", ")
-    out.push("pub fn ${key}_values($params) -> Vec<Value> { [${std.text.join(values,", ")}] }\n")
-    let function = if creates && request && !server { "construct" }
-        else if creates && !request && server { "spawn" }
-        else { "send" }
+    let items = std.text.join(values,", ")
+    out.push("pub fn ${key}_values($params) -> Vec<Value> { [$items] }\n")
+    let function = if !creates { "send" } else if server { "spawn" } else { "construct" }
     let receiver = if server { "mut s: Server" } else { "mut c: Connection" }
     let target = if server { "Resource" } else { "Proxy" }
     let return_type = if function == "construct" { " -> Proxy" } else if function == "spawn" { " -> Resource" } else { "" }
     let sig = if fields.is_empty() { "$receiver, target: $target" } else { "$receiver, target: $target, $params" }
-    let invocation = "${key}_values(${std.text.join(call_args,", ")})"
-    let call = if server {
-        if function == "spawn" { "s.spawn(target,${key}_opcode,$invocation)?" }
-        else { "s.send(target,${key}_opcode,$invocation)?" }
-    } else {
-        if function == "construct" { "c.construct(target,${key}_opcode,$invocation)?" }
-        else { "c.send(target,${key}_opcode,$invocation)?" }
-    }
     let owner = if server { "s" } else { "c" }
     out.push("pub fn ${key}_${function}($sig)$return_type needs { Native } fails { Error } {\n")
     out.push("    if $owner.interface_name(target)? != \"$iface\" { fail .Argument }\n")
-    out.push("    $call\n}\n")
+    // Typed calls borrow a fixed array for the duration of the checked send.
+    // Keep the public vector builders for callers that store or edit values.
+    if values.is_empty() || values.len() > 20 {
+        out.push("    $owner.$function(target,${key}_opcode,[$items])?\n")
+    } else {
+        let send = if server { "emit" } else { "marshal" }
+        let call = "$send(mut $owner,target,${key}_opcode,args,$creates)?"
+        out.push("    let args: [Value; ${values.len()}] = [$items]\n")
+        if creates {
+            out.push("    let .Some(child) = $call else { fail .Protocol }\n    child\n")
+        } else { out.push("    let _ = $call\n") }
+    }
+    out.push("}\n")
 }
 
-priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: Vec<Tag>, server: bool, typed: bool, mut used: Set<str>) fails { Invalid } {
+priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: [Tag], server: bool, typed: bool, mut used: Set<str>) fails { Invalid } {
     let name = ident(t,"name")?
     let key = "${iface}_${t.name}_$name"
     reserve(mut used,key,t.at)?
@@ -232,12 +225,11 @@ priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: V
         out.push("    if words.len() != ${values.len()} { return .None }\n")
         out.push("    .Some($typ { $items })\n}\n")
     }
-    if typed { typed_message(mut out,t,iface,args,server,encode)? }
+    if typed && encode { typed_message(mut out,t,iface,args,server)? }
 }
 
-priv fn emit_enum(mut out: str, group: str, entries: Vec<Tag>, typed: bool) fails { Invalid } {
-    for i in 0..entries.len() {
-        let entry = entries[i].clone()
+priv fn emit_enum(mut out: str, group: str, entries: [Tag], typed: bool) fails { Invalid } {
+    for entry in entries {
         let name = ident(entry,"name")?
         let value = enum_value(entry)?
         out.push("pub const ${group}_entry_${name}: u32 = ${value}u32\n")
@@ -245,12 +237,11 @@ priv fn emit_enum(mut out: str, group: str, entries: Vec<Tag>, typed: bool) fail
     if !typed { return }
     let typ = "${group}_Type"
     out.push("@derive(Copy)\npub enum $typ {\n")
-    for i in 0..entries.len() { out.push("    Entry_${ident(entries[i].clone(),"name")?},\n") }
+    for entry in entries { out.push("    Entry_${ident(entry,"name")?},\n") }
     out.push("    Unknown(u32)\n}\n")
     out.push("pub fn ${group}_from_wire(value: u32) -> $typ {\n    match value {\n")
     let seen_values: Vec<u64> = []
-    for i in 0..entries.len() {
-        let entry = entries[i].clone()
+    for entry in entries {
         let value = enum_value(entry)?
         if seen_values.contains(value) { continue }
         seen_values.push(value)
@@ -258,9 +249,9 @@ priv fn emit_enum(mut out: str, group: str, entries: Vec<Tag>, typed: bool) fail
     }
     out.push("        _ => .Unknown(value)\n    }\n}\n")
     out.push("pub fn ${group}_to_wire(value: $typ) -> u32 {\n    match value {\n")
-    for i in 0..entries.len() {
-        let entry = entries[i].clone()
-        out.push("        .Entry_${ident(entry,"name")?} => ${group}_entry_${ident(entry,"name")?}\n")
+    for entry in entries {
+        let name = ident(entry,"name")?
+        out.push("        .Entry_${name} => ${group}_entry_${name}\n")
     }
     out.push("        .Unknown(raw) => raw\n    }\n}\n")
     out.push("pub fn ${group}_from_i32(value: i32) -> $typ {\n")
@@ -341,7 +332,7 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
     let used: Set<str> = Set.new()
     let i: u64 = 1
     while i < all.len() {
-        let t = all[i].clone()
+        let t = all[i]
         i += 1
         match t.name {
             "interface" => {
@@ -361,11 +352,9 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
                 out.push("\npub const ${iface}_version: u32 = ${version}u32\n")
             }
             "request" | "event" => {
-                let args: Vec<Tag> = []
-                while i < all.len() && (all[i].name == "arg" || all[i].name == "description") {
-                    if all[i].name == "arg" { args.push(all[i].clone()) }
-                    i += 1
-                }
+                let start = i
+                while i < all.len() && all[i].name == "arg" { i += 1 }
+                let args = all[start..i]
                 let request = t.name == "request"
                 message(mut out,t,iface,version,if request { requests.len() } else { events.len() },args,mode is .Server,!(mode is .Raw),mut used)?
                 let key = "${iface}_${t.name}_${ident(t,"name")?}"
@@ -383,13 +372,10 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
                 }
                 let bits = flag == "true"
                 out.push("\npub const ${group}_is_bitfield: bool = $bits\n")
-                let entries: Vec<Tag> = []
-                while i < all.len() && (all[i].name == "entry" || all[i].name == "description") {
-                    if all[i].name == "entry" { entries.push(all[i].clone()) }
-                    i += 1
-                }
-                for j in 0..entries.len() {
-                    let entry = entries[j].clone()
+                let start = i
+                while i < all.len() && all[i].name == "entry" { i += 1 }
+                let entries = all[start..i]
+                for entry in entries {
                     reserve(mut used,"${group}_entry_${ident(entry,"name")?}",entry.at)?
                 }
                 if !(mode is .Raw) {

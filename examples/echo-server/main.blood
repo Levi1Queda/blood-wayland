@@ -12,8 +12,11 @@ priv fn respond(mut server: wlserver.Server, ev: wlserver.Event) needs { wlserve
             server.close_fd(arg_handle)?
         }
         .Some(.Echo { arg_serial, arg_text }) => {
-            if !server.alive(target) { return }
-            wlserver.demo_echo_v1_event_reply_send(mut server,target,arg_serial,move arg_text)?
+            // The checked send also handles a peer that left within this batch.
+            wlserver.demo_echo_v1_event_reply_send(mut server,target,arg_serial,move arg_text) catch {
+                wlserver.Error.Closed => return
+                reason => fail reason
+            }
         }
         _ => ()
     }

@@ -110,17 +110,21 @@ priv fn pressure(mut host: wlserver.Server, mut c: wlgen.Connection, proxy: wlge
     assert c.flush()?
 }
 
-// Leave a descriptor on a native queue, then close with another read prepared.
-// The runner limits open files so a leak exhausts the process during this test.
+// Leave a new proxy and a descriptor queued, then close with a prepared read.
+// The runner limits open files across the reconnect test.
 priv fn abandon(mut host: wlserver.Server, socket: str) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
     let c = wlgen.Connection.open_named(socket)?
     defer c.close()
     let (proxy,r) = bind(mut host,mut c,2)?
     let q = c.create_queue()?
     c.set_queue(proxy,.Some(q))?
+    let child = wlserver.demo_echo_v1_event_child_spawn(mut host,r)?
+    wlserver.demo_child_v1_event_done_send(mut host,child,1)?
     let file = host.memory_file([1u8])?
     host.send(r,wlserver.demo_echo_v1_event_transferred_opcode,[.Object(r),.Array([]),.Fd(file)])?
     host.close_fd(file)?
+    let released = host.dispatch(0)?
+    assert released.len() == 1 && released[0] is .Released(_)
     host.flush()
     assert c.prepare_read()?
     c.read_events()?

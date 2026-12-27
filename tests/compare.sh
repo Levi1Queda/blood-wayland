@@ -1,11 +1,30 @@
 #!/usr/bin/env bash
 # Compare the public Blood APIs and an independent C pair using one protocol.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+land=
+stress=0
+if [[ $# == 2 && $1 == --bloodland ]]; then
+    land=$(realpath -- "$2")
+elif [[ $# == 1 && $1 == --stress ]]; then
+    stress=1
+elif (( $# )); then
+    echo 'usage: tests/compare.sh [--bloodland CHECKOUT | --stress]' >&2
+    exit 2
+fi
+rounds=${BENCH_ROUNDS:-7}
+[[ $rounds =~ ^[1-9][0-9]*$ ]] && ((rounds % 2)) || { echo 'BENCH_ROUNDS must be a positive odd number' >&2; exit 2; }
+samples=
+if [[ -n ${BENCH_TSV:-} && $stress == 0 ]]; then
+    samples=$BENCH_TSV
+    if [[ $samples != /* ]]; then samples=$PWD/$samples; fi
+    if [[ -e $samples || -L $samples ]]; then echo "Output already exists: $samples" >&2; exit 1; fi
+fi
+cd "$root"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export LC_ALL=C
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG BLOOD_RT_SCRUB
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG BLOOD_RT_SCRUB BLOOD_DB
 ulimit -c 0
 
 blood --version
@@ -34,6 +53,25 @@ WL_SCAN="$tmp/wl-scan" ./assemble.sh --server "$tmp/wlserver" tests/echo.xml
 mkdir "$tmp/bench"
 cp tests/bench/*.blood "$tmp/bench/"
 cp -r examples/echo-server "$tmp/demo"
+if [[ -n $land ]]; then
+    revision=accc40dd81067bc0e2747779275d8f215b69b584
+    mkdir -p "$tmp/land/adapter"
+    git -C "$land" archive "$revision" scanner wayland | tar -x -C "$tmp/land"
+    cp tests/bloodland/main.blood "$tmp/land/adapter/"
+    (
+        cd "$tmp/land"
+        # Regenerate the upstream scanner's XML lock for Blood 0.0.23.
+        mv scanner/package.lock scanner.lock.019
+        (cd scanner && blood pkg lock && blood build scanner.main --release -o ../scanner-bin)
+        ./scanner-bin wayland "$(pkg-config --variable=pkgdatadir wayland-client)/wayland.xml" "$root/tests/echo.xml"
+        sed -i '/^    test_deps:/d' wayland/package.blood
+        echo 'Workspace { members: ["wayland","adapter"] }' > workspace.blood
+        echo 'Package { name: "adapter", entry: "adapter.main", deps: [Dep { name: "wayland", allow_ffi: true }] }' > adapter/package.blood
+        blood pkg lock
+        blood build adapter.main --release -o ./echo
+    )
+    echo "Bloodland $revision"
+fi
 cd "$tmp"
 echo 'Workspace { members: ["wlgen","wlserver","bench","demo"] }' > workspace.blood
 blood pkg lock
@@ -41,29 +79,46 @@ blood check
 blood lint
 blood build bench.main --release -o ./client
 blood build demo.main --release -o ./server
+if ((stress)); then
+    bash "$root/tests/bench/stress.sh"
+    exit
+fi
 
 # Rotate process combinations to reduce bias from machine load over time.
-clients=(C ./client C ./client)
-servers=(C C ./server ./server)
-for round in {0..6}; do
-    for offset in {0..3}; do
-        i=$(( (round + offset) % 4 ))
+names=(C Blood)
+clients=(C ./client)
+servers=(C ./server)
+if [[ -n $land ]]; then
+    names+=(Bloodland)
+    clients+=(./land/echo)
+    servers+=(./land/echo)
+fi
+sides=${#names[@]}
+pairs=$((sides*sides))
+printf 'round\tclient\tserver\tbatch\techo_ns_8192\n' > echo.tsv
+for ((round=0; round<rounds; round++)); do
+    for ((offset=0; offset<pairs; offset++)); do
+        i=$(( (round + offset) % pairs ))
+        client=$((i % sides))
+        server=$((i / sides))
         for batch in 1 32; do
-            ns=$(timeout -k 1 12 ./peer "${clients[i]}" "${servers[i]}" "$batch")
+            ns=$(timeout -k 1 12 ./peer "${clients[client]}" "${servers[server]}" "$batch")
             [[ $ns =~ ^[1-9][0-9]*$ ]]
             echo "$ns" >>"sample-$i-$batch"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$round" "${names[client]}" "${names[server]}" "$batch" "$ns" >> echo.tsv
         done
     done
 done
-echo 'Microseconds per checked echo, 7 runs of 8192 after 1024 warmups each'
-printf '%-8s %-8s %5s %10s %10s %10s\n' client server batch min median max
+if [[ -n $samples ]]; then (set -C; cat echo.tsv > "$samples"); fi
+echo "Microseconds per checked echo, $rounds runs of 8192 after 1024 warmups each"
+printf '%-10s %-10s %5s %10s %10s %10s\n' client server batch min median max
 for batch in 1 32; do
-    for i in {0..3}; do
-        sort -n "sample-$i-$batch" | awk -v c="${clients[i]}" -v s="${servers[i]}" -v b="$batch" '
+    for ((i=0; i<pairs; i++)); do
+        sort -n "sample-$i-$batch" | awk -v n="$rounds" -v c="${names[i%sides]}" -v s="${names[i/sides]}" -v b="$batch" '
             {us[NR]=$1/8192000}
             END {
-                if (NR != 7) exit 1
-                printf "%-8s %-8s %5d %10.3f %10.3f %10.3f\n", c=="C"?"C":"Blood", s=="C"?"C":"Blood", b,us[1],us[4],us[7]
+                if (NR != n) exit 1
+                printf "%-10s %-10s %5d %10.3f %10.3f %10.3f\n", c,s,b,us[1],us[(n+1)/2],us[n]
             }'
     done
 done

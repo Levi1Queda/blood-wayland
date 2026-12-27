@@ -52,12 +52,18 @@ priv fn check_first(mut host: wlserver.Server, socket: str, other: wlserver.Reso
 priv fn recycle(mut host: wlserver.Server, mut c: wlgen.Connection, marker: wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
     let global = c.globals()[0].id
     let previous: Option<wlserver.Resource> = .None
+    let previous_proxy: Option<wlgen.Proxy> = .None
     for _ in 0..10000 {
         let proxy = c.bind(global,wlgen.demo_echo_v1_interface(),2)?
         let _ = c.dispatch(0)?
         let batch = host.dispatch(100)?
         let .Bound { resource, .. } = batch[0] else { fail wlserver.Error.Protocol }
         assert host.alive(resource)
+        assert c.object_id(proxy)? == resource.id
+        if previous_proxy is .Some(old) {
+            let stale = try c.object_id(old)
+            assert stale is .Err(wlgen.Error.Closed)
+        }
         if previous is .Some(old) {
             assert old.id == resource.id && old.client == resource.client && old != resource
             assert !host.alive(old)
@@ -77,6 +83,7 @@ priv fn recycle(mut host: wlserver.Server, mut c: wlgen.Connection, marker: wlse
         host.flush()
         assert c.dispatch(100)?.len() == 1
         previous = .Some(resource)
+        previous_proxy = .Some(proxy)
     }
 }
 
@@ -170,8 +177,12 @@ priv fn run() needs { wlserver.Native, wlgen.Native, Poller } fails { wlserver.E
     assert !host.alive(r)
     host.disconnect(r.client)?
     assert host.has_pending()
+    let during_close = try host.credentials(r.client)
+    assert during_close is .Err(.Closed)
     let done = host.dispatch(0)?
     assert done.len() == 3 && !host.has_pending()
+    let after_close = try host.credentials(r.client)
+    assert after_close is .Err(.Closed)
     let lost = try second.dispatch(100)
     assert lost is .Err(.Transport)
     let closed = try second.prepare_read()
@@ -182,6 +193,8 @@ priv fn run() needs { wlserver.Native, wlgen.Native, Poller } fails { wlserver.E
 pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
     provide { wlserver.Native, wlgen.Native, Poller, TestSignal, TableSeals } {
         run()?
+        owned_geometry()?
+        viewport()?
         reconnect()?
         server_extensions()?
         feedback()?

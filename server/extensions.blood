@@ -43,10 +43,9 @@ priv struct Registration { ptr: u64, data: u64, kind: Kind, id: u64 }
 
 priv fn ready(data: u64, mask: u32) -> i32 needs { Native } {
     let q = load_word(data)
-    let node = Native.calloc(NODE,8)
-    if node == 0 { store_words(q+16,[1u64]); return 0 }
+    let node = notification(q)
+    if node == 0 { return 0 }
     store_words(node+8,[READY,load_word(data+8),0u64,mask.to_u64()])
-    push(q,node)
     0
 }
 

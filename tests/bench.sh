@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export LC_ALL=C
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG BLOOD_RT_SCRUB
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG BLOOD_RT_SCRUB BLOOD_DB
 
 sections=()
 if [[ $# == 0 ]]; then sections=(echo scanner); else sections=("$@"); fi
@@ -27,8 +27,8 @@ run_echo() {
 
 run_scale() {
     local mode=$1
-    local dir="$tmp/scale-build"
-    mkdir "$dir"
+    local dir
+    dir=$(mktemp -d "$tmp/$mode.XXXXXXXX")
     (cd scan && blood build scan.main --release -o "$dir/wl-scan")
     WL_SCAN="$dir/wl-scan" ./assemble.sh "$dir/wlgen" tests/echo.xml
     WL_SCAN="$dir/wl-scan" ./assemble.sh --server "$dir/wlserver" tests/echo.xml
@@ -84,6 +84,7 @@ run_scanner() {
 for section in "${sections[@]}"; do
     case $section in
         echo) run_echo ;;
+        stress) "${prefix[@]}" ./tests/compare.sh --stress ;;
         scale|alloc) run_scale "$section" ;;
         scanner) run_scanner ;;
         *) echo "unknown section: $section" >&2; exit 2 ;;

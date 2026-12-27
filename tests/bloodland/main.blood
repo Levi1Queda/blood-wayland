@@ -1,0 +1,111 @@
+namespace adapter
+
+// Run either side of tests/bench/peer.c with Bloodland's own generated bindings.
+priv fn serve(mut socket: wayland.Socket) needs { wayland.Kernel } fails { wayland.SocketError, wayland.ProtocolError, wayland.SendError } {
+    let s = wayland.Server.new()
+    defer s.close()
+    let replies: u32 = 0
+    let destroyed = false
+    let owned = std.bytes.Bytes.new()
+    loop {
+        while !(s.flush(mut socket) catch {
+            wayland.SocketError.Closed => { assert destroyed && replies == 9216; return }
+            err => fail err
+        }) { assert socket.wait(true,1000)? }
+        assert socket.wait(false,1000)?
+        let read = s.fill(mut socket) catch {
+            wayland.SocketError.Closed => { assert destroyed && replies == 9216; return }
+            err => fail err
+        }
+        if !read { continue }
+        while s.next()? is .Some(request) {
+            match request {
+                .WlDisplayGetRegistry { registry, .. } => registry.send_global(mut s,1,wayland.DemoEchoV1.NAME,2)?
+                .WlDisplaySync { callback, .. } => callback.send_done(mut s,1)?
+                .WlRegistryBind { name, object, .. } => {
+                    assert name == 1 && object.version == 2 && wayland.DemoEchoV1.from_object(object).is_some()
+                }
+                .DemoEchoV1Echo { on, serial, text } => {
+                    // The received bytes borrow the connection until the next send.
+                    owned.clear()
+                    owned.push_bytes(text)
+                    on.send_reply(mut s,serial,owned)?
+                    replies += 1
+                }
+                .DemoEchoV1Destroy { .. } => destroyed = true
+                _ => fail wayland.SocketError.Closed
+            }
+        }
+    }
+}
+
+priv fn receive(mut c: wayland.Client, mut socket: wayland.Socket) needs { wayland.Kernel } fails { wayland.SocketError } {
+    while !c.flush(mut socket)? { assert socket.wait(true,1000)? }
+    loop {
+        assert socket.wait(false,1000)?
+        if c.fill(mut socket)? { return }
+    }
+}
+
+priv fn barrier(mut c: wayland.Client, mut socket: wayland.Socket) -> Option<u32> needs { wayland.Kernel } fails { wayland.SendError, wayland.SocketError, wayland.ProtocolError } {
+    let callback = c.display().sync(mut c)?
+    let global: Option<u32> = .None
+    loop {
+        receive(mut c,mut socket)?
+        while c.next()? is .Some(event) {
+            match event {
+                .WlRegistryGlobal { name, interface, version, .. } => {
+                    assert interface.eq(wayland.DemoEchoV1.NAME) && version == 2
+                    global = .Some(name)
+                }
+                .WlCallbackDone { on, .. } if on == callback => return global
+                _ => fail wayland.SocketError.Closed
+            }
+        }
+    }
+}
+
+priv fn echo(mut c: wayland.Client, mut socket: wayland.Socket, proxy: wayland.DemoEchoV1, batch: u32, count: u32) needs { wayland.Kernel } fails { wayland.SendError, wayland.SocketError, wayland.ProtocolError } {
+    let sent: u32 = 0
+    let received: u32 = 0
+    while sent < count {
+        for _ in 0..batch {
+            sent += 1
+            proxy.echo(mut c,sent,"wayland")?
+        }
+        while received < sent {
+            receive(mut c,mut socket)?
+            while c.next()? is .Some(event) {
+                let .DemoEchoV1Reply { on, serial, text } = event else { fail wayland.SocketError.Closed }
+                received += 1
+                assert received <= sent && on == proxy && serial == received && text.eq("wayland")
+            }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, wayland.SendError, wayland.SocketError, wayland.ProtocolError } {
+    provide { wayland.System } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        let server = mode == "--fd3"
+        let fd = if server { 3i32 } else { (std.num.parse_u64(std.sys.Env.var("WAYLAND_SOCKET") ?? "") ?? 0).to_i32() }
+        assert fd >= 3
+        let socket = wayland.Socket.from_fd(std.os.from_raw(fd))
+        defer socket.close()
+        if server { serve(mut socket)?; return }
+        assert mode == "1" || mode == "32"
+        let batch = if mode == "32" { 32u32 } else { 1u32 }
+        let c = wayland.Client.new()
+        defer c.close()
+        let registry = c.display().get_registry(mut c)?
+        let .Some(name) = barrier(mut c,mut socket)? else { fail wayland.SocketError.Closed }
+        let proxy = wayland.DemoEchoV1.bind(mut c,registry,name,2)?
+        echo(mut c,mut socket,proxy,batch,1024)?
+        let start = std.perf.now_ns()
+        echo(mut c,mut socket,proxy,batch,8192)?
+        let elapsed = std.perf.now_ns()-start
+        proxy.destroy(mut c)?
+        let _ = barrier(mut c,mut socket)?
+        std.sys.Stdio.write_out("$elapsed\n")?
+    }
+}

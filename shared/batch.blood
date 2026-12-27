@@ -1,0 +1,50 @@
+namespace wlgen
+
+// libwayland passes the implementation pointer back as the first dispatcher
+// argument. Keep this allocation stable until all its listeners are gone.
+// On the server the three client state words hold failure, token and closing.
+@repr(C)
+priv struct Queue {
+    head: u64 = 0
+    tail: u64 = 0
+    sync_proxy: u64 = 0
+    sync_done: u64 = 0
+    failed: u64 = 0
+    count: u64 = 0
+    block: u64 = 0
+    left: u64 = 0
+    self_ptr: u64 = 0
+}
+priv const QUEUE_WORDS: u64 = 9
+
+priv fn reserve(mut q: Queue, bytes: u64) -> u64 needs { Native } {
+    let size = (bytes+7)/8*8
+    if size > q.left {
+        let capacity = std.num.max(size,4096u64)
+        let block = Native.calloc(1,8+capacity)
+        if block == 0 { return 0 }
+        store_words(block,[q.block])
+        q.block = block
+        q.left = capacity
+    }
+    q.left -= size
+    q.block+8+q.left
+}
+
+priv fn append_node(mut q: Queue, node: u64) needs { Native } {
+    if q.tail == 0 { q.head = node }
+    else { store_words(q.tail,[node]) }
+    q.tail = node
+    q.count += 1
+}
+
+priv fn release_batch(q: u64) needs { Native } {
+    let block = load_word(q+48)
+    store_words(q,[0u64,0u64])
+    store_words(q+40,[0u64,0u64,0u64])
+    while block != 0 {
+        let next = load_word(block)
+        Native.free(block)
+        block = next
+    }
+}

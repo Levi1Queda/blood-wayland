@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Each generated package and consumer belongs to its own compiler workspace.
+unset BLOOD_DB
 cd "$(dirname "$0")/.."
 root=$PWD
 profile=--dev
@@ -27,9 +29,13 @@ done
 (cd scan && blood test "$profile" && blood check && blood lint && blood build scan.main "$profile" -o "$tmp/wl-scan")
 mkdir "$tmp/standalone"
 echo 'Package { name: "wlgen" }' > "$tmp/standalone/package.blood"
-WL_SCAN="$tmp/wl-scan" ./assemble.sh "$tmp/wlgen" tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+fixtures=(tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml"
+    "$protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+    "$protocols/stable/viewporter/viewporter.xml"
+    "$protocols/staging/fractional-scale/fractional-scale-v1.xml")
+WL_SCAN="$tmp/wl-scan" ./assemble.sh "$tmp/wlgen" "${fixtures[@]}"
 "$tmp/wl-scan" --client tests/echo.xml | cmp - "$tmp/wlgen/protocol_1.blood"
-WL_SCAN="$tmp/wl-scan" ./assemble.sh --server "$tmp/wlserver" tests/echo.xml "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml"
+WL_SCAN="$tmp/wl-scan" ./assemble.sh --server "$tmp/wlserver" "${fixtures[@]}"
 "$tmp/wl-scan" --server tests/echo.xml | sed 's/^namespace wlgen$/namespace wlserver/' | cmp - "$tmp/wlserver/protocol_1.blood"
 files=("$core" "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/staging/ext-workspace/ext-workspace-v1.xml" tests/echo.xml)
 if [[ ${ALL_PROTOCOLS:-0} == 1 ]]; then
@@ -97,7 +103,7 @@ prepare_lib() (
     cd "$tmp/$1"
     blood check
     blood lint
-    git init -q
+    git init -q --object-format=sha1
     cmp "$root/LICENSE" LICENSE
     git add -- LICENSE *.blood
     git -c user.name=Scanner -c user.email=scanner@example.invalid commit -qm fixture
@@ -202,6 +208,7 @@ timeout 6 "$tmp/echo-client" "$tmp/blood-server"
 mkdir -m700 "$tmp/runtime"
 # Low descriptor ceiling to detect leaks across 128 reconnects.
 (ulimit -Sn 64; env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$tmp/runtime" timeout 25 "$tmp/multi")
+echo "Private display: viewporter and fractional-scale-v1 negotiated and released"
 test -z "$(ls -A "$tmp/runtime")"
 if [[ ${PROFILE_ALLOC:-0} == 1 ]]; then
     (cd "$tmp/app-multi" && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$tmp/runtime" \

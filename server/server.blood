@@ -37,6 +37,7 @@ pub linear struct Server {
     priv queue: u64
     priv opened: u64
     priv types: Tables
+    priv peers: Map<u64,u64> = Map.new()
     priv globals: Vec<Publication>
     priv files: Vec<FileSlot>
     priv failed: bool
@@ -60,6 +61,7 @@ pub fn Server.open() -> Server needs { Native } fails { Error } {
     }
     let q = Native.calloc(QUEUE_WORDS+3,8)
     if q == 0 { fail .Memory }
+    store_words(q+64,[q])
     // A wl_listener is a wl_list link followed by a callback pointer.
     let listener = q + QUEUE_WORDS*8
     store_words(listener+16,[Native.connected().raw()])
@@ -153,10 +155,13 @@ pub fn Server.remove(mut s: Server, g: Global) needs { Native } fails { Error } 
     s.globals[g.index].removed = true
 }
 
-// Resolve through the live display on every use. Disconnected client pointers
-// and resource IDs can be recycled before a dispatch batch is drained.
+// Connect and disconnect callbacks update the index through the queue. While
+// notifications are outstanding (or one failed), only the live list is valid.
 priv fn peer_ptr(s: Server, client: Client) -> u64 needs { Native } fails { Error } {
     if s.failed || client.owner != s.opened { fail .Closed }
+    if !s.has_pending() && load_word(s.queue+16) == 0 {
+        return s.peers.get(client.id) catch { _ => { fail .Closed } }
+    }
     let head = Native.clients(s.display)
     let link = load_word(head+8)
     while link != head {
@@ -208,32 +213,28 @@ pub fn Server.dispatch(mut s: Server, timeout_ms: u32) -> Vec<Event> needs { Nat
     drain(mut s)?
 }
 
-priv fn wire_object(s: Server, client: u64, other: Resource, want: str) -> u64 needs { Native } fails { Error } {
+priv fn wire_object(s: Server, client: u64, other: Resource, want: Option<u64>) -> u64 needs { Native } fails { Error } {
     if client != other.client.id { fail .Argument }
     let ptr = resource_ptr(s,other)?
-    if !want.is_empty() && s.types.schemas[other.schema].name != want { fail .Argument }
+    if want is .Some(schema) && other.schema != schema { fail .Argument }
     ptr
 }
 
-priv fn emit(mut s: Server, target: Resource, op: u32, args: Vec<Value>, spawn: bool) -> Option<Resource> needs { Native } fails { Error } {
+priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: bool) -> Option<Resource> needs { Native } fails { Error } {
     let r = resource_ptr(s,target)?
     let api = s.types.schemas[target.schema]
     if op.to_u64() >= api.events.len() { fail .Argument }
     let m = api.events[op.to_u64()]
     if m.since > target.version { fail .Version }
-    let kinds = arguments(m.signature).replace("?","")
-    if kinds.contains("n") != spawn { fail .Argument }
-    let temp = Storage {}
-    defer release(temp)
-    let words = encode(s,target.client.id,mut temp,m,args)?
+    let creates = !(m.constructor is .None)
+    if creates != spawn { fail .Argument }
+    let words: [u64; 20] = [0; 20]
+    encode(s,target.client.id,m,args,mut words)?
     let child: Option<Resource> = .None
     if spawn {
-        let idx = kinds.find("n") ?? kinds.len()
-        if idx >= kinds.len() || kinds[idx+1..kinds.len()].contains("n") { fail .Unsupported }
-        let refs = m.refs.split(",")
-        let schema = s.types.names.get(refs[idx]) catch { _ => { fail .Unsupported } }
+        let .Typed { slot, schema } = m.constructor else { fail .Unsupported }
         let ptr = install(Native.owner(r),s.types.pointers[schema],target.version,0)?
-        words[idx] = ptr
+        words[slot] = ptr
         child = .Some(snapshot(s.opened,Native.resource_data(ptr)+8))
     }
     Native.post(r,op,words)

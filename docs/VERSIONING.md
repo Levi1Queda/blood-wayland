@@ -4,7 +4,7 @@ blood-wayland is a developer preview during the Blood 0.x series. The SDK stays 
 
 ## Releases
 
-- Tags are named `v0.x.y`. The current release is `v0.1.1`.
+- Tags are named `v0.x.y`. Build the scanner and runtime templates from the same tag. [GitHub Releases](https://github.com/Levi1Queda/blood-wayland/releases)
 - A new `0.x` minor release may change generated names, public functions, error cases or the supported Blood revision. Read the release notes before updating a consumer.
 - A patch release (`0.x.y+1`) contains fixes and compatible documentation or performance changes.
 - Every release updates the package manifests, [CHANGELOG](../CHANGELOG.md) and the compatibility table in [TESTING](TESTING.md).

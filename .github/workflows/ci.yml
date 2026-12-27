@@ -47,6 +47,9 @@ jobs:
           pkg-config --modversion wayland-server
           pkg-config --modversion wayland-protocols
 
+      - name: Run the quick start in a clean checkout
+        run: ./examples/window.sh --blood
+
       - name: Run offline SDK verification
         run: tests/verify.sh
 

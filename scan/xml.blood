@@ -66,11 +66,13 @@ priv fn tag(s: str, mut i: u64) -> Tag fails { Invalid } {
 }
 
 priv fn attr(t: Tag, key: str) -> str { t.attrs.get_cloned(key) ?? "" }
+priv fn invalid_ident(t: Tag, key: str) -> Invalid {
+    Invalid { offset: t.at, reason: "missing or invalid $key on <${t.name}>" }
+}
 priv fn ident(t: Tag, key: str) -> str fails { Invalid } {
     let v = attr(t,key)
-    let err = Invalid { offset: t.at, reason: "missing or invalid $key on <${t.name}>" }
-    if v.is_empty() || v.len() > 160 { fail err }
-    for i in 0..v.len() { if !word(v.byte(i)) { fail err } }
+    if v.is_empty() || v.len() > 160 { fail invalid_ident(t,key) }
+    for i in 0..v.len() { if !word(v.byte(i)) { fail invalid_ident(t,key) } }
     v
 }
 priv fn number(t: Tag, key: str, fallback: u64) -> u64 fails { Invalid } {
@@ -132,10 +134,9 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
         let parent = if stack.is_empty() { "" } else { stack[stack.len()-1].clone() }
         if s.byte(i) != 60 {
             let start = i
-            while i < s.len() && s.byte(i) != 60 { i += 1 }
-            let text = s[start..i].clone()
-            if parent == "copyright" { notice_text(text,start,mut license)? }
-            else if parent != "description" && !text.trim().is_empty() {
+            i = std.bytes.find_byte(s,start,s.len(),60)
+            if parent == "copyright" { notice_text(s[start..i].clone(),start,mut license)? }
+            else if parent != "description" && !s[start..i].trim().is_empty() {
                 fail Invalid { offset: start, reason: "unexpected text" }
             }
             continue
@@ -164,7 +165,9 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
             }
             root = true
             if !t.empty { stack.push(t.name.clone()) }
-            out.push(move t)
+            // Validate descriptions on the stack but keep the argument and
+            // enum entry runs contiguous for the emitter.
+            if t.name != "description" { out.push(move t) }
         }
     }
     if !root || !stack.is_empty() { fail Invalid { offset: i, reason: "missing or incomplete protocol" } }

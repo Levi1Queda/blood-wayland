@@ -1,0 +1,65 @@
+namespace multi
+
+priv fn advertised(globals: [wlgen.Global], name: str) -> u32 fails { wlgen.Error } {
+    for g in globals {
+        if g.name == name { return g.id }
+    }
+    fail .MissingGlobal
+}
+
+// Exercise both extensions on one wl_surface. Bind, create and reference
+// the new resources in a single flush, before the server drains any requests.
+priv fn viewport() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+    let _ = host.publish(wlserver.wp_viewporter_interface(),1)?
+    let _ = host.publish(wlserver.wp_fractional_scale_manager_v1_interface(),1)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    let _ = host.dispatch(500)?
+    host.flush()
+    let _ = c.dispatch(500)?
+    let globals = c.globals()
+    assert globals.len() == 3
+    let comp = c.bind(advertised(globals,"wl_compositor")?,wlgen.wl_compositor_interface(),4)?
+    let viewporter = c.bind(advertised(globals,"wp_viewporter")?,wlgen.wp_viewporter_interface(),1)?
+    let manager = c.bind(advertised(globals,"wp_fractional_scale_manager_v1")?,wlgen.wp_fractional_scale_manager_v1_interface(),1)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let wrong = try wlgen.wp_viewporter_request_get_viewport_construct(mut c,viewporter,comp)
+    assert wrong is .Err(.Argument)
+    let viewport_proxy = wlgen.wp_viewporter_request_get_viewport_construct(mut c,viewporter,surface)?
+    let scale = wlgen.wp_fractional_scale_manager_v1_request_get_fractional_scale_construct(mut c,manager,surface)?
+    assert c.flush()?
+    let batch = host.dispatch(500)?
+    assert batch.len() == 6
+    let .Some(.CreateSurface { arg_id: surf }) = wlserver.wl_compositor_decode_request(host,batch[3])? else { fail wlserver.Error.Protocol }
+    let .Some(.GetViewport { arg_surface, arg_id: viewport_resource }) = wlserver.wp_viewporter_decode_request(host,batch[4])? else { fail wlserver.Error.Protocol }
+    let .Some(.GetFractionalScale { arg_surface: owner, arg_id: scale_resource }) = wlserver.wp_fractional_scale_manager_v1_decode_request(host,batch[5])? else { fail wlserver.Error.Protocol }
+    assert arg_surface == surf && owner == surf
+    wlserver.wp_fractional_scale_v1_event_preferred_scale_send(mut host,scale_resource,150)?
+    host.flush()
+    let replies = c.dispatch(500)?
+    assert replies.len() == 1 && replies[0].source == scale
+    let .Some(.PreferredScale { arg_scale }) = wlgen.wp_fractional_scale_v1_decode_event(c,replies[0])? else { fail wlgen.Error.Protocol }
+    assert arg_scale == 150
+    let x = wlgen.fixed_from_double(0.5)?
+    wlgen.wp_viewport_request_set_source_send(mut c,viewport_proxy,x,0,800*256,450*256)?
+    wlgen.wp_viewport_request_set_destination_send(mut c,viewport_proxy,640,360)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    assert c.flush()?
+    let changes = host.dispatch(500)?
+    assert changes.len() == 3
+    let .Some(.SetSource { arg_x, arg_width, arg_height, .. }) = wlserver.wp_viewport_decode_request(host,changes[0])? else { fail wlserver.Error.Protocol }
+    assert arg_x == 128 && arg_width == 800*256 && arg_height == 450*256
+    let .Some(.SetDestination { arg_width: w, arg_height: h }) = wlserver.wp_viewport_decode_request(host,changes[1])? else { fail wlserver.Error.Protocol }
+    assert w == 640 && h == 360 && wlserver.wl_surface_decode_request(host,changes[2])? is .Some(.Commit)
+    wlgen.wp_fractional_scale_v1_request_destroy_send(mut c,scale)?
+    wlgen.wp_viewport_request_destroy_send(mut c,viewport_proxy)?
+    wlgen.wl_surface_request_destroy_send(mut c,surface)?
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    assert !host.alive(viewport_resource) && !host.alive(scale_resource) && !host.alive(surf)
+}

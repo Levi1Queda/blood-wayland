@@ -1,5 +1,5 @@
 // A single-window Wayland peer for CI. Verify actual shared memory, drive a
-// resize, and retain the last buffer until the client destroys the surface.
+// resize, and retain the last buffer through a ping after surface destruction.
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdio.h>
@@ -87,9 +87,9 @@ static void destroy(struct wl_client *c, struct wl_resource *r) {
     assert(c && detached && destroyed < 4 && r == order[destroyed]);
     if (r == surface) {
         assert(busy);
-        wl_buffer_send_release(busy);
-        busy = NULL;
+        xdg_wm_base_send_ping(wm, 43);
     }
+    if (r == wm) assert(pongs == 2 && !busy);
     destroyed++;
     wl_resource_destroy(r);
 }
@@ -132,7 +132,14 @@ static void get_role(struct wl_client *c, struct wl_resource *r, uint32_t id,
 }
 
 static void pong(struct wl_client *c, struct wl_resource *r, uint32_t serial) {
-    assert(c && r == wm && serial == 42);
+    assert(c && r == wm);
+    if (pongs == 0) {
+        assert(serial == 42);
+    } else {
+        assert(pongs == 1 && serial == 43 && destroyed == 3 && busy);
+        wl_buffer_send_release(busy);
+        busy = NULL;
+    }
     pongs++;
 }
 
@@ -183,6 +190,6 @@ int main(int argc, char **argv) {
     wl_display_run(display);
     wl_display_destroy(display);
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    assert(destroyed == 4 && frames == 2 && detached == 1);
+    assert(destroyed == 4 && frames == 2 && detached == 1 && pongs == 2);
     puts("window: ping, resize, SHM pixels, delayed releases and close verified");
 }

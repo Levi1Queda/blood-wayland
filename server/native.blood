@@ -1,6 +1,8 @@
 namespace wlserver
 
 pub extern service Native {
+    priv fn read_queue(mut dest: Queue, src: u64, size: u64) -> u64 = "memcpy"
+    priv fn write_queue(dest: u64, src: Queue, size: u64) -> u64 = "memcpy"
     priv fn create() -> u64 = "wl_display_create"
     priv fn destroy(display: u64) = "wl_display_destroy"
     priv fn destroy_clients(display: u64) = "wl_display_destroy_clients"
@@ -33,7 +35,7 @@ pub extern service Native {
     priv fn owner(r: u64) -> u64 = "wl_resource_get_client"
     priv fn resource_type(r: u64) -> u64 = "wl_resource_get_interface"
     priv fn ours(r: u64, ty: u64, implementation: u64) -> i32 = "wl_resource_instance_of"
-    priv fn listen(r: u64, dispatch: std.ffi.CFn<fn(u64,u64,u32,u64,u64) -> i32>, impl_data: u64, data: u64, destroy: std.ffi.CFn<fn(u64) -> ()>) = "wl_resource_set_dispatcher"
+    priv fn listen(r: u64, dispatch: std.ffi.CFn<fn(mut Queue,u64,u32,NativeMessage,u64) -> i32>, impl_data: u64, data: u64, destroy: std.ffi.CFn<fn(u64) -> ()>) = "wl_resource_set_dispatcher"
     priv fn post(r: u64, opcode: u32, @ptr args: [u64]) = "wl_resource_post_event_array"
     priv fn post_error(r: u64, code: u32, format: std.ffi.CStr, ...message: u64) = "wl_resource_post_error"
     priv fn add_fd(events: u64, fd: i32, mask: u32, callback: std.ffi.CFn<fn(i32,u32,u64) -> i32>, data: u64) -> u64 = "wl_event_loop_add_fd"
@@ -46,7 +48,7 @@ pub extern service Native {
     @c_symbol("wlserver_connect") priv fn connected() -> std.ffi.CFn<fn(u64,u64) -> ()>
     @c_symbol("wlserver_disconnect") priv fn disconnected() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("wlserver_bind") priv fn binder() -> std.ffi.CFn<fn(u64,u64,u32,u32) -> ()>
-    @c_symbol("wlserver_request") priv fn dispatcher() -> std.ffi.CFn<fn(u64,u64,u32,u64,u64) -> i32>
+    @c_symbol("wlserver_request") priv fn dispatcher() -> std.ffi.CFn<fn(mut Queue,u64,u32,NativeMessage,u64) -> i32>
     @c_symbol("wlserver_release") priv fn released() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("wlserver_global_filter") priv fn global_filter() -> std.ffi.CFn<fn(u64,u64,u64) -> bool>
     @c_symbol("wlserver_timer") priv fn timer_callback() -> std.ffi.CFn<fn(u64) -> i32>

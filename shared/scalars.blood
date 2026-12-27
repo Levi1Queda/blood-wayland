@@ -2,21 +2,23 @@ namespace wlgen
 
 // Copy pointer arguments while the callback still owns the wire message.
 // Stored arrays have a one-word byte count followed by their contents.
-priv fn copy_scalar(kind: u64, raw: u64) -> u64 needs { Native } fails { Error } {
+priv fn copy_scalar(mut q: Queue, kind: u64, raw: u64) -> u64 needs { Native } fails { Error } {
     if raw == 0 { return 0 }
     if kind == ARRAY {
         let a: [u64; 3] = [0; 3]
         read_words(mut a,raw)
         if a[0] > 65535 || (a[0] != 0 && a[2] == 0) { fail .Protocol }
-        let ptr = Native.calloc(1,8+a[0])
+        let ptr = reserve(mut q,8+a[0])
         if ptr == 0 { fail .Memory }
         store_words(ptr,[a[0]])
         if a[0] != 0 { let _ = Native.copy_raw(ptr+8,a[2],a[0]) }
         return ptr
     }
     if kind == STRING {
-        let ptr = Native.dup(raw)
+        let n = Native.length(raw)+1
+        let ptr = reserve(mut q,n)
         if ptr == 0 { fail .Memory }
+        let _ = Native.copy_raw(ptr,raw,n)
         return ptr
     }
     raw
@@ -26,7 +28,7 @@ priv fn decode_scalar(kind: u64, raw: u64) -> Value needs { Native } fails { Err
     if kind == ARRAY {
         if raw == 0 { return .Null }
         let size = load_word(raw)
-        let bytes: Vec<u8> = [0 for _ in 0..size]
+        let bytes = Vec.filled(size,0u8)
         if size != 0 { let _ = Native.read_bytes(mut bytes,raw+8,size) }
         return .Array(move bytes)
     }

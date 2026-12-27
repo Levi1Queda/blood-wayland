@@ -2,9 +2,20 @@
 
 The client and server are generated Blood packages. Each package is an ordinary local Git repository so a consumer can lock an exact commit with a `.Git` dependency. The export includes generated Blood source and the runtime template; it does not bundle libwayland or protocol XML files.
 
+## Start from a working app
+
+```sh
+./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
+./my-wayland/app/run.sh
+```
+
+The first command generates both Git repositories and a starter in `app/`. Its `package.blood` contains the exact package commits, local URLs and callback grants. The runner locks those dependencies, opens a private display, binds the compositor and verifies surface creation and destruction. Expect `Created and destroyed a Wayland surface`.
+
+Choose a new path containing letters, digits, slashes, dots, underscores or hyphens. Blood 0.0.23 restricts local Git URLs. Update both absolute URLs if you move the repositories. Edit [the starter](../examples/consumer/main.blood) in your copy or copy the relevant `Dep` blocks into an existing app.
+
 ## Create pinned package repositories
 
-The exporter needs the already available `blood`, Git, `pkg-config`, and system Wayland development files used by `assemble.sh`. It installs nothing. The output directory must not already exist.
+The exporter uses Blood, Clang, Git, `pkg-config`, and the Wayland development files used by `assemble.sh`. Choose a new output directory.
 
 From the project root, pass any extra protocol XML files after the output directory. The system core XML is included automatically in both packages.
 
@@ -59,13 +70,13 @@ blood build my_app.main --release
 
 The local Git revisions pin the generated package source. They do not pin the host libwayland or extra XML inputs; record the Blood, libwayland, wayland-protocols, and XML versions alongside the revisions when sharing a reproduction. Use the same ordered XML inputs when exporting again.
 
-Git commit identity and timestamps are fixed for reproducibility. `SOURCE_DATE_EPOCH` defaults to `0`; set it to the same non-negative integer for every repeat export if a different timestamp is required. Identical source files, Blood compiler, system core XML, ordered extra XML files, and timestamp produce identical package commits. The exporter disables system and global Git configuration for repository initialization, staging, and commits.
+Git commit identity and timestamps are fixed for reproducibility. `SOURCE_DATE_EPOCH` defaults to `0`. Use the same non-negative value for every export if you need a different timestamp. Identical source files, Blood compiler, system core XML, ordered extra XML files, and timestamp produce identical package commits. Exports use Git's SHA-1 object format for compatibility with Blood 0.0.23. If you export from `v0.1.1` with a SHA-256 Git default, run the exporter with `GIT_DEFAULT_HASH=sha1`.
 
-The callback grants are derived in the distribution check from `@c_symbol` declarations in the package templates. This includes `wlserver_global_filter`, `wlserver_timer`, `wlserver_signal`, and `wlserver_fd`; keep a consumer's list in sync when the package exports change.
+The exporter derives callback grants from the generated `@c_symbol` declarations. The distribution check builds the generated manifest against both repositories.
 
 ## Use a release
 
-A release tag identifies the scanner, runtime templates and documentation. Export the generated packages from that checkout so consumers pin the resulting package revisions:
+Build the scanner and templates from the same tag. These commands reproduce 0.1.1.
 
 ```sh
 git clone --branch v0.1.1 https://github.com/Levi1Queda/blood-wayland.git

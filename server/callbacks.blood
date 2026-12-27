@@ -8,7 +8,7 @@ priv fn connected(listener: u64, peer: u64) needs { Native } {
     let id = token(q)
     store_words(data,[q,id])
     Native.set_data(peer,data,Native.disconnected())
-    notify(q,CONNECT,id,0)
+    notify(q,CONNECT,id,peer)
 }
 
 @c_fn("wlserver_disconnect")
@@ -52,60 +52,58 @@ priv fn released(r: u64) needs { Native } {
     Native.free(data)
 }
 
-priv fn object_copy(q: u64, peer: u64, r: u64) -> u64 needs { Native } fails { Error } {
+priv fn object_copy(mut q: Queue, peer: u64, r: u64) -> u64 needs { Native } fails { Error } {
     if r == 0 { return 0 }
-    if Native.owner(r) != peer || Native.ours(r,Native.resource_type(r),q) == 0 { fail .Argument }
-    let copy = Native.calloc(5,8)
+    if Native.owner(r) != peer || Native.ours(r,Native.resource_type(r),q.self_ptr) == 0 { fail .Argument }
+    let copy = reserve(mut q,40)
     if copy == 0 { fail .Memory }
     let _ = Native.copy_raw(copy,Native.resource_data(r)+8,40)
     copy
 }
 
-priv fn capture(q: u64, r: u64, op: u32, msg: u64, args: u64) needs { Native } fails { Error } {
-    let m: [u64; 3] = [0; 3]
-    read_words(mut m,msg)
-    let kinds = arguments(read_text(m[1])?).replace("?","")
-    let words = load_words(args,kinds.len())
-    let node = Native.calloc(NODE+2*kinds.len(),8)
+priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) needs { Native } fails { Error } {
+    let wire = WireArgs {}
+    let count = read_arguments(msg.signature,args,mut wire)?
+    let node = reserve(mut q,(NODE+2*count)*8)
     if node == 0 {
-        for i in 0..kinds.len() {
-            if kinds.byte(i).to_u64() == FD { let _ = Native.close_fd((words[i] & 4294967295u64).to_i32()) }
+        for i in 0..count {
+            if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
         }
         fail .Memory
     }
-    store_words(node+8,[REQUEST,op.to_u64(),kinds.len()])
+    store_words(node+8,[REQUEST,op.to_u64(),count])
     let data = Native.resource_data(r)
     let _ = Native.copy_raw(node+32,data+8,40)
     // Capture every fd first so error cleanup also covers later arguments.
-    for i in 0..kinds.len() {
-        if kinds.byte(i).to_u64() == FD { store_words(node+(NODE+2*i)*8,[FD,words[i]]) }
+    for i in 0..count {
+        if wire.kinds[i].to_u64() == FD { store_words(node+(NODE+2*i)*8,[FD,wire.words[i]]) }
     }
-    errdefer free_node(node)
+    errdefer discard_fds(node)
     let peer = Native.owner(r)
-    for i in 0..kinds.len() {
-        let kind = kinds.byte(i).to_u64()
+    for i in 0..count {
+        let kind = wire.kinds[i].to_u64()
         if kind == FD { continue }
-        let value = words[i]
+        let value = wire.words[i]
         if kind == NEW_ID {
-            let ty = load_word(m[2]+i*8)
+            let ty = load_word(msg.types+i*8)
             if ty == 0 { fail .Unsupported }
             value = install(peer,ty,load_word(data+32).to_u32(),(value & 4294967295u64).to_u32())?
         }
-        if kind == OBJECT || kind == NEW_ID { value = object_copy(q,peer,value)? }
-        else { value = copy_scalar(kind,value)? }
+        if kind == OBJECT || kind == NEW_ID { value = object_copy(mut q,peer,value)? }
+        else { value = copy_scalar(mut q,kind,value)? }
         store_words(node+(NODE+2*i)*8,[kind,value])
     }
-    push(q,node)
+    append_node(mut q,node)
     let flags = load_word(Native.resource_type(r)+48)
     if load_word(flags+op.to_u64()*8) != 0 { Native.release(r) }
 }
 
 @c_fn("wlserver_request")
-priv fn receive(q: u64, r: u64, op: u32, msg: u64, args: u64) -> i32 needs { Native } {
-    let result = try capture(q,r,op,msg,args)
+priv fn receive(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) -> i32 needs { Native } {
+    let result = try capture(mut q,r,op,msg,args)
     if result is .Err(reason) {
         if reason == Error.Memory { Native.no_memory(Native.owner(r)) }
-        else { notify(q,REJECT,load_word(Native.resource_data(r)+16),0) }
+        else { notify(q.self_ptr,REJECT,load_word(Native.resource_data(r)+16),0) }
         return -1
     }
     0

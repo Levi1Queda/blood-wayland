@@ -7,7 +7,7 @@ priv fn run(mut c: wlgen.Connection, proxy: wlgen.Proxy, batch: u32, count: u32)
     while sent < count {
         for _ in 0..batch {
             sent += 1
-            c.send(proxy,wlgen.demo_echo_v1_request_echo_opcode,[.Uint(sent),.Text("wayland")])?
+            wlgen.demo_echo_v1_request_echo_send(mut c,proxy,sent,"wayland")?
         }
         while received < sent {
             let events = c.dispatch(1000)?

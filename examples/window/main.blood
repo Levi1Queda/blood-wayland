@@ -132,14 +132,15 @@ priv fn run(mut c: wlgen.Connection, once: bool, capture: bool) needs { wlgen.Na
     wlgen.xdg_toplevel_request_destroy_send(mut c,win.top)?
     wlgen.xdg_surface_request_destroy_send(mut c,win.role)?
     wlgen.wl_surface_request_destroy_send(mut c,win.surface)?
-    wlgen.xdg_wm_base_request_destroy_send(mut c,win.wm)?
     let detached = std.perf.now_ns()
     while !pending.is_empty() {
         if std.perf.now_ns()-detached > 3000000000 { fail wlgen.Error.Timeout }
         for e in c.dispatch(500)? {
+            if e.source == win.wm { handle(mut c,win,mut state,e)? }
             release_buffer(mut c,mut pending,e)?
         }
     }
+    wlgen.xdg_wm_base_request_destroy_send(mut c,win.wm)?
     let _ = c.roundtrip(1500)?
     std.sys.Stdio.write_out("buffers released, window closed\n")?
 }

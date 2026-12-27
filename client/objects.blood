@@ -58,31 +58,27 @@ pub fn Connection.bind(mut c: Connection, id: u32, move api: Interface, ceiling:
     track(mut c,ptr,schema,v)?
 }
 
-priv fn wire_object(c: Connection, _client: u64, other: Proxy, want: str) -> u64 fails { Error } {
+priv fn wire_object(c: Connection, _client: u64, other: Proxy, want: Option<u64>) -> u64 fails { Error } {
     let obj = c.objects[checked(c,other)?]
-    if !want.is_empty() && c.types.schemas[obj.handle.schema].name != want { fail .Argument }
+    if want is .Some(schema) && obj.handle.schema != schema { fail .Argument }
     obj.ptr
 }
 
-priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>, construct: bool) -> Option<Proxy> needs { Native } fails { Error } {
+priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], construct: bool) -> Option<Proxy> needs { Native } fails { Error } {
     let slot = checked(c,target)?
     let obj = c.objects[slot]
     let api = c.types.schemas[obj.handle.schema]
     if op.to_u64() >= api.requests.len() { fail .Argument }
     let m = api.requests[op.to_u64()]
     if target.version < m.since { fail .Version }
-    let kinds = arguments(m.signature).replace("?","")
-    if kinds.contains("n") != construct { fail .Argument }
-    let child: u64 = 0
-    if construct {
-        let idx = kinds.find("n") ?? kinds.len()
-        let refs = m.refs.split(",")
-        if idx >= refs.len() || refs[idx].is_empty() { fail .Unsupported }
-        child = resolve(c.types,refs[idx])?
+    let child = match m.constructor {
+        .None if !construct => 0u64
+        .Typed { schema, .. } if construct => schema
+        .Unsupported if construct => fail .Unsupported
+        _ => fail .Argument
     }
-    let temp = Storage {}
-    defer release(temp)
-    let words = encode(c,0,mut temp,m,args)?
+    let words: [u64; 20] = [0; 20]
+    encode(c,0,m,args,mut words)?
     let flags = if m.destructor { 1u32 } else { 0u32 }
     let ty = if construct { c.types.pointers[child] } else { 0u64 }
     let ptr = Native.request(obj.ptr,op,ty,target.version,flags,words)

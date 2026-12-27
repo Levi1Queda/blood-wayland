@@ -7,7 +7,16 @@ esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-xdg="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
+if ! protocols=$(pkg-config --variable=pkgdatadir wayland-protocols) || [[ -z $protocols ]]; then
+    echo 'Could not find wayland-protocols with pkg-config.' >&2
+    exit 1
+fi
+xdg="$protocols/stable/xdg-shell/xdg-shell.xml"
+if [[ ! -r $xdg ]]; then echo "Missing xdg-shell protocol XML: $xdg" >&2; exit 1; fi
+if [[ -z ${WL_SCAN:-} ]]; then
+    export WL_SCAN="$tmp/wl-scan"
+    (cd "$root/scan" && env -u BLOOD_DB blood build scan.main --release -o "$WL_SCAN")
+fi
 "$root/assemble.sh" "$tmp/wlgen" "$xdg"
 cp -r "$root/examples/window" "$tmp/window"
 if [[ ${1:-} == --blood ]]; then
@@ -19,6 +28,7 @@ else
 fi
 (
     cd "$tmp"
+    unset BLOOD_DB
     blood pkg lock
     blood build window.main -o "$tmp/sunset"
     if [[ ${1:-} == --blood ]]; then blood build headless.main -o "$tmp/server"; fi

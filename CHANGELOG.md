@@ -2,6 +2,28 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## 0.1.2 · Release candidate
+
+### Added
+
+- Run the private window demo with `./examples/window.sh --blood`. The demo and the assembler build the scanner automatically.
+- Generate an editable example with the Git revisions and callback grants filled in using `scripts/export-local-git.sh --example`.
+- Exercise `viewporter` and `fractional-scale-v1` together on a private surface, including a 125% preferred scale and fractional source coordinates.
+- Add a sustained multi-client check, a [three-way benchmark](docs/perf/2026-12-26-v0.1.2.md) against C and Bloodland, and a [Mar Morto resize capture](docs/COOKBOOK.md#consume-the-sdk-from-a-compositor).
+
+### Changed
+
+- Index connected clients on the server and resolve argument types when opening each connection.
+- Reuse temporary send buffers, allocate incoming data in batches and use fixed arrays for typed calls. Returned events still own their data.
+- Generate bindings from borrowed XML tag slices and skip copying description text.
+
+### Fixed
+
+- Keep responding to compositor pings while the window example waits for its final buffer release.
+- Discard pending server-created proxies and descriptors when closing a connection that can still dispatch its native queues.
+- Export Git packages in the object format supported by Blood 0.0.23, including when the caller defaults to SHA-256 Git repositories.
+- Isolate the compiler stores used by temporary workspaces and fix running the scale and allocation benchmarks together.
+
 ## [0.1.1] - 2026-12-26
 
 ### Added
@@ -28,7 +50,7 @@ First public developer preview.
 - Typed outgoing calls and typed decoders for incoming client events and server requests, with version, argument shape, object interface, client ownership and descriptor-slot checks. Low-level ABI builders and decoders remain available.
 - `wlgen` client package: registry and bind, generation-checked proxies, version negotiation, native queues, external poll integration (`prepare_read`, `flush`, `read_events`, `cancel_read`, `dispatch_pending`), protocol error details, descriptors and checked SHM helpers.
 - `wlserver` server package: multiple clients, socket pairs, automatic socket naming, globals, private per-client globals, peer credentials, protocol errors, timer/signal/fd sources and resource generations. Each package links system libwayland directly and ships zero C sources.
-- Shared memory helpers for XRGB8888 and ARGB8888 buffers, and linux-dmabuf v1 format tables with sealed server descriptors and tranche index resolution.
+- Shared memory helpers for XRGB8888 and ARGB8888 buffers, and `linux-dmabuf-v1` v4 feedback format tables with sealed server descriptors and tranche index resolution.
 - Local Git distribution with reproducible revisions and pinned consumer manifests; examples for a headless xdg-shell window, echo client/server, registry inspection and a poll loop.
 - Verification suite with independent C reference peers, multi-client fault isolation, 10,000 bind/destroy cycles, 128 reconnects under a low descriptor limit, AddressSanitizer runs and an optional interoperability test against bwl.
 - Reproducible GitHub Actions CI in a disposable Fedora 45 container.

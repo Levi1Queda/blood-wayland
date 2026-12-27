@@ -71,8 +71,9 @@ priv fn initialize(d: u64) -> Connection needs { Native } fails { Error } {
     let r = Native.request(d,wl_display_request_get_registry_opcode,desc,wl_registry_version,0,wl_display_request_get_registry_args())
     if r == 0 { fail .Transport }
     errdefer Native.destroy(r)
-    let q = Native.calloc(HEADER,8)
+    let q = Native.calloc(QUEUE_WORDS,8)
     if q == 0 { fail .Memory }
+    store_words(q+64,[q])
     errdefer Native.free(q)
     if Native.listen(r,Native.callback(),q,0) != 0 { fail .Transport }
     Connection { types, files: [], display: d, opened: std.perf.now_ns(), registry: r, queue: q, globals: [], objects: [], failed: false }
@@ -81,6 +82,10 @@ priv fn initialize(d: u64) -> Connection needs { Native } fails { Error } {
 pub fn Connection.close(move c: Connection) needs { Native } {
     let Connection { display, registry, queue, objects, types, files, prepared, queues, .. } = move c
     if prepared { Native.cancel(display) }
+    // Pending native callbacks hand us server-created proxies before we
+    // discard their nodes. A fatal display error can prevent this dispatch.
+    let _ = Native.pending(display)
+    for q in queues { let _ = Native.pending_queue(display,q) }
     for obj in objects {
         if obj.ptr != 0 { Native.destroy(obj.ptr) }
     }
@@ -108,7 +113,7 @@ priv fn update(mut globals: Vec<Global>, op: u32, args: Vec<Value>) fails { Erro
 }
 
 priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } {
-    let events: Vec<Event> = []
+    let events: Vec<Event> = Vec.with_capacity(load_word(c.queue+40))
     let node = load_word(c.queue)
     while node != 0 {
         let h: [u64; 4] = [0; 4]
@@ -128,12 +133,10 @@ priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } 
                 forget(mut c,handle.slot)
             }
         }
-        let old = node
         node = h[0]
         store_words(c.queue,[node])
-        discard_node(old)
     }
-    store_words(c.queue,[0u64,0u64])
+    release_batch(c.queue)
     events
 }
 
