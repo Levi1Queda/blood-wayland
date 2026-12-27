@@ -60,7 +60,9 @@ The timeout is in milliseconds. An idle timeout returns an empty batch. The [com
 
 ## Built with blood-wayland
 
-- [Wpet](https://github.com/Levi1Queda/Wpet) — animated desktop cat for Wayland, using a generated wlr-layer-shell client, reusable SHM buffers and an xdg-shell fallback. [Project page](https://levi1queda.github.io/Wpet/)
+[![Wpet walking across the Maré desktop](docs/wpet-mare.gif)](https://levi1queda.github.io/Wpet/)
+
+[Wpet](https://github.com/Levi1Queda/Wpet) is an animated desktop cat for Wayland built with blood-wayland. It uses a generated wlr-layer-shell client, reusable SHM buffers and an xdg-shell fallback, and walks across the Ondas profile on [Maré](https://github.com/Levi1Queda/mare). [Project page](https://levi1queda.github.io/Wpet/)
 
 ## Developer guides
 
