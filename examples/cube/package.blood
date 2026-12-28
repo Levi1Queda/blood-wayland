@@ -1,7 +1,6 @@
 Package {
     name: "cube"
     entry: "cube.main"
-    ffi: Ffi {}
     deps: [
         Dep { name: "wlgen", allow_ffi: true }
         Dep { name: "wlwindow" }

@@ -50,8 +50,8 @@ for these checks.
   393,216 UTF-8 bytes over the core clipboard. Cage exposed 24 globals,
   one seat and one output to the redacted trace and live doctor tests.
 - With the same scrubbing and cache settings, both compilers also passed
-  `tests/gpu.sh --release` (one unit test and real acquire/release fences)
-  and `tests/egl.sh --release --headless --dmabuf` (three unit tests,
+  `tests/gpu.sh --release` (two unit tests and real acquire/release fences)
+  and `tests/egl.sh --release --headless --dmabuf` (four unit tests,
   Radeon and llvmpipe draws, Cage, fallback and four animation callbacks).
   On AMD Radeon Graphics, radeonsi, renoir, ACO, DRM 3.64, single-plane
   ABGR8888 with implicit modifier and stride 1280 matched 230,400 bytes.

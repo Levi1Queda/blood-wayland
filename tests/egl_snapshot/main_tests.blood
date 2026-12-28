@@ -1,0 +1,44 @@
+namespace egl_snapshot
+
+priv const VERTEX: str = "attribute vec3 a_position; void main(){gl_Position=vec4(a_position,1.0);}"
+priv const FRAGMENT: str = "precision mediump float; void main(){gl_FragColor=gl_FragCoord.y<90.0?vec4(1,0,0,1):vec4(0,0,1,1);}"
+
+priv fn vertices() -> Vec<f32> {
+    [-1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+      3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+     -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0]
+}
+
+priv fn pixel_count() -> u64 { 320*180 }
+
+test "snapshot buffer covers 320x180 pixels" {
+    assert pixel_count() == 57600
+}
+
+priv fn run(mut r: wlegl.Renderer) needs { wlegl.Native, wlegl.Extensions, std.sys.Stdio } fails { wlegl.Error, std.sys.IoError } {
+    let formats = r.formats()?
+    std.sys.Stdio.write_out("EGL reports ${formats.len()} DMA-BUF formats\n")?
+    r.draw(0.66,0.42)?
+    let b = r.export_dmabuf()?
+    defer b.close()
+    let modifiers = r.modifiers(b.fourcc())?
+    std.sys.Stdio.write_out("DMA-BUF fourcc=${b.fourcc()} modifier=${b.modifier()} stride=${b.stride()} offset=${b.offset()} supported_modifiers=${modifiers.len()}\n")?
+    let bytes = r.read_dmabuf(b)?
+    assert bytes.len() == r.bytes().len()
+    assert bytes.len() == pixel_count()*4
+    for i in 0..bytes.len() { assert bytes[i] == r.bytes()[i] }
+    r.draw(1.30,0.42)?
+    let again = r.read_dmabuf(b)?
+    assert bytes == again
+    std.sys.Stdio.write_out("DMA-BUF export and import verified ${bytes.len()} bytes twice\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlegl.Error, std.sys.IoError } {
+    provide { wlegl.Native } {
+        let r = wlegl.Renderer.open(320,180,VERTEX,FRAGMENT,vertices())?
+        defer r.close()
+        provide { std.Unsafe } {
+            provide { wlegl.Extensions } { run(mut r)? }
+        }
+    }
+}

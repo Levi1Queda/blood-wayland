@@ -89,7 +89,7 @@ if [[ -n $port ]]; then
         for role in client server; do
             ./scanner-bin "blood-$role" "wayland.examples.echo_$role" "$root/tests/echo.xml" "examples/src/$role.blood"
         done
-        cp "$root/tests/libwayland-blood/main.blood" examples/src/main.blood
+        cp "$root/tests/libwayland-blood/main_tests.blood" examples/src/main.blood
         blood build wayland.examples.echo.main --release -o ./echo
     )
     echo "libwayland-blood $revision"

@@ -65,8 +65,8 @@ for these checks.
   393,216 UTF-8 bytes over the core clipboard. Cage exposed 24 globals,
   one seat and one output to the redacted trace and live doctor tests.
 - With the same scrubbing and cache settings, both compilers also passed
-  `tests/gpu.sh --release` (one unit test and real acquire/release fences)
-  and `tests/egl.sh --release --headless --dmabuf` (three unit tests,
+  `tests/gpu.sh --release` (two unit tests and real acquire/release fences)
+  and `tests/egl.sh --release --headless --dmabuf` (four unit tests,
   Radeon and llvmpipe draws, Cage, fallback and four animation callbacks).
   On AMD Radeon Graphics, radeonsi, renoir, ACO, DRM 3.64, single-plane
   ABGR8888 with implicit modifier and stride 1280 matched 230,400 bytes.
@@ -147,7 +147,7 @@ Run `BENCH_CPU=8 tests/bench.sh shm` on an available CPU to compare row reads, c
 
 ### libwayland-blood and C reference peers
 
-Pass a local checkout containing [libwayland-blood at 62082a1](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13). The script extracts the pinned sources into a temporary workspace, fetches the port's locked XML package and uses its scanner for both sides of the [echo protocol](../tests/echo.xml). The first run may need network access. Both [the port adapter](../tests/libwayland-blood/main.blood) and [the SDK client](../tests/bench/main.blood) use generated typed calls and decoders. The output labels are `Port`, `Blood` and `C`.
+Pass a local checkout containing [libwayland-blood at 62082a1](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13). The script extracts the pinned sources into a temporary workspace, fetches the port's locked XML package and uses its scanner for both sides of the [echo protocol](../tests/echo.xml). The first run may need network access. Both [the port adapter](../tests/libwayland-blood/main_tests.blood) and [the SDK client](../tests/bench/main.blood) use generated typed calls and decoders. The output labels are `Port`, `Blood` and `C`.
 
 Use Blood 0.0.23, an available CPU and a new TSV path. With 27 rounds each of the nine combinations starts the rotation three times.
 

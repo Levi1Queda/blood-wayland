@@ -130,12 +130,6 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { wlegl.Err
     let mode = std.sys.Env.arg(0) ?? ""
     provide { wlgen.Native, wlegl.Native } {
         if mode == "--probe" { probe(std.sys.Env.arg(1) ?? "")?; return }
-        if mode == "--dmabuf" {
-            provide { std.Unsafe } {
-                provide { wlegl.Extensions } { dmabuf()? }
-            }
-            return
-        }
         let cpu = (std.sys.Env.var("BLOOD_CUBE_SOFTWARE") ?? "") == "1"
         let strict = (std.sys.Env.var("BLOOD_CUBE_REQUIRE_EGL") ?? "") == "1"
         if cpu && strict { fail wlegl.Error.Unsupported }

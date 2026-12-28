@@ -49,7 +49,7 @@ Keep one renderer on its owning thread and give it exclusive use of the surfacel
 
 ## DMA-BUF snapshots
 
-The separate [extension API](../render/egl/dmabuf.blood) requires `wlegl.Extensions` alongside `wlegl.Native`. Blood 0.0.23 requires `ffi: Ffi {}` on the application and `provide { std.Unsafe }` around the extension service because the private entry points use `eglGetProcAddress` and `@indirect`. [The demo](../examples/cube/main.blood) scopes these privileges to `--dmabuf`.
+The separate [extension API](../render/egl/dmabuf.blood) requires `wlegl.Extensions` alongside `wlegl.Native`. Blood 0.0.23 requires `ffi: Ffi {}` on the application and `provide { std.Unsafe }` around the extension service because the private entry points use `eglGetProcAddress` and `@indirect`. The [isolated snapshot test](../tests/egl_snapshot/main_tests.blood) keeps this privilege out of the shipped Cube example.
 
 - `formats()` and `modifiers(fourcc)` query EGL import support. A modifier retains its full 64-bit value and `external_only` flag. Each list is limited to 1,024 entries. These are driver capabilities. The compositor advertises its own [Wayland feedback](DMABUF.md).
 - After a successful draw, `export_dmabuf()` copies the pbuffer to a texture, waits with `glFinish`, creates a preserved EGL image and exports a single-plane snapshot through `EGL_MESA_image_dma_buf_export`. The linear `DmaBuf` owns a close-on-exec fd. Read width, height, fourcc, stride, offset and modifier via the corresponding methods before `close()` or `take_fd()`. The latter consumes the snapshot and returns an owned `std.os.Fd`. Texture row zero is at the bottom.
@@ -64,15 +64,15 @@ tests/egl.sh --release --headless --dmabuf
 tests/egl.sh --release --capture /tmp/blood-cube.png
 ```
 
-The base command checks three tests, lint, build and offscreen pixels under the default driver and requested software GLES. `--headless` uses isolated Cage with Pixman, checks a required EGL frame, the Blood fallback and four animation callbacks. `--capture` additionally needs grim and an unused output path. The demo's `--once` exits after a frame callback. `--capture` announces that frame and waits for a byte on stdin before closing. `--dmabuf` requires working driver import and export support and fails if unavailable.
+The base command checks four tests, lint, build and offscreen pixels under the default driver and requested software GLES. `--headless` uses isolated Cage with Pixman, checks a required EGL frame, the Blood fallback and four animation callbacks. `--capture` additionally needs grim and an unused output path. The demo's `--once` exits after a frame callback. `--capture` announces that frame and waits for a byte on stdin before closing. `--dmabuf` also builds and runs the separate snapshot test and fails if driver import or export is unavailable.
 
 On the development host, Blood 0.0.23 passed these release checks with runtime scrubbing. Both AMD Radeon Graphics (radeonsi, Renoir, ACO) and llvmpipe (LLVM 23.1.6) rendered the two offscreen poses. The screenshot above is a 1280×720 Cage capture of the EGL path. A separate check disabling GLVND vendor discovery produced the same captured pixels as the forced Blood fallback.
 
-The [DMA-BUF test](../examples/cube/dmabuf.blood) also passed with both drivers on this host. AMD listed 71 formats and 10 modifiers for ABGR8888 and exported an implicit layout. A separate run using `LIBGL_ALWAYS_SOFTWARE=1 ./cube-sdk/blood-cube --dmabuf` listed 76 formats and one ABGR8888 modifier with llvmpipe, which exported linear layout. Both snapshots were 320×180 ABGR8888 with stride 1,280 and offset zero. All 230,400 imported bytes matched the first readback and matched again after rendering a different pose.
+The [DMA-BUF snapshot test](../tests/egl_snapshot/main_tests.blood) also passed with both drivers on this host. AMD listed 71 formats and 10 modifiers for ABGR8888 and exported an implicit layout. A separate run with `LIBGL_ALWAYS_SOFTWARE=1` listed 76 formats and one ABGR8888 modifier with llvmpipe, which exported linear layout. Both snapshots were 320×180 ABGR8888 with stride 1,280 and offset zero. All 230,400 imported bytes matched the first readback and matched again after rendering a different pose.
 
 ## Explicit sync over a private Wayland connection
 
-The separate [GPU integration program](../tests/gpu/main.blood) runs
+The separate [GPU integration program](../tests/gpu/main_tests.blood) runs
 `tests/gpu.sh --release`. It requires the native fence extension and the
 linux-dmabuf and linux-explicit-synchronization XMLs. The test uses both
 libwayland endpoints on one thread. It renders two solid bands with

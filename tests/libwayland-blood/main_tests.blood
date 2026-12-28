@@ -71,12 +71,25 @@ priv fn measure(batch: u32) -> u64 needs { wayland.Native } {
     elapsed
 }
 
+priv fn batch_size(arg: str) -> u32 {
+    if arg == "32" { 32 } else { 1 }
+}
+
+test "batch argument selects 32 or 1" {
+    assert batch_size("32") == 32
+    assert batch_size("") == 1
+    assert batch_size("1") == 1
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let arg = std.sys.Env.arg(0) ?? ""
+    // The libwayland-blood port exposes `wayland.Native` as std.Unsafe,
+    // wayland.C and wayland.Call. This benchmark-only adapter is not shipped
+    // and no other shipped file in this repository grants std.Unsafe.
     provide { std.Unsafe, wayland.C } {
         provide { wayland.Call } {
             if arg == "--fd3" { serve(); return }
-            let elapsed = measure(if arg == "32" { 32 } else { 1 })
+            let elapsed = measure(batch_size(arg))
             std.sys.Stdio.write_out("$elapsed\n")?
         }
     }

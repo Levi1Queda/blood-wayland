@@ -14,12 +14,13 @@ xml=("$base/stable/linux-dmabuf/linux-dmabuf-v1.xml" "$base/unstable/linux-expli
 cp -r render/egl "$tmp/wlegl"
 cp -r render/dmabuf "$tmp/wldmabuf"
 cp -r tests/gpu "$tmp/gpu"
+mv "$tmp/gpu/main_tests.blood" "$tmp/gpu/main.blood"
 cd "$tmp"
 echo 'Workspace { members: ["wlgen","wlserver","wlegl","wldmabuf","gpu"] }' >workspace.blood
 blood pkg lock
 blood check
 blood lint
-blood test "$profile" wldmabuf
+blood test "$profile" wldmabuf gpu/main.blood
 blood build gpu.main "$profile" -o ./check
 mkdir -m700 runtime
 XDG_RUNTIME_DIR="$tmp/runtime" timeout 15 ./check
