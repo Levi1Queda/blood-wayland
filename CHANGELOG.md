@@ -2,7 +2,7 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
-## 0.1.4 · Desktop Ready · Unreleased
+## [0.1.4] - 2026-12-28
 
 ### Added
 
@@ -86,6 +86,7 @@ First public developer preview.
 - Tested on Fedora Linux x86-64, Blood 0.0.23, libwayland-client/server 1.26.0, wayland-protocols 1.50. See [TESTING](docs/TESTING.md).
 - API is a 0.x preview and may change between minor releases.
 
+[0.1.4]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.1

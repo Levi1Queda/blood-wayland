@@ -65,7 +65,7 @@ Blood compositor: 640x360, SHM pixels and close verified</code></pre>
 </section>
 <section id="echo">
 <h2>Desktop Ready transport measurements</h2>
-<p>The 0.1.4 development build adds a separate native transport. In nine rounds with 32 requests in flight, matched peers took 0.486 µs per checked reply for wlnative, 0.490 µs for Bloodland, 1.186 µs for C and 1.412 µs for the default SDK. The native and Bloodland ranges overlapped. Bloodland led with one request in flight. In a separate run with concurrent builds, the ribelo/bwl adapter led both batch sizes. These comparisons measure messaging only.</p>
+<p>The 0.1.4 release adds a separate native transport. In nine rounds with 32 requests in flight, matched peers took 0.486 µs per checked reply for wlnative, 0.490 µs for Bloodland, 1.186 µs for C and 1.412 µs for the default SDK. The native and Bloodland ranges overlapped. Bloodland led with one request in flight. In a separate run with concurrent builds, the ribelo/bwl adapter led both batch sizes. These comparisons measure messaging only.</p>
 <p><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/PERFORMANCE.md">All 288 samples and methodology</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/INTEROP.md">Window interoperability with bwl 8cb28ae247</a></p>
 </section>
 <section>

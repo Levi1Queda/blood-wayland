@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
 
-**0.1.4 · Desktop Ready** is an unreleased development preview of the
+**0.1.4 · Desktop Ready** is the latest development preview of the
 Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
 Open windows, handle input, build a nested compositor or generate just the
 bindings for a custom protocol. libwayland remains the default transport.

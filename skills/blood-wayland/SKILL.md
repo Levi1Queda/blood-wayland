@@ -6,7 +6,7 @@ license: MIT
 
 # Wayland development in Blood
 
-Use the project's existing SDK revision when available. The examples below target the 0.1.4 Desktop Ready development checkout. Do not invent a release tag. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
+Use the project's existing SDK revision when available. The examples below target the 0.1.4 Desktop Ready release. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
 
 ## Verify the environment
 

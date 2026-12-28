@@ -1,8 +1,7 @@
 # Moving from 0.1.3 to Desktop Ready
 
-0.1.4 is a development build. Keep your old SDK checkout and generated
-commits while evaluating it. Regenerate into a new directory. There is no
-0.1.4 tag in these instructions.
+0.1.4 is a developer preview release. Keep your old SDK checkout and generated
+commits while evaluating it. Regenerate into a new directory.
 
 1. Record the XML files, package commits, callback grants and compiler
    used by the working application. The workspace still pins 0.0.23.
