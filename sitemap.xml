@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://levi1queda.github.io/blood-wayland/</loc><lastmod>2026-12-27</lastmod></url>
-  <url><loc>https://levi1queda.github.io/blood-wayland/headless-window/</loc><lastmod>2026-12-27</lastmod></url>
-  <url><loc>https://levi1queda.github.io/blood-wayland/xml-bindings/</loc><lastmod>2026-12-27</lastmod></url>
-  <url><loc>https://levi1queda.github.io/blood-wayland/wayland-server/</loc><lastmod>2026-12-27</lastmod></url>
-  <url><loc>https://levi1queda.github.io/blood-wayland/wayland-libraries/</loc><lastmod>2026-12-27</lastmod></url>
+  <url><loc>https://levi1queda.github.io/blood-wayland/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://levi1queda.github.io/blood-wayland/headless-window/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://levi1queda.github.io/blood-wayland/xml-bindings/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://levi1queda.github.io/blood-wayland/wayland-server/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://levi1queda.github.io/blood-wayland/wayland-libraries/</loc><lastmod>2026-12-28</lastmod></url>
+  <url><loc>https://levi1queda.github.io/blood-wayland/desktop-ready/</loc><lastmod>2026-12-28</lastmod></url>
 </urlset>

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0a0a0a">
+<title>Desktop Ready · blood-wayland</title>
+<link rel="stylesheet" href="../style.css">
+<link rel="canonical" href="https://levi1queda.github.io/blood-wayland/desktop-ready/">
+</head><body><main>
+<header><a href="../">← blood-wayland</a>
+<h1>Desktop Ready</h1>
+<p>Ten applications for the 0.1.4 SDK. These captures come from isolated Wayland sessions.</p>
+<figure class="stage"><img src="../assets/desktop.png" width="1280" height="720" alt="Blood Panel above Paint and Notes inside Blood Desktop with Wpet">
+<figcaption><span>Blood Desktop + Panel + Paint + Notes + Wpet</span><a href="../assets/desktop.gif">Play recording</a></figcaption></figure></header>
+<section><h2>One window</h2>
+<p>Use <code>./bwl init hello -t app</code> and <code>./bwl -C hello build</code>. Run <code>./hello/build/app</code> on a Wayland display.</p>
+<pre><code>namespace hello
+pub fn main() fails { wlgen.Error, wlrender.Error } {
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: &quot;Hello, Blood&quot; })?
+        let dirty = true
+        while !app.closed(id) {
+            for e in app.poll(1000)? { if e is .Resize { .. } { dirty = true } }
+            if !dirty || !app.ready(id) { continue }
+            let s = app.size(id)?
+            let image = wlrender.Canvas.new(s.width,s.height)?
+            image.clear(0xff140f14)
+            image.circle(s.width/2,s.height/2,s.height/4,0xffff3045)
+            dirty = !app.present(id,image.bytes())?
+        }
+    }
+}</code></pre>
+<p>The <a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/multiwindow">Multi Window example</a> opens two windows on one connection, with double and triple buffering.</p></section>
+<section><h2>Application gallery</h2><div class="grid">
+<article class="card"><a href="../assets/paint.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/paint.png" alt="Paint running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/paint">Paint</a></h3><p>Round brushes, an eraser, damage tracking and P6 export.</p></article>
+<article class="card"><a href="../assets/notes.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/notes.png" alt="Notes running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/notes">Notes</a></h3><p>Portuguese accents, XKB compose and UTF-8 clipboard transfers.</p></article>
+<article class="card"><a href="../assets/viewer.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/viewer.png" alt="Viewer running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/viewer">Viewer</a></h3><p>P6 images, zoom, rotation and fractional scale.</p></article>
+<article class="card"><a href="../assets/cube.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/cube.png" alt="Cube running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/cube">Cube</a></h3><p>GLES on an offscreen EGL surface with SHM readback.</p></article>
+<article class="card"><a href="../assets/monitor.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/monitor.png" alt="Input Monitor running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/monitor">Input Monitor</a></h3><p>Pointer position and input counts without key history.</p></article>
+<article class="card"><a href="../assets/inspector.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/inspector.png" alt="Protocol Inspector running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/inspector">Protocol Inspector</a></h3><p>Filter the globals from a live registry.</p></article>
+<article class="card"><a href="../assets/clipboard.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/clipboard.png" alt="Clipboard running on a private display"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/clipboard">Clipboard</a></h3><p>Offer a sample or request UTF-8 text with a click.</p></article>
+<article class="card"><a href="../assets/multiwindow.png"><img class="gallery" loading="lazy" width="1280" height="720" src="../assets/multiwindow.png" alt="Two live toplevels on Blood Desktop"></a><h3><a href="https://github.com/Levi1Queda/blood-wayland/tree/main/examples/multiwindow">Multi Window</a></h3><p>One connection and independent double and triple buffering.</p></article>
+</div></section>
+<section><h2>Run the nested desktop</h2>
+<pre><code>scripts/sdk.sh /tmp/blood-demo desktop paint
+cd /tmp/blood-demo
+blood build desktop.main -o ./desk
+blood build paint.main -o ./pen
+./desk --nested --socket blood-demo</code></pre>
+<p>From another terminal, run <code>WAYLAND_DISPLAY=blood-demo /tmp/blood-demo/pen</code>. Keep the outer session environment unchanged. The compositor uses a single software output.</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/APPS.md">Controls, optional dependencies and capture recipe</a></p>
+</section><footer><a href="../">SDK home</a> · 0.1.4 developer preview · Linux x86-64</footer></main></body></html>
