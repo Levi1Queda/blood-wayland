@@ -1,0 +1,166 @@
+namespace compositor_test
+
+priv fn workspaces(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let manager = wlgen.ext_workspace_manager_v1_bind(mut c,1,1)?
+    let output = wlgen.wl_output_bind(mut c,3,3)?
+    pump(mut host,mut desk,mut c)?
+    let spaces: Vec<wlgen.Proxy> = []
+    let entered: u64 = 0
+    let attached = false
+    let done = false
+    for e in c.dispatch(100)? {
+        if wlgen.ext_workspace_manager_v1_decode_event(c,e)? is .Some(.Workspace { arg_workspace }) { spaces.push(arg_workspace) }
+        if wlgen.ext_workspace_manager_v1_decode_event(c,e)? is .Some(.Done) { done = true }
+        if wlgen.ext_workspace_group_handle_v1_decode_event(c,e)? is .Some(.WorkspaceEnter { arg_workspace }) {
+            assert spaces.contains(arg_workspace)
+            entered += 1
+        }
+        if wlgen.ext_workspace_group_handle_v1_decode_event(c,e)? is .Some(.OutputEnter { arg_output }) { attached = arg_output == output }
+    }
+    assert done && spaces.len() == 4 && entered == 4 && attached
+    let other = wlgen.ext_workspace_manager_v1_bind(mut c,1,1)?
+    wlgen.ext_workspace_handle_v1_request_activate_send(mut c,spaces[2])?
+    wlgen.ext_workspace_manager_v1_request_commit_send(mut c,other)?
+    pump(mut host,mut desk,mut c)?
+    let _ = c.dispatch(100)?
+    assert desk.workspace() == 0
+    wlgen.ext_workspace_manager_v1_request_commit_send(mut c,manager)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.workspace() == 2 && desk.scene().is_empty()
+    let active = false
+    let batches: u64 = 0
+    for e in c.dispatch(100)? {
+        if e.source == spaces[2] && wlgen.ext_workspace_handle_v1_decode_event(c,e)? is .Some(.State { arg_state: .Entry_active }) { active = true }
+        if wlgen.ext_workspace_manager_v1_decode_event(c,e)? is .Some(.Done) { batches += 1 }
+    }
+    assert active && batches == 2
+    wlgen.ext_workspace_manager_v1_request_stop_send(mut c,manager)?
+    pump(mut host,mut desk,mut c)?
+    let finished = false
+    for e in c.dispatch(100)? {
+        if wlgen.ext_workspace_manager_v1_decode_event(c,e)? is .Some(.Finished) { finished = true }
+    }
+    assert finished
+    desk.switch_to(0)
+    desk.refresh(mut host)?
+    for e in c.dispatch(100)? {
+        assert e.source != manager && !spaces.contains(e.source)
+    }
+}
+
+priv fn hints(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let tags = wlgen.xdg_toplevel_tag_manager_v1_bind(mut c,1,1)?
+    wlgen.xdg_toplevel_tag_manager_v1_request_set_toplevel_tag_send(mut c,tags,win.top,"compose")?
+    wlgen.xdg_toplevel_tag_manager_v1_request_set_toplevel_description_send(mut c,tags,win.top,"Write mail")?
+    wlgen.xdg_toplevel_tag_manager_v1_request_destroy_send(mut c,tags)?
+    let parent = wlgen.wl_compositor_request_create_surface_construct(mut c,win.comp)?
+    let xdg = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,win.base,parent)?
+    let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,xdg)?
+    wlgen.xdg_toplevel_request_set_parent_send(mut c,win.top,.Some(top))?
+    let wm = wlgen.xdg_wm_dialog_v1_bind(mut c,1,1)?
+    let dialog = wlgen.xdg_wm_dialog_v1_request_get_xdg_dialog_construct(mut c,wm,win.top)?
+    wlgen.xdg_wm_dialog_v1_request_destroy_send(mut c,wm)?
+    wlgen.xdg_dialog_v1_request_set_modal_send(mut c,dialog)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.tag(win.id)? == "compose" && desk.description(win.id)? == "Write mail"
+    assert desk.modal(win.id)?
+    wlgen.xdg_dialog_v1_request_unset_modal_send(mut c,dialog)?
+    pump(mut host,mut desk,mut c)?
+    assert !desk.modal(win.id)? && desk.dialog_parent(win.id)?.is_some()
+    wlgen.xdg_dialog_v1_request_destroy_send(mut c,dialog)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.dialog_parent(win.id)?.is_none()
+}
+
+priv fn extensions() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 12, height: 8 },wlcompositor.Policy { workspaces: true, foreign_toplevels: true, gestures: true },wlcompositor.Limits { resources: 24 })?
+    let socket = host.listen_auto()?
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let win = open_window(mut host,mut desk,mut c,33)?
+    hints(mut host,mut desk,mut c,win)?
+    // Each binding consumes one list and one server-created window handle.
+    let greedy = wlgen.Connection.open_named(socket)?
+    defer greedy.close()
+    connect(mut host,mut desk,mut greedy)?
+    for i in 0..13u32 {
+        let _ = wlgen.ext_foreign_toplevel_list_v1_bind(mut greedy,1,1)?
+    }
+    pump(mut host,mut desk,mut greedy)?
+    assert desk.rejections() == 1 && host.alive(win.id)
+    let observer = wlgen.Connection.open_named(socket)?
+    defer observer.close()
+    connect(mut host,mut desk,mut observer)?
+    workspaces(mut host,mut desk,mut observer)?
+    let list = wlgen.ext_foreign_toplevel_list_v1_bind(mut observer,1,1)?
+    pump(mut host,mut desk,mut observer)?
+    let handles: Vec<wlgen.Proxy> = []
+    let identifier = ""
+    let titled = false
+    let done = false
+    for e in observer.dispatch(100)? {
+        if wlgen.ext_foreign_toplevel_list_v1_decode_event(observer,e)? is .Some(.Toplevel { arg_toplevel }) { handles.push(arg_toplevel) }
+        if wlgen.ext_foreign_toplevel_handle_v1_decode_event(observer,e)? is .Some(req) {
+            assert e.source == handles[0]
+            match req {
+                .Identifier { arg_identifier } => identifier = arg_identifier.clone()
+                .Title { arg_title } => titled = arg_title == "Window 33"
+                .Done => done = titled && !identifier.is_empty()
+                _ => ()
+            }
+        }
+    }
+    assert handles.len() == 1 && done
+    let second = wlgen.ext_foreign_toplevel_list_v1_bind(mut observer,1,1)?
+    pump(mut host,mut desk,mut observer)?
+    let same = false
+    for e in observer.dispatch(100)? {
+        if wlgen.ext_foreign_toplevel_handle_v1_decode_event(observer,e)? is .Some(.Identifier { arg_identifier }) {
+            same = arg_identifier == identifier && e.source != handles[0]
+            wlgen.ext_foreign_toplevel_handle_v1_request_destroy_send(mut observer,e.source)?
+        }
+    }
+    assert same
+    wlgen.ext_foreign_toplevel_list_v1_request_stop_send(mut observer,list)?
+    pump(mut host,mut desk,mut observer)?
+    let finished = false
+    for e in observer.dispatch(100)? {
+        if wlgen.ext_foreign_toplevel_list_v1_decode_event(observer,e)? is .Some(.Finished) { finished = true }
+    }
+    assert finished
+    wlgen.xdg_toplevel_request_set_app_id_send(mut c,win.top,"mail")?
+    pump(mut host,mut desk,mut c)?
+    let app = false
+    for e in observer.dispatch(100)? {
+        assert e.source != second
+        if wlgen.ext_foreign_toplevel_handle_v1_decode_event(observer,e)? is .Some(.AppId { arg_app_id }) { app = arg_app_id == "mail" }
+    }
+    assert app
+    wlgen.wl_surface_request_attach_send(mut c,win.surface,.None,0,0)?
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    pump(mut host,mut desk,mut c)?
+    let closed = false
+    for e in observer.dispatch(100)? {
+        if wlgen.ext_foreign_toplevel_handle_v1_decode_event(observer,e)? is .Some(.Closed) { closed = e.source == handles[0] }
+    }
+    assert closed && desk.rejections() == 1
+    let wm = wlgen.xdg_wm_dialog_v1_bind(mut c,1,1)?
+    let _ = wlgen.xdg_wm_dialog_v1_request_get_xdg_dialog_construct(mut c,wm,win.top)?
+    let _ = wlgen.xdg_wm_dialog_v1_request_get_xdg_dialog_construct(mut c,wm,win.top)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.rejections() == 2 && desk.client_count() == 1 && !host.is_failed()
+}
+
+priv fn restricted() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output {},wlcompositor.Policy { tags: false, dialogs: false })?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    pump(mut host,mut desk,mut c)?
+    desk.dispatch(mut host,100)?
+    let _ = c.dispatch(100)?
+    assert c.globals().len() == 8
+}

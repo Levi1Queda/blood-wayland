@@ -1,0 +1,160 @@
+namespace compositor_test
+
+priv const UTF8: str = "text/plain;charset=utf-8"
+
+priv struct Data {
+    manager: wlgen.Proxy
+    device: wlgen.Proxy
+    keyboard: wlgen.Proxy
+    foreign: wlgen.Proxy
+}
+
+priv fn bind_data(mut c: wlgen.Connection) -> Data needs { wlgen.Native } fails { wlgen.Error } {
+    let seat = wlgen.wl_seat_bind(mut c,5,5)?
+    let other = wlgen.wl_seat_bind(mut c,5,5)?
+    let manager = wlgen.wl_data_device_manager_bind(mut c,1,1)?
+    let device = wlgen.wl_data_device_manager_request_get_data_device_construct(mut c,manager,seat)?
+    let keyboard = wlgen.wl_seat_request_get_keyboard_construct(mut c,seat)?
+    let foreign = wlgen.wl_seat_request_get_keyboard_construct(mut c,other)?
+    Data { manager, device, keyboard, foreign }
+}
+
+priv fn source(mut c: wlgen.Connection, data: Data) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
+    let id = wlgen.wl_data_device_manager_request_create_data_source_construct(mut c,data.manager)?
+    wlgen.wl_data_source_request_offer_send(mut c,id,UTF8.clone())?
+    wlgen.wl_data_source_request_offer_send(mut c,id,"text/plain")?
+    id
+}
+
+priv struct Messages {
+    serial: u32 = 0
+    foreign: u32 = 0
+    empty: bool = false
+    selection: Option<wlgen.Proxy> = .None
+    cancelled: bool = false
+}
+
+priv fn events(mut c: wlgen.Connection, data: Data) -> Messages needs { wlgen.Native } fails { wlgen.Error } {
+    let m = Messages {}
+    let offer: Option<wlgen.Proxy> = .None
+    let types: Vec<str> = []
+    for e in c.dispatch(0)? {
+        match wlgen.wl_keyboard_decode_event(c,e)? {
+            .Some(.Keymap { arg_fd, .. }) => c.close_fd(arg_fd)?
+            .Some(.Enter { arg_serial, .. }) => {
+                if e.source == data.keyboard { m.serial = arg_serial }
+                if e.source == data.foreign { m.foreign = arg_serial }
+            }
+            .Some(.Key { arg_serial, .. }) if e.source == data.keyboard => m.serial = arg_serial
+            _ => ()
+        }
+        if wlgen.wl_data_source_decode_event(c,e)? is .Some(.Cancelled) { m.cancelled = true }
+        if wlgen.wl_data_offer_decode_event(c,e)? is .Some(.Offer { arg_mime_type }) {
+            assert offer == .Some(e.source)
+            types.push(arg_mime_type.clone())
+        }
+        match wlgen.wl_data_device_decode_event(c,e)? {
+            .Some(.DataOffer { arg_id }) => offer = .Some(arg_id)
+            .Some(.Selection { arg_id: .Some(id) }) => {
+                assert offer == .Some(id) && types == [UTF8,"text/plain"]
+                m.selection = .Some(id)
+            }
+            .Some(.Selection { arg_id: .None }) => m.empty = true
+            _ => ()
+        }
+    }
+    m
+}
+
+// Even rejected receive requests transfer their fd to the compositor.
+// Repeat under a 64-fd ceiling and check that no send event is forwarded.
+priv fn denied(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, offer: wlgen.Proxy, mime: str) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    for _ in 0..70 {
+        let (reader,fd) = c.pipe()?
+        wlgen.wl_data_offer_request_receive_send(mut c,offer,mime.clone(),fd)?
+        c.close_fd(fd)?
+        pump(mut host,mut desk,mut c)?
+        let bytes: [u8; 1] = [0; 1]
+        assert c.read_pipe(reader,mut bytes)? == .Some(0u64)
+        c.close_fd(reader)?
+    }
+}
+
+priv fn clipboard(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, mut other: wlgen.Connection, first: wlserver.Resource, second: wlserver.Resource) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let a = bind_data(mut c)?
+    let b = bind_data(mut other)?
+    pump(mut host,mut desk,mut c)?
+    pump(mut host,mut desk,mut other)?
+    let start = events(mut c,a)?
+    assert start.empty && start.serial != 0 && start.foreign != 0
+    let background = events(mut other,b)?
+    assert !background.empty && background.selection.is_none() && background.serial == 0
+
+    let owned = source(mut c,a)?
+    wlgen.wl_data_device_request_set_selection_send(mut c,a.device,.Some(owned),start.foreign)?
+    pump(mut host,mut desk,mut c)?
+    assert events(mut c,a)?.selection.is_none()
+    wlgen.wl_data_device_request_set_selection_send(mut c,a.device,.Some(owned),start.serial)?
+    pump(mut host,mut desk,mut c)?
+    let .Some(previous) = events(mut c,a)?.selection else { fail wlgen.Error.Protocol }
+    assert other.dispatch(0)?.is_empty()
+
+    desk.focus(mut host,.Some(second))?
+    host.flush()
+    let focused = events(mut other,b)?
+    let .Some(offer) = focused.selection else { fail wlgen.Error.Protocol }
+    assert focused.serial != 0
+    let _ = events(mut c,a)?
+    // Replaying a serial while unfocused cannot clear an active selection.
+    wlgen.wl_data_device_request_set_selection_send(mut c,a.device,.None,start.serial)?
+    pump(mut host,mut desk,mut c)?
+    assert other.dispatch(0)?.is_empty()
+    denied(mut host,mut desk,mut c,previous,UTF8)?
+    denied(mut host,mut desk,mut other,offer,"text/html")?
+    assert c.dispatch(0)?.is_empty()
+
+    let (sink,writer) = other.pipe()?
+    wlgen.wl_data_offer_request_receive_send(mut other,offer,UTF8.clone(),writer)?
+    other.close_fd(writer)?
+    wlgen.wl_data_offer_request_destroy_send(mut other,offer)?
+    pump(mut host,mut desk,mut other)?
+    let batch = c.dispatch(100)?
+    assert batch.len() == 1 && batch[0].source == owned
+    let .Some(.Send { arg_mime_type, arg_fd }) = wlgen.wl_data_source_decode_event(c,batch[0])? else { fail wlgen.Error.Protocol }
+    assert arg_mime_type == UTF8
+    assert c.write_pipe(arg_fd,[66u8,108,111,111,100])? == 5
+    c.close_fd(arg_fd)?
+    let bytes: [u8; 5] = [0; 5]
+    assert other.read_pipe(sink,mut bytes)? == .Some(5u64)
+    assert bytes[0] == 66 && bytes[1] == 108 && bytes[2] == 111 && bytes[3] == 111 && bytes[4] == 100
+    assert other.read_pipe(sink,mut bytes)? == .Some(0u64)
+    other.close_fd(sink)?
+
+    let replacement = source(mut other,b)?
+    wlgen.wl_data_device_request_set_selection_send(mut other,b.device,.Some(replacement),focused.serial)?
+    pump(mut host,mut desk,mut other)?
+    assert events(mut c,a)?.cancelled && events(mut other,b)?.selection.is_some()
+    desk.key(mut host,30,true)?
+    host.flush()
+    let key = events(mut other,b)?.serial
+    assert key != 0
+    wlgen.wl_data_device_request_set_selection_send(mut other,b.device,.None,key)?
+    pump(mut host,mut desk,mut other)?
+    let clear = events(mut other,b)?
+    assert clear.cancelled && clear.empty
+    desk.key(mut host,30,false)?
+    desk.focus(mut host,.Some(first))?
+    host.flush()
+    let current = events(mut c,a)?
+    assert current.empty && current.serial != start.serial
+    let fresh = source(mut c,a)?
+    wlgen.wl_data_device_request_set_selection_send(mut c,a.device,.Some(fresh),start.serial)?
+    pump(mut host,mut desk,mut c)?
+    assert events(mut c,a)?.selection.is_none()
+    wlgen.wl_data_device_request_set_selection_send(mut c,a.device,.Some(fresh),current.serial)?
+    pump(mut host,mut desk,mut c)?
+    assert events(mut c,a)?.selection.is_some()
+    wlgen.wl_data_source_request_destroy_send(mut c,fresh)?
+    pump(mut host,mut desk,mut c)?
+    assert events(mut c,a)?.empty
+}

@@ -1,34 +1,77 @@
 namespace scan
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    if (std.sys.Env.arg(0) ?? "") == "--catalog" {
-        let files: Vec<str> = []
-        while std.sys.Env.arg(files.len()+1) is .Some(path) {
-            files.push(std.sys.Fs.read_text(path)?)
-        }
-        match try catalog(files) {
-            .Ok(output) => { std.sys.Stdio.write_out(output)?; return 0 }
-            .Err(err) => { std.sys.Stdio.eprintln("catalog: ${err.reason}"); return 1 }
-        }
+priv const USAGE: str = "usage: wl-scan [--raw|--client|--server] [--interface NAME] FILE.xml\n       wl-scan --catalog|--describe|--validate [--interface NAME] FILE.xml ...\n       wl-scan --compare OLD.xml NEW.xml"
+
+priv fn diagnostic(path: str, xml: str, error: Invalid) -> str {
+    let line: u64 = 1
+    let column: u64 = 1
+    let cr = false
+    for c in xml[..std.num.min(error.offset,xml.len())].chars() {
+        if c == 13 || (c == 10 && !cr) { line += 1; column = 1 }
+        else if c != 10 { column += 1 }
+        cr = c == 13
     }
-    let mode: Mode = match std.sys.Env.arg(0) ?? "" {
+    "$path:$line:$column: ${error.reason} (byte ${error.offset})"
+}
+
+priv fn execute(files: Vec<str>, action: str, roots: Vec<str>) -> Comparison fails { Invalid } {
+    if roots.is_empty() && (action == "" || action == "--raw") { return Comparison { text: generate(files[0])? } }
+    if action == "--catalog" && roots.is_empty() { return Comparison { text: catalog(files)? } }
+    let docs = parse_all(files,action == "--catalog" || action == "--validate")?
+    if action == "--compare" { return compare(docs[0],docs[1])? }
+    if action == "--catalog" || action == "--validate" {
+        let output = index(docs,roots)?
+        return Comparison { text: if action == "--validate" { "Validated ${docs.len()} XML file(s)\n" } else { output.clone() } }
+    }
+    let keep = selection(docs,roots)?
+    if action == "--describe" { return Comparison { text: "${describe(docs,keep)}\n" } }
+    let mode: Mode = match action {
         "--client" => .Client
         "--server" => .Server
         _ => .Raw
     }
-    let index: u64 = if mode is .Raw { 0 } else { 1 }
-    let .Some(file) = std.sys.Env.arg(index) else {
-        std.sys.Stdio.eprintln("usage: wl-scan [--client|--server] protocol.xml > bindings.blood\n       wl-scan --catalog protocol.xml ... > catalog.blood")
+    Comparison { text: render(docs[0].items,docs[0].license,mode,keep)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let action = ""
+    let roots: Vec<str> = []
+    let paths: Vec<str> = []
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(arg) {
+        i += 1
+        match arg {
+            "--help" | "-h" => { std.sys.Stdio.write_out("$USAGE\n")?; return 0 }
+            "--interface" => {
+                let .Some(name) = std.sys.Env.arg(i) else { std.sys.Stdio.eprintln(USAGE); return 2 }
+                roots.push(name.clone())
+                i += 1
+            }
+            "--raw" | "--client" | "--server" | "--catalog" | "--validate" | "--describe" | "--compare" => {
+                if !action.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2 }
+                action = arg.clone()
+            }
+            _ => {
+                if arg.starts_with("-") { std.sys.Stdio.eprintln(USAGE); return 2 }
+                paths.push(arg.clone())
+            }
+        }
+    }
+    let multi = action == "--catalog" || action == "--describe" || action == "--validate"
+    if paths.is_empty() || (if action == "--compare" { paths.len() != 2 || !roots.is_empty() } else { !multi && paths.len() != 1 }) {
+        std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    if std.sys.Env.arg(index + 1) is .Some(_) {
-        std.sys.Stdio.eprintln("expected one XML path")
-        return 2
+    let files: Vec<str> = []
+    for path in paths {
+        let xml = std.sys.Fs.read_text(path) catch { _ => {
+            std.sys.Stdio.eprintln("$path:1:1: cannot read UTF-8 XML")
+            return 1
+        } }
+        files.push(move xml)
     }
-    let xml = std.sys.Fs.read_text(file)?
-    let result = if mode is .Raw { try generate(xml) } else { try emit(xml,mode) }
-    match result {
-        .Ok(output) => { std.sys.Stdio.write_out(output)?; return 0 }
-        .Err(err) => { std.sys.Stdio.eprintln("$file:${err.offset}: ${err.reason}"); return 1 }
+    match try execute(files,action,roots) {
+        .Ok(report) => { std.sys.Stdio.write_out(report.text)?; if report.breaking { 3 } else { 0 } }
+        .Err(err) => { std.sys.Stdio.eprintln(diagnostic(paths[err.source],files[err.source],err)); 1 }
     }
 }

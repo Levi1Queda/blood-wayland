@@ -1,0 +1,9 @@
+Package {
+    name: "panel"
+    entry: "panel.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlrender" }
+    ]
+}

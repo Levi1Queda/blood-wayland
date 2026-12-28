@@ -1,0 +1,82 @@
+namespace panel
+
+priv fn draw(size: wlwindow.Size, layer: bool, seconds: u64, spaces: wlwindow.Workspaces) -> wlrender.Canvas fails { wlrender.Error } {
+    let image = wlrender.Canvas.new(size.width,size.height)?
+    let y = size.height/2
+    image.clear(0xff0f0d11)
+    image.fill(0,size.height-2,size.width,2,0xffed2447)
+    image.circle(24,y,8,0xfffc2343)
+    image.text(44,y-7,"BLOOD",2,0xfff5f2f4)
+    if size.width > 680 {
+        image.text(144,y-7,if layer { "LAYER SHELL" } else { "XDG SHELL" },2,0xffe05668)
+        if spaces.items().is_empty() { image.text(size.width/2-78,y-7,"DESKTOP READY",2,0xffe3dddd) }
+        for i in 0..std.num.min(4u64,spaces.items().len()) {
+            let left = size.width/2-80+40*i.to_i32()
+            if spaces.items()[i].active { image.fill(left,y-14,36,28,0xffdf183c) }
+            image.text(left+12,y-7,"${i+1}",2,0xfff6f2f4)
+        }
+    }
+    if size.width > 300 {
+        let min = seconds/60
+        let sec = seconds%60
+        image.text(size.width-160,y-7,"UP $min M $sec S",2,0xffd8d5d5)
+    }
+    image
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Blood Panel", app_id: "blood-panel", panel: true, width: 840, height: 44 })?
+        let spaces = wlwindow.Workspaces.open(mut app.connection)?
+        let pointer: i32 = -1
+        let requested = false
+        let start = std.perf.now_ns()
+        let dirty = true
+        app.after(1,1000)?
+        while !app.closed(id) {
+            for e in app.poll(1000)? {
+                match e {
+                    .Pointer { px, .. } => pointer = px.to_i32()
+                    .Button { button: 272, down: true, .. } => {
+                        let width = app.size(id)?.width
+                        let x = pointer-width/2+80
+                        if width > 680 && x >= 0 && x < 160 { let _ = spaces.activate(mut app.connection,(x/40).to_u64())? }
+                    }
+                    .Other(raw) => {
+                        if spaces.handle(mut app.connection,raw)? {
+                            dirty = true
+                            if mode == "--test-switch" {
+                                assert spaces.items().len() == 4
+                                if requested {
+                                    assert spaces.items()[2].active && !spaces.items()[0].active
+                                    std.sys.Stdio.write_out("workspace 3 active\n")?
+                                    return
+                                }
+                                assert spaces.activate(mut app.connection,2)?
+                                requested = true
+                            }
+                        }
+                    }
+                    .Resize { .. } => dirty = true
+                    .Timer { .. } => { dirty = true; app.after(1,1000)? }
+                    .Frame { .. } if mode == "--capture" || mode == "--once" => {
+                        std.sys.Stdio.write_out("panel layer=${app.is_panel(id)?}\n")?
+                        if mode == "--capture" {
+                            let bytes = std.bytes.Bytes.new()
+                            let _ = std.sys.Stdio.read_in(mut bytes)?
+                        }
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            if dirty && app.ready(id) {
+                let image = draw(app.size(id)?,app.is_panel(id)?,(std.perf.now_ns()-start)/1000000000,spaces)?
+                dirty = !app.present(id,image.bytes())?
+            }
+        }
+    }
+}

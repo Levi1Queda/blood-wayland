@@ -1,0 +1,169 @@
+namespace monitor
+
+// No history, key values, typed text or device identifiers are kept.
+@derive(Copy)
+priv struct Activity {
+    focus: bool = false
+    pointer: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    left: bool = false
+    right: bool = false
+    middle: bool = false
+    clicks: u64 = 0
+    scrolls: u64 = 0
+    keys: u64 = 0
+}
+
+priv fn update(mut a: Activity, id: u64, e: wlwindow.Event) -> bool {
+    match e {
+        .Resize { .. } => return true
+        .Pointer { id: target, px, py, .. } if id == target => {
+            a.pointer = true
+            a.x = std.num.clamp(px,-1000000.0,1000000.0).to_i32()
+            a.y = std.num.clamp(py,-1000000.0,1000000.0).to_i32()
+        }
+        .Button { id: target, button, down, .. } if id == target => {
+            if down { a.clicks += 1 }
+            if button == 272 { a.left = down }
+            if button == 273 { a.right = down }
+            if button == 274 { a.middle = down }
+        }
+        .Key { id: target, down: true, .. } if id == target => a.keys += 1
+        .Scroll { id: target, .. } if id == target => a.scrolls += 1
+        .Focus { id: target, entered, .. } if id == target => a.focus = entered
+        _ => return false
+    }
+    true
+}
+
+priv const RED: u32 = 0xffff3649
+priv const WHITE: u32 = 0xfff7f5f6
+priv const GREY: u32 = 0xffa6a1aa
+priv const GRID: u32 = 0xff302c34
+priv const DARK: u32 = 0xff17151b
+
+priv fn mouse(mut c: wlrender.Canvas, x: i32, y: i32, r: i32, a: Activity) {
+    let line = std.num.max(2i32,r/14)
+    let dy = r/2
+    // Draw the two round caps and the center as one outlined shape.
+    for i in 0..2i32 {
+        let radius = r-i*line
+        let color = if i == 0 { RED } else { DARK }
+        c.circle(x,y-dy,radius,color)
+        c.circle(x,y+dy,radius,color)
+        c.fill(x-radius,y-dy,2*radius+1,dy*2,color)
+    }
+    c.fill(x-r,y,r*2,line,RED)
+    c.fill(x-line/2,y-dy-r,line,r+dy,RED)
+    c.fill(x-line*2,y-r,line*4,r*2/3,if a.middle { WHITE } else { RED })
+    if a.left { c.circle(x-r/2,y-dy,r/4,WHITE) }
+    if a.right { c.circle(x+r/2,y-dy,r/4,WHITE) }
+}
+
+priv fn count(mut c: wlrender.Canvas, x: i32, y: i32, w: i32, h: i32, label: str, value: u64, font: i32) {
+    c.fill(x,y,w,h,DARK)
+    c.fill(x,y,font*2,h,if value > 0 { RED } else { GRID })
+    c.text(x+9*font,y+(h-7*font)/2,label,font,GREY)
+    let n = if value > 9999 { "9999+" } else { "$value" }
+    let size = if w >= (n.len().to_i32()*12+65)*font { font*2 } else { font }
+    c.text(x+w-8*font-6*size*n.len().to_i32(),y+(h-7*size)/2,n,size,WHITE)
+}
+
+priv fn draw(mut c: wlrender.Canvas, a: Activity) {
+    let w = c.width()
+    let h = c.height()
+    c.clear(0xff0c0b0f)
+    let f = std.num.clamp(std.num.min(w/270,h/164),1i32,6i32)
+    let pad = std.num.max(8*f,w/24)
+    if h < 130 || w < 250 {
+        c.text(8,8,"INPUT",1,RED)
+        c.text(8,24,"KEYS ${a.keys}",1,WHITE)
+        c.text(8,40,"CLICKS ${a.clicks}",1,WHITE)
+        return
+    }
+    let y = 2*pad+14*f
+    let height = h-y-pad-18*f
+    if height < 64*f { c.text(pad,pad,"INPUT MONITOR",f,WHITE); return }
+    let left = (w-3*pad)*53/100
+    let x = 2*pad+left
+    let width = w-x-pad
+    c.fill(pad,pad,4*f,14*f,RED)
+    c.text(pad+11*f,pad,"INPUT",2*f,WHITE)
+    c.text(pad+82*f,pad,"MONITOR",2*f,RED)
+    let status = if a.focus { "FOCUSED" } else { "STANDBY" }
+    c.circle(w-pad-50*f,pad+7*f,3*f,if a.focus { RED } else { GREY })
+    c.text(w-pad-42*f,pad+4*f,status,f,WHITE)
+    c.fill(pad,y,left,height,DARK)
+    let step = f*12
+    for i in 1..left/step {
+        for j in 1..height/step { c.fill(pad+i*step,y+j*step,f,f,GRID) }
+    }
+    let cx = pad+left/2
+    let cy = y+height/2
+    mouse(mut c,cx,cy,std.num.min(height/5,left/4),a)
+    if a.pointer {
+        let px = pad+(std.num.clamp(a.x,0i32,w-1)*left)/w
+        let py = y+(std.num.clamp(a.y,0i32,h-1)*height)/h
+        c.fill(pad,py,left,1,RED)
+        c.fill(px,y,1,height,RED)
+        c.circle(px,py,f*3,WHITE)
+    }
+    let slot = height/3
+    count(mut c,x,y,width,slot-4*f,"CLICKS",a.clicks,f)
+    count(mut c,x,y+slot+2*f,width,slot-4*f,"SCROLL",a.scrolls,f)
+    count(mut c,x,y+slot*2+4*f,width,height-slot*2-4*f,"KEYS",a.keys,f)
+    let footer = h-pad-7*f
+    c.text(pad,footer,if a.pointer { "X ${a.x}   Y ${a.y}" } else { "MOVE POINTER" },f,GREY)
+    c.text(w-pad-96*f,footer,"KEY CODES HIDDEN",f,GREY)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let args = std.os.args()
+    let capture = args.contains("--capture")
+    let once = args.contains("--once") || capture
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Input monitor", app_id: "blood.monitor", width: 640, height: 400 })?
+        let state = Activity {}
+        let image = wlrender.Canvas.new(1,1)?
+        let dirty = true
+        let start = std.perf.now_ns()
+        while !app.closed(id) {
+            if once && std.perf.now_ns()-start > 5000000000 { fail wlgen.Error.Timeout }
+            for e in app.poll(500)? {
+                if once && e is .Frame { .. } {
+                    std.sys.Stdio.write_out("frame ${image.width()}x${image.height()} input monitor\n")?
+                    if capture {
+                        let ack = std.bytes.Bytes.new()
+                        let _ = std.sys.Stdio.read_in(mut ack)?
+                    }
+                    return
+                }
+                if update(mut state,id,e) { dirty = true }
+            }
+            if dirty && app.ready(id) {
+                let size = app.size(id)?
+                if image.width() != size.width || image.height() != size.height {
+                    image = wlrender.Canvas.new(size.width,size.height)?
+                }
+                draw(mut image,state)
+                dirty = !app.present(id,image.bytes())?
+            }
+        }
+        if once { fail wlgen.Error.Closed }
+    }
+}
+
+test "the monitor counts presses only inside its window" {
+    let a = Activity {}
+    assert !update(mut a,1,.Key { id: 2, key: 30, down: true, serial: 1 })
+    assert update(mut a,1,.Key { id: 1, key: 30, down: true, serial: 2 })
+    assert !update(mut a,1,.Key { id: 1, key: 30, down: false, serial: 3 })
+    assert a.keys == 1
+    assert update(mut a,1,.Pointer { id: 1, x: 2.0, y: 3.0, px: 4.0, py: 6.0 })
+    assert update(mut a,1,.Button { id: 1, button: 272, down: true, serial: 4 })
+    assert update(mut a,1,.Scroll { id: 1, axis: 0, value: -1.0 })
+    assert a.x == 4 && a.y == 6 && a.clicks == 1 && a.left && a.scrolls == 1
+}

@@ -1,0 +1,219 @@
+namespace wiretest
+
+priv extern service Sys {
+    fn poll(mut fds: std.os.PollBatch, count: u64, timeout: i32) -> i32 = "poll"
+    fn create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    fn read(fd: i32, @ptr mut data: [u8], n: u64, at: u64) -> i64 = "pread"
+    fn write(fd: i32, @ptr data: [u8], n: u64, at: u64) -> i64 = "pwrite"
+    fn close(fd: i32) -> i32 = "close"
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl"
+    fn option(fd: i32, level: i32, key: i32, @ptr data: [i32], size: u32) -> i32 = "setsockopt"
+    fn send(fd: i32, @ptr data: [u8], size: u64, flags: i32) -> i64 = "send"
+    fn pair(family: i32, kind: i32, protocol: i32, @ptr mut pair: [i32]) -> i32 = "socketpair"
+}
+
+priv fn file(mut c: wlnative.Connection, bytes: [u8]) -> wlnative.Descriptor needs { Sys, wlnative.Native } fails { wlnative.Error } {
+    let fd = Sys.create(c"native-test",1)
+    assert fd >= 0 && Sys.write(fd,bytes,bytes.len(),0) == bytes.len().to_i64()
+    c.adopt_fd(std.os.from_raw(fd))?
+}
+
+priv fn verify_file(mut c: wlnative.Connection, handle: wlnative.Descriptor, expected: Vec<u8>) needs { Sys, wlnative.Native } fails { wlnative.Error } {
+    let fd = std.os.into_raw(c.take_fd(handle)?)
+    defer { let _ = Sys.close(fd) }
+    assert Sys.fcntl(fd,1,0) == 1
+    let data = Vec.filled(expected.len(),0u8)
+    assert Sys.read(fd,mut data,expected.len(),0) == data.len().to_i64()
+    assert data == expected
+    let stale = try c.close_fd(handle)
+    assert stale is .Err(.Closed)
+}
+
+priv fn next(mut c: wlnative.Connection) -> wlnative.Frame needs { wlnative.Native } fails { wlnative.Error } {
+    let .Some(frame) = c.dispatch(2000)? else { fail wlnative.Error.Protocol }
+    move frame
+}
+
+priv fn created(frame: wlnative.Frame, index: u64 = 0) -> wlnative.Object fails { wlnative.Error } {
+    let .New(obj) = frame.args[index] else { fail wlnative.Error.Protocol }
+    obj
+}
+
+priv fn check_delete(mut c: wlnative.Connection, old: wlnative.Object) needs { wlnative.Native } fails { wlnative.Error } {
+    let ack = next(mut c)?
+    assert ack.source == c.display() && ack.opcode == wlnative.wl_display_event_delete_id_opcode
+    assert ack.args[0] == wlnative.Value.Uint(old.id) && !c.alive(old)
+}
+
+priv fn discovery(mut c: wlnative.Connection) -> wlnative.Object needs { wlnative.Native } fails { wlnative.Error } {
+    let display = c.display()
+    let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+    let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    let global = next(mut c)?
+    assert global.source == registry && global.opcode == wlnative.wl_registry_event_global_opcode
+    let done = next(mut c)?
+    assert done.source == sync && !c.alive(sync)
+    check_delete(mut c,sync)?
+    registry
+}
+
+// Existing tests/echo-server.c verifies the request sequence independently.
+priv fn client(fd: i32, advertised: str, limit: str) needs { wlnative.Native, Sys } fails { wlnative.Error } {
+    let c = wlnative.Connection.open_fd(std.os.from_raw(fd),.Client)?
+    defer c.close()
+    if advertised == "0" {
+        let start = std.perf.now_ns()
+        assert c.dispatch(15)?.is_none()
+        assert std.perf.now_ns()-start >= 14000000
+        return
+    }
+    let registry = discovery(mut c)?
+    let globals = c.globals(registry)?
+    assert globals.len() == 1 && globals[0].name == "demo_echo_v1"
+    let ceiling = if limit == "2" { 2u32 } else { 1u32 }
+    let obj = c.bind(registry,globals[0].id,globals[0].name,ceiling)?
+    assert obj.version == std.num.min(ceiling,globals[0].version)
+    if limit == "0" {
+        let error = next(mut c)?
+        assert error.source == c.display() && error.opcode == wlnative.wl_display_event_error_opcode
+        assert error.args[0] == wlnative.Value.Object(obj) && error.args[1] == wlnative.Value.Uint(37)
+        assert error.args[2] == wlnative.Value.Text("test rejection")
+        let closed = try c.dispatch(0)
+        assert closed is .Err(.Closed)
+        return
+    }
+    let clear = try c.send(obj,wlnative.demo_echo_v1_request_clear_opcode,[])
+    if obj.version == 1 { assert clear is .Err(.Version) } else { assert clear.is_ok() }
+    c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(1),.Text("água 🌊")])?
+    c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(2),.Text("segunda")])?
+    if obj.version == 2 {
+        let bytes: Vec<u8> = [0,42,255,0,7]
+        let handle = file(mut c,bytes)?
+        c.send(obj,wlnative.demo_echo_v1_request_transfer_opcode,[.Object(obj),.Array(bytes),.Fd(handle)])?
+        c.close_fd(handle)?
+    }
+    for i in 0..2 {
+        let reply = next(mut c)?
+        assert reply.source == obj && reply.opcode == wlnative.demo_echo_v1_event_reply_opcode
+        assert reply.args[0] == wlnative.Value.Uint((i+1).to_u32())
+        assert reply.args[1] == wlnative.Value.Text(if i == 0 { "água 🌊" } else { "segunda" })
+    }
+    let gone = next(mut c)?
+    assert gone.source == registry && gone.opcode == wlnative.wl_registry_event_global_remove_opcode
+    assert c.globals(registry)?.is_empty()
+    if obj.version == 2 {
+        let transfer = next(mut c)?
+        assert transfer.source == obj && transfer.opcode == wlnative.demo_echo_v1_event_transferred_opcode
+        assert transfer.args[0] == wlnative.Value.Object(obj)
+        assert transfer.args[1] == wlnative.Value.Array([0,42,255,0,7])
+        let .Fd(received) = transfer.args[2] else { fail wlnative.Error.Protocol }
+        verify_file(mut c,received,[0,42,88,0,7])?
+        let child = created(next(mut c)?)?
+        assert child.id == wlnative.SERVER_ID_START && c.interface_name(child)? == "demo_child_v1"
+        let done = next(mut c)?
+        assert done.source == child && done.args[0] == wlnative.Value.Uint(42) && !c.alive(child)
+    }
+    c.send(obj,wlnative.demo_echo_v1_request_destroy_opcode,[])?
+    let display = c.display()
+    let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    assert c.flush()? && !c.alive(obj)
+    check_delete(mut c,obj)?
+    assert next(mut c)?.source == sync
+    check_delete(mut c,sync)?
+}
+
+priv fn greet(mut s: wlnative.Connection) -> wlnative.Object needs { wlnative.Native } fails { wlnative.Error } {
+    let registry = created(next(mut s)?)?
+    assert s.interface_name(registry)? == "wl_registry"
+    s.send(registry,wlnative.wl_registry_event_global_opcode,[.Uint(7),.Text("demo_echo_v1"),.Uint(2)])?
+    let sync = created(next(mut s)?)?
+    assert s.interface_name(sync)? == "wl_callback"
+    s.send(sync,wlnative.wl_callback_event_done_opcode,[.Uint(11)])?
+    assert s.flush()?
+    registry
+}
+
+priv fn reject_bad() needs { wlnative.Native } fails { wlnative.Error } {
+    let bad = wlnative.Connection.open_fd(std.os.from_raw(4),.Server)?
+    defer bad.close()
+    let _ = greet(mut bad)?
+    let _ = created(next(mut bad)?,3)?
+    let result = try bad.dispatch(2000)
+    assert result is .Err(.Protocol)
+    let retry = try bad.dispatch(0)
+    assert retry is .Err(.Closed)
+}
+
+// tests/echo-client.c opens a second connection and sends invalid UTF-8.
+// The first connection remains usable for all subsequent requests.
+priv fn server() needs { wlnative.Native, Sys } fails { wlnative.Error } {
+    let s = wlnative.Connection.open_fd(std.os.from_raw(3),.Server)?
+    defer s.close()
+    let _ = greet(mut s)?
+    reject_bad()?
+    let obj = created(next(mut s)?,3)?
+    assert obj.version == 2 && s.interface_name(obj)? == "demo_echo_v1"
+    let temp = created(next(mut s)?,3)?
+    for source in [temp,obj] {
+        let ev = next(mut s)?
+        assert ev.source == obj && ev.opcode == wlnative.demo_echo_v1_request_transfer_opcode
+        assert ev.args[0] == wlnative.Value.Object(source) && ev.args[1] == wlnative.Value.Array([97,98,99])
+        let .Fd(handle) = ev.args[2] else { fail wlnative.Error.Protocol }
+        if source == obj { s.send(obj,wlnative.demo_echo_v1_event_transferred_opcode,ev.args)? }
+        verify_file(mut s,handle,[120,121,122])?
+        if source == temp {
+            let destroyed = next(mut s)?
+            assert destroyed.source == temp && !s.alive(temp)
+        }
+    }
+    assert next(mut s)?.opcode == wlnative.demo_echo_v1_request_clear_opcode
+    for _ in 0..2 {
+        let ev = next(mut s)?
+        assert ev.source == obj && ev.opcode == wlnative.demo_echo_v1_request_echo_opcode
+        s.send(obj,wlnative.demo_echo_v1_event_reply_opcode,ev.args)?
+    }
+    let destroy = next(mut s)?
+    assert destroy.source == obj && !s.alive(obj)
+}
+
+priv fn serve_sdk(path: str) needs { Sys, wlnative.Native, std.sys.Stdio } fails { wlnative.Error, std.sys.IoError } {
+    let listener = wlnative.Listener.open(path)?
+    defer listener.close()
+    std.sys.Stdio.write_out("wayland-wire\n")?
+    let polls = std.os.poll_batch(listener.poll_fd(),std.os.POLLIN)
+    assert Sys.poll(mut polls,1,3000) == 1
+    let s = listener.accept()?
+    defer s.close()
+    let _ = greet(mut s)?
+    let echo = created(next(mut s)?,3)?
+    for _ in 0..9216 {
+        let e = next(mut s)?
+        assert e.source == echo && e.opcode == wlnative.demo_echo_v1_request_echo_opcode
+        s.send(echo,wlnative.demo_echo_v1_event_reply_opcode,e.args)?
+    }
+    assert next(mut s)?.opcode == wlnative.demo_echo_v1_request_destroy_opcode
+    let sync = created(next(mut s)?)?
+    s.send(sync,wlnative.wl_callback_event_done_opcode,[.Uint(12)])?
+    assert s.flush()?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlnative.Error, std.sys.IoError } {
+    provide { wlnative.Native, Sys } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if mode == "--once" || mode == "--serve-sdk" {
+            let base = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+            if mode == "--serve-sdk" { serve_sdk("$base/wayland-wire")?; return }
+            let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+            external(if name.starts_with("/") { name } else { "$base/$name" })?
+            return
+        }
+        if mode == "--fd3" { server()?; return }
+        if mode == "--pair" { pair(std.sys.Env.arg(1) ?? "")?; return }
+        let limit = std.sys.Env.arg(1) ?? ""
+        let fd = if limit == "0" { 3i32 } else {
+            let raw = std.sys.Env.var("WAYLAND_SOCKET") ?? ""
+            (std.num.parse_i64(raw) ?? -1i64).to_i32()
+        }
+        if mode.is_empty() { window(fd)? } else { client(fd,mode,limit)? }
+    }
+}

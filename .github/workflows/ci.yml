@@ -10,6 +10,16 @@ permissions:
 
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - blood: "0.0.23"
+            sha256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+          - blood: "0.0.25"
+            sha256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+    env:
+      BLOOD_TOOLCHAIN: local
     runs-on: ubuntu-24.04
     container: registry.fedoraproject.org/fedora@sha256:a902c83c2c6880bc8db135c12e27e16e201ece0a80e56dcf62f8803ae8540552
     defaults:
@@ -21,9 +31,9 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False git-core clang lld gcc pkgconf-pkg-config \
             wayland-devel wayland-protocols-devel weston gawk diffutils findutils tar gzip
-          archive=blood-0.0.23-linux-x86_64.tar.gz
-          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.23/$archive"
-          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $archive" | sha256sum -c -
+          archive=blood-${{ matrix.blood }}-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${{ matrix.blood }}/$archive"
+          echo "${{ matrix.sha256 }}  $archive" | sha256sum -c -
           mkdir -p /opt/blood
           tar -xzf "$archive" -C /opt/blood
           rm "$archive"
@@ -36,7 +46,7 @@ jobs:
 
       - name: Verify toolchain
         run: |
-          blood --version | grep -F 'blood 0.0.23 (#304e45c1,'
+          blood --version | grep -F 'blood ${{ matrix.blood }} ('
           test "$(pkg-config --modversion wayland-client)" = 1.26.0
           test "$(pkg-config --modversion wayland-server)" = 1.26.0
           test "$(pkg-config --modversion wayland-protocols)" = 1.50
@@ -59,8 +69,21 @@ jobs:
       - name: Check all protocols and optimized examples
         run: BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release --weston
 
+      - name: Test project templates when the CLI prerequisites are present
+        run: |
+          if command -v python3 >/dev/null; then
+            tests/devtools.sh --templates
+            python3 tests/site.py
+          else
+            echo 'SKIP bwl templates (Python 3 unavailable)'
+          fi
+
       - name: Verify two-way interoperability with pinned bwl
         run: tests/interop.sh --fetch
+
+      - name: Verify current ribelo transport and both window directions
+        if: matrix.blood == '0.0.23'
+        run: tests/interop.sh --current --bench --fetch
 
       - name: Verify reproducible local Git distribution
         run: scripts/test-distribution.sh

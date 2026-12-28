@@ -6,7 +6,7 @@ blood-wayland is a developer preview during the Blood 0.x series. The SDK stays 
 
 - Tags are named `v0.x.y`. Build the scanner and runtime templates from the same tag. [GitHub Releases](https://github.com/Levi1Queda/blood-wayland/releases)
 - A new `0.x` minor release may change generated names, public functions, error cases or the supported Blood revision. Read the release notes before updating a consumer.
-- A patch release (`0.x.y+1`) contains fixes and compatible documentation or performance changes.
+- A patch release (`0.x.y+1`) contains fixes, compatible additions, documentation or performance changes. Optional experimental packages have their own stability limits.
 - Every release updates the package manifests, [CHANGELOG](../CHANGELOG.md) and the compatibility table in [TESTING](TESTING.md).
 
 ## Pinning
@@ -33,4 +33,4 @@ The tested baseline is Linux x86-64 little-endian with the Blood and libwayland 
 
 ## Before 1.0
 
-A 1.0 tag requires Blood 1.0 and an API freeze review covering public names, error cases, ownership rules and deprecation policy. Features outside the SDK scope (compositor policy, desktop integration, GPU import and rendering) do not block 1.0.
+A 1.0 tag requires Blood 1.0 and an API freeze review covering public names, error cases, ownership rules and deprecation policy. The default bindings remain the compatibility baseline. Experimental compositor, native transport and GPU APIs require independent stability reviews.

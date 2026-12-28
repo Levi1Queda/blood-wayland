@@ -1,0 +1,78 @@
+namespace multi
+
+priv fn budgets() needs { wlgen.Native, wlserver.Native } fails { wlgen.Error, wlserver.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.demo_echo_v1_interface(),2)?
+    let socket = host.listen_auto()?
+    let a = wlgen.Connection.open_named(socket)?
+    defer a.close()
+    let (pa,ra) = bind(mut host,mut a,2)?
+    let b = wlgen.Connection.open_named(socket)?
+    defer b.close()
+    let (pb,rb) = bind(mut host,mut b,2)?
+    assert (try host.set_request_limit(0)) is .Err(.Argument)
+    host.set_request_limit(1)?
+    for i in 0..2u32 { wlgen.demo_echo_v1_request_echo_send(mut a,pa,i,"excess")? }
+    assert a.flush()?
+    let result = b.wait(100,[wlgen.Watch { fd: host.poll_fd() }])?
+    assert result.ready.len() == 1 && result.events.is_empty()
+    let batch = wlserver.Batch.new()
+    host.dispatch_into(100,mut batch)?
+    assert batch.events().len() == 1 && !host.alive(ra) && host.alive(rb)
+    host.dispatch_into(0,mut batch)?
+    assert !host.is_failed()
+    let replies = wlgen.Batch.new()
+    for i in 0..16u32 {
+        wlgen.demo_echo_v1_request_echo_send(mut b,pb,i,"healthy")?
+        assert b.flush()?
+        host.dispatch_into(100,mut batch)?
+        assert batch.events().len() == 1
+        let .Request { args, .. } = batch.events()[0] else { fail wlserver.Error.Protocol }
+        host.send(rb,wlserver.demo_echo_v1_event_reply_opcode,args)?
+        host.flush()
+        b.dispatch_into(100,mut replies)?
+        assert replies.events()[0].args[0] == wlgen.Value.Uint(i)
+    }
+    b.set_event_limit(1)?
+    for i in 0..2u32 { wlserver.demo_echo_v1_event_reply_send(mut host,rb,i,"overflow")? }
+    host.flush()
+    assert (try b.dispatch(100)) is .Err(.Memory)
+    assert b.is_failed() && !host.is_failed()
+}
+
+priv fn stream_pressure() needs { wlgen.Native, wlserver.Native } fails { wlgen.Error, wlserver.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    let (reader,writer) = c.pipe()?
+    let buf: [u8; 4096] = [0; 4096]
+    assert c.read_pipe(reader,mut buf)?.is_none()
+    let total: u64 = 0
+    loop {
+        let n = c.write_pipe(writer,buf)?
+        if n == 0 { break }
+        total += n
+        assert total <= 4194304
+    }
+    assert total > 0
+    let w = c.watch_pipe(reader,false)?
+    assert c.wait(100,[w])?.ready.len() == 1
+    c.close_fd(writer)?
+    loop {
+        let .Some(n) = c.read_pipe(reader,mut buf)? else { fail wlgen.Error.Timeout }
+        if n == 0 { break }
+        total -= n
+    }
+    assert total == 0
+    c.close_fd(reader)?
+    assert (try c.read_pipe(reader,mut buf)) is .Err(.Closed)
+    let (input,output) = c.pipe()?
+    c.close_fd(input)?
+    assert (try c.write_pipe(output,"cancelled")) is .Err(.Transport)
+    c.close_fd(output)?
+    let regular = c.memory_file("test")?
+    assert (try c.write_pipe(regular,"reject")) is .Err(.Unsupported)
+    c.close_fd(regular)?
+}

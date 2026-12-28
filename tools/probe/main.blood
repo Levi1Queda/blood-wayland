@@ -1,0 +1,179 @@
+namespace probe
+
+@derive(std.Json)
+priv struct Global { id: u32, interface: str, version: u32 }
+
+@derive(Copy, std.Json)
+priv struct Mode {
+    width: i32
+    height: i32
+    refresh_mhz: i32
+    current: bool
+    preferred: bool
+}
+
+@derive(std.Json)
+priv struct Output {
+    id: u32
+    version: u32
+    name: str = ""
+    description: str = ""
+    make: str = ""
+    model: str = ""
+    x: i32 = 0
+    y: i32 = 0
+    width_mm: i32 = 0
+    height_mm: i32 = 0
+    subpixel: u32 = 0
+    transform: u32 = 0
+    scale: i32 = 1
+    modes: Vec<Mode> = []
+}
+
+@derive(std.Json)
+priv struct Seat {
+    id: u32
+    version: u32
+    name: str = ""
+    capabilities: u32 = 0
+    pointer: bool = false
+    keyboard: bool = false
+    touch: bool = false
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    globals: Vec<Global> = []
+    outputs: Vec<Output> = []
+    seats: Vec<Seat> = []
+}
+
+priv fn update_output(mut output: Output, event: wlgen.wl_output_Event) {
+    match event {
+        .Geometry { arg_x, arg_y, arg_physical_width, arg_physical_height, arg_subpixel, arg_make, arg_model, arg_transform } => {
+            output.x = arg_x
+            output.y = arg_y
+            output.width_mm = arg_physical_width
+            output.height_mm = arg_physical_height
+            output.subpixel = wlgen.wl_output_enum_subpixel_to_wire(arg_subpixel)
+            output.transform = wlgen.wl_output_enum_transform_to_wire(arg_transform)
+            output.make = arg_make.clone()
+            output.model = arg_model.clone()
+        }
+        .Mode { arg_flags, arg_width, arg_height, arg_refresh } => {
+            output.modes.push(Mode {
+                width: arg_width, height: arg_height, refresh_mhz: arg_refresh,
+                current: wlgen.wl_output_enum_mode_contains(arg_flags,.Entry_current),
+                preferred: wlgen.wl_output_enum_mode_contains(arg_flags,.Entry_preferred)
+            })
+        }
+        .Scale { arg_factor } => output.scale = arg_factor
+        .Name { arg_name } => output.name = arg_name.clone()
+        .Description { arg_description } => output.description = arg_description.clone()
+        .Done => ()
+    }
+}
+
+priv fn update_seat(mut seat: Seat, event: wlgen.wl_seat_Event) {
+    match event {
+        .Name { arg_name } => seat.name = arg_name.clone()
+        .Capabilities { arg_capabilities } => {
+            seat.capabilities = wlgen.wl_seat_enum_capability_to_wire(arg_capabilities)
+            seat.pointer = wlgen.wl_seat_enum_capability_contains(arg_capabilities,.Entry_pointer)
+            seat.keyboard = wlgen.wl_seat_enum_capability_contains(arg_capabilities,.Entry_keyboard)
+            seat.touch = wlgen.wl_seat_enum_capability_contains(arg_capabilities,.Entry_touch)
+        }
+    }
+}
+
+// Trace serialization has a fixed allowlist. No strings, arrays or descriptor
+// numbers from event arguments enter this representation.
+@derive(std.Json)
+priv struct Record {
+    time_ns: u64
+    direction: str
+    interface: str
+    message: str
+    object_id: u32
+    version: u32
+    opcode: u32
+    bytes: u64
+    descriptors: u32
+}
+
+@derive(std.Json)
+priv struct History { entries: Vec<Record>, dropped: u64 }
+
+priv fn history(batch: wlgen.TraceBatch) -> str {
+    let entries: Vec<Record> = []
+    for e in batch.entries {
+        let direction = if e.direction is .Event { "event" } else { "request" }
+        entries.push(Record {
+            time_ns: e.time_ns, direction, interface: e.interface.clone(), message: e.message.clone(),
+            object_id: e.object_id, version: e.version, opcode: e.opcode, bytes: e.bytes, descriptors: e.descriptors
+        })
+    }
+    std.json.encode(History { entries, dropped: batch.dropped })
+}
+
+priv fn collect(mut c: wlgen.Connection, tracing: bool, duration: u64, limit: u32) -> str needs { wlgen.Native } fails { wlgen.Error } {
+    let _ = c.roundtrip(2000)?
+    let snapshot = Snapshot {}
+    let outputs: Vec<wlgen.Proxy> = []
+    let seats: Vec<wlgen.Proxy> = []
+    if tracing { c.set_trace_limit(limit) }
+    for g in c.globals() {
+        if !tracing { snapshot.globals.push(Global { id: g.id, interface: g.name.clone(), version: g.version }) }
+        if g.name == "wl_output" {
+            let proxy = c.bind(g.id,wlgen.wl_output_interface(),wlgen.wl_output_version)?
+            outputs.push(proxy)
+            snapshot.outputs.push(Output { id: g.id, version: proxy.version })
+        } else if g.name == "wl_seat" {
+            let proxy = c.bind(g.id,wlgen.wl_seat_interface(),wlgen.wl_seat_version)?
+            seats.push(proxy)
+            snapshot.seats.push(Seat { id: g.id, version: proxy.version })
+        }
+    }
+    if tracing && c.has_global("wl_compositor") {
+        // Drive both directions without mapping a window or acquiring input.
+        let compositor = wlgen.wl_compositor_bind(mut c,1,wlgen.wl_compositor_version)?
+        let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,compositor)?
+        wlgen.wl_surface_request_destroy_send(mut c,surface)?
+    }
+    let events = c.roundtrip(2000)?
+    if tracing {
+        let deadline = std.perf.now_ns()+duration*1000000
+        loop {
+            let now = std.perf.now_ns()
+            if now >= deadline { break }
+            let _ = c.dispatch(((deadline-now+999999)/1000000).to_u32())?
+        }
+        return history(c.take_trace())
+    }
+    for event in events {
+        for i in 0..outputs.len() {
+            if event.source == outputs[i] && wlgen.wl_output_decode_event(c,event)? is .Some(data) {
+                update_output(mut snapshot.outputs[i],data)
+            }
+        }
+        for i in 0..seats.len() {
+            if event.source == seats[i] && wlgen.wl_seat_decode_event(c,event)? is .Some(data) {
+                update_seat(mut snapshot.seats[i],data)
+            }
+        }
+    }
+    std.json.encode(snapshot)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    provide { wlgen.Native } {
+        let tracing = (std.sys.Env.arg(0) ?? "") == "trace"
+        let duration = std.num.parse_u64(std.sys.Env.arg(1) ?? "0") ?? 0
+        let limit = std.num.parse_u64(std.sys.Env.arg(2) ?? "1024") ?? 0
+        if duration > 60000 || limit < 1 || limit > 65536 { fail wlgen.Error.Argument }
+        let c = wlgen.Connection.open()?
+        defer c.close()
+        let result = collect(mut c,tracing,duration,limit.to_u32())?
+        std.sys.Stdio.write_out("$result\n")?
+    }
+}

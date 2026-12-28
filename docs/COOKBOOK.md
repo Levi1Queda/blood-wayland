@@ -176,3 +176,13 @@ To exercise the same package integration with the bundled examples, run `tests/v
 - [Window client](../examples/window/main.blood) and [headless server](../examples/headless-server/main.blood): xdg-shell, SHM pixels, resizes and buffers.
 - [Echo server](../examples/echo-server/main.blood): descriptors, arrays, object transfer and socket pairs.
 - [Self-testing client](../tests/consumer/main.blood): error cases and lifecycle checks.
+
+## Desktop Ready recipes
+
+- [Open and redraw a window](../examples/hello/main.blood). Copy the entire example with `./bwl init my-app --template app`.
+- [Open two windows](../examples/multiwindow/main.blood). Run `--once` against Blood Desktop to present both windows and a popup, dismiss the popup, close the first window and check the second stays alive.
+- [Wait for a one-shot timer](../examples/panel/main.blood) with `app.after(1,1000)?`. In the timer event arm, schedule the next tick only if still needed.
+- [Pass a descriptor to the loop](../examples/desktop/nested.blood) with `app.watch(host.poll_fd())?`. Check server.has_pending before blocking.
+- [Transfer text](../examples/clipboard/main.blood). The two-process fixture in [tests/clipboard.sh](../tests/clipboard.sh) uses a synthetic UTF-8 document on a private socket.
+- [Inspect protocols](DEVTOOLS.md). Use `./bwl doctor --live` and `./bwl trace --interface wl_output --direction event --json` on a chosen display.
+- [Build the desktop](COMPOSITOR.md), [draw via GLES](EGL.md) or [test native endpoints](NATIVE.md) in independent workspaces.

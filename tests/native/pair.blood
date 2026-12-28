@@ -1,0 +1,169 @@
+namespace wiretest
+
+priv fn all_fields(mut c: wlnative.Connection, mut s: wlnative.Connection, registry: wlnative.Object, resource: wlnative.Object, echo: wlnative.Object, server_echo: wlnative.Object) needs { wlnative.Native, Sys } fails { wlnative.Error } {
+    s.send(resource,wlnative.wl_registry_event_global_opcode,[.Uint(8),.Text("wire_types_v1"),.Uint(2)])?
+    assert s.flush()?
+    let _ = next(mut c)?
+    let obj = c.bind(registry,8,"wire_types_v1",5)?
+    assert obj.version == 2
+    let left = file(mut c,[1,2])?
+    let right = file(mut c,[3,4])?
+    let sample: Vec<wlnative.Value> = [
+        .Uint(std.u32.MAX),.Int(std.i32.MIN),.Fixed(-320),.Text(""),.Null,.Array([0,255,1]),
+        .Null,.Object(echo),.Null,.Fd(left),.Fd(right)
+    ]
+    let wrong = sample.clone()
+    wrong[7] = .Object(obj)
+    let wrong_type = try c.send(obj,wlnative.wire_types_v1_request_sample_opcode,wrong)
+    assert wrong_type is .Err(.Argument)
+    let foreign = try s.close_fd(left)
+    assert foreign is .Err(.Closed)
+    c.send(obj,wlnative.wire_types_v1_request_sample_opcode,sample)?
+    c.close_fd(left)?
+    c.close_fd(right)?
+    let stale = try c.send(obj,wlnative.wire_types_v1_request_sample_opcode,sample)
+    assert stale is .Err(.Closed)
+    assert c.flush()?
+    let target = created(next(mut s)?,3)?
+    let result = next(mut s)?
+    assert result.source == target && result.opcode == wlnative.wire_types_v1_request_sample_opcode
+    assert result.args.len() == 11
+    for i in 0..6 { assert result.args[i] == sample[i] }
+    assert result.args[6] == wlnative.Value.Array([])
+    assert result.args[7] == wlnative.Value.Object(server_echo) && result.args[8] is .Null
+    let .Fd(first) = result.args[9] else { fail wlnative.Error.Protocol }
+    let .Fd(second) = result.args[10] else { fail wlnative.Error.Protocol }
+    verify_file(mut s,second,[3,4])?
+    verify_file(mut s,first,[1,2])?
+}
+
+priv fn recycle(mut c: wlnative.Connection, mut s: wlnative.Connection, proxy: wlnative.Object, target: wlnative.Object) needs { wlnative.Native } fails { wlnative.Error } {
+    // Server-created IDs use the high namespace and need no delete_id.
+    for i in 0..3 {
+        let obj = s.construct(target,wlnative.demo_echo_v1_event_child_opcode,[])?
+        assert obj.id == wlnative.SERVER_ID_START
+        s.send(obj,wlnative.demo_child_v1_event_done_opcode,[.Uint(i.to_u32())])?
+        assert !s.alive(obj) && s.flush()?
+        let child = created(next(mut c)?)?
+        assert child.id == obj.id && c.alive(child)
+        assert next(mut c)?.source == child && !c.alive(child)
+        assert c.dispatch(0)?.is_none()
+    }
+    let display = c.display()
+    c.send(proxy,wlnative.demo_echo_v1_request_destroy_opcode,[])?
+    let new_id = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    assert new_id.id != proxy.id && !c.alive(proxy) && c.flush()?
+    assert next(mut s)?.source == target && !s.alive(target)
+    let callback = created(next(mut s)?)?
+    assert callback.id == new_id.id
+    assert s.flush()?
+    check_delete(mut c,proxy)?
+    let reused = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    assert reused.id == proxy.id && !c.alive(proxy)
+    let stale = try c.send(proxy,wlnative.demo_echo_v1_request_clear_opcode,[])
+    assert stale is .Err(.Closed)
+    assert c.flush()?
+    let callback2 = created(next(mut s)?)?
+    assert callback2.id == target.id && !s.alive(target)
+    s.send(callback,wlnative.wl_callback_event_done_opcode,[.Uint(123)])?
+    s.send(callback2,wlnative.wl_callback_event_done_opcode,[.Uint(456)])?
+    assert s.flush()?
+    for handle in [new_id,reused] {
+        assert next(mut c)?.source == handle && !c.alive(handle)
+        check_delete(mut c,handle)?
+    }
+}
+
+// Force short writes with a small kernel buffer. The first sendmsg carries
+// all 28 descriptors and only part of the queued payload. Every fd must
+// arrive once, in order, even though the application has closed its copies.
+priv fn pressure(mut c: wlnative.Connection, mut s: wlnative.Connection, obj: wlnative.Object, target: wlnative.Object) needs { wlnative.Native, Sys } fails { wlnative.Error } {
+    assert Sys.option(c.poll_fd(),1,7,[1024i32],4) == 0 // SO_SNDBUF
+    let payload = Vec.filled(4080,7u8)
+    for i in 0..28 {
+        let handle = file(mut c,[i.to_u8()])?
+        c.send(obj,wlnative.demo_echo_v1_request_transfer_opcode,[.Object(obj),.Array(payload.clone()),.Fd(handle)])?
+        c.close_fd(handle)?
+    }
+    let extra = file(mut c,[111])?
+    let too_many = try c.send(obj,wlnative.demo_echo_v1_request_transfer_opcode,[.Object(obj),.Array([]),.Fd(extra)])
+    assert too_many is .Err(.WouldBlock)
+    c.close_fd(extra)?
+    let text = ""
+    while text.len() < 4079 { text.push("x") }
+    let too_big = try c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(0),.Text("${text}x")])
+    assert too_big is .Err(.Limit)
+    for i in 0..4 {
+        c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(i.to_u32()),.Text(text.clone())])?
+    }
+    assert c.pending_bytes() == wlnative.QUEUE_BYTES
+    let full = try c.send(obj,wlnative.demo_echo_v1_request_destroy_opcode,[])
+    assert full is .Err(.WouldBlock) && c.alive(obj)
+    assert !c.flush()? && c.wants_write() && c.pending_bytes() < wlnative.QUEUE_BYTES
+    let received: u64 = 0
+    for _ in 0..256 {
+        let _ = c.flush()?
+        if s.dispatch(0)? is .Some(ev) {
+            assert ev.source == target
+            if received < 28 {
+                assert ev.opcode == wlnative.demo_echo_v1_request_transfer_opcode
+                assert ev.args[0] == wlnative.Value.Object(target) && ev.args[1] == wlnative.Value.Array(payload.clone())
+                let .Fd(handle) = ev.args[2] else { fail wlnative.Error.Protocol }
+                verify_file(mut s,handle,[received.to_u8()])?
+            } else {
+                assert ev.opcode == wlnative.demo_echo_v1_request_echo_opcode
+                assert ev.args[0] == wlnative.Value.Uint((received-28).to_u32())
+                assert ev.args[1] == wlnative.Value.Text(text.clone())
+            }
+            received += 1
+        }
+        if received == 32 { break }
+    }
+    assert received == 32 && !c.wants_write() && s.dispatch(0)?.is_none()
+}
+
+priv fn pair(path: str) needs { wlnative.Native, Sys } fails { wlnative.Error } {
+    let listener = wlnative.Listener.open(path)?
+    defer listener.close()
+    assert listener.poll_fd() >= 0
+    let c = wlnative.Connection.connect(path)?
+    defer c.close()
+    let s = listener.accept()?
+    defer s.close()
+    let display = c.display()
+    let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+    let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    assert c.flush()?
+    let resource = greet(mut s)?
+    assert next(mut c)?.source == registry
+    assert next(mut c)?.source == sync
+    check_delete(mut c,sync)?
+    let bad_bind = try c.construct(registry,wlnative.wl_registry_request_bind_opcode,[.Uint(7),.Text("demo_echo_v1"),.Uint(3)])
+    assert bad_bind is .Err(.Version)
+    let wrong_bind = try c.bind(registry,7,"wl_callback",2)
+    assert wrong_bind is .Err(.Argument)
+    let obj = c.bind(registry,7,"demo_echo_v1",2)?
+    assert obj.id == sync.id && obj != sync && !c.alive(sync)
+    let bad_text = try c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(0),.Text("nul\0")])
+    let bad_args = try c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Text("wrong")])
+    assert bad_text is .Err(.Argument) && bad_args is .Err(.Argument)
+    c.send(obj,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(42),.Text("🌊")])?
+    assert c.flush()?
+    let target = created(next(mut s)?,3)?
+    assert target.id == obj.id && !s.alive(obj)
+    let request = next(mut s)?
+    assert request.source == target && request.args[0] == wlnative.Value.Uint(42)
+    s.send(target,wlnative.demo_echo_v1_event_reply_opcode,request.args)?
+    assert s.flush()?
+    let reply = next(mut c)?
+    assert reply.source == obj && reply.args[1] == wlnative.Value.Text("🌊")
+    all_fields(mut c,mut s,registry,resource,obj,target)?
+    pressure(mut c,mut s,obj,target)?
+    recycle(mut c,mut s,obj,target)?
+    let sd = s.display()
+    s.send(sd,wlnative.wl_display_event_error_opcode,[.Object(resource),.Uint(9),.Text("finished")])?
+    assert s.flush()? && !s.alive(resource)
+    let error = next(mut c)?
+    assert error.source == display && error.args[0] == wlnative.Value.Object(registry)
+    assert !c.alive(display)
+}

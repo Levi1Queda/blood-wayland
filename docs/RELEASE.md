@@ -1,0 +1,189 @@
+# Release verification
+
+The scanner and package templates use version 0.1.4 in development. Keep the SDK and each generated package pinned to their own revisions.
+
+## Desktop Ready follow-up, 2026-12-28
+
+Blood 0.0.23 (304e45c1) and 0.0.25 (e480e909) ran in separate temporary
+copies with the existing 0.0.23 workspace pin. The 0.0.25 archive was
+verified against the digest below. The same Fedora 45 host, system XML
+and signed temporary Weston packages were used.
+
+- `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release --headless --weston` with WPET passed on both compilers. It checks both backends, Cage and Weston, the Git consumers, desktop and SDK examples. There were 66 unit test executions per compiler, including 13 native cases and seven repeated compositor and inspector cases. The additional malformed packed frame test passed in a separate scrubbed release run of `tests/native.sh` on both compilers (14/14), bringing the combined coverage to 60 distinct unit cases. GPU tests from the previous run are listed separately.
+- A real private workspace switch reached the panel through manager.done. The compositor tests verified foreign window lifetimes, quota isolation, duplicate dialogs and gesture routing. The security-context peer exercised nonblocking listener validation, limits, scoped globals, hangup and descriptor cleanup under a 64-FD ceiling. The broker is optional. The demo never grants issuer access.
+- On 0.0.23, all six templates built. The locked panel project switched to workspace 3. AddressSanitizer with leak detection passed `tests/asan.sh`. The new [capture](showcase/desktop.gif) includes four workspace buttons, Paint, Notes and Wpet rebuilt from the sibling sources in isolation.
+- [Native comparison](PERFORMANCE.md) and [ribelo/bwl comparison](INTEROP.md) used independent nine-round runs. The 576 samples include all client/server pairings within each run. The default SDK remains slower than the experimental packed path. The latest tested ribelo revision is 8cb28ae247. No general speed or feature leadership is claimed.
+- Remaining gaps include multi-output configuration and power, foreign window management, xdg-foreign, privileged data control, hardware-level input and a GPU compositor backend. No publication or hosted CI run was performed.
+
+## 0.1.4 Desktop Ready development verification, 2026-12-27
+
+Base 56b598d plus the local SDK changes. Local Fedora 45 x86-64 host,
+Clang 23.1.8, GCC 16.2.1, libwayland and wayland-scanner 1.26.0,
+wayland-protocols 1.50, libxkbcommon 1.13.1, Cage 0.3.1 and Weston
+15.0.2 with Pixman. Weston ran from signed Fedora 45 RPMs extracted into
+a temporary directory. No system installation or active session was used
+for these checks.
+
+- Blood 0.0.23 (304e45c1, store ce5d0f30) and the official
+  [0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+  (store e480e909) passed in separate temporary copies. The 0.0.25 Linux
+  x86-64 archive SHA-256 was
+  `0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84`.
+  Rechecked the latest release on 2026-12-28. Keep the 0.0.23 pin for
+  existing consumers. No tested SDK feature required a compiler migration.
+- For each compiler, ran `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release --headless --weston` with WPET set to the
+  local test binary. Both passed checks, lint, scanner builds, separate
+  Git clients and servers, the combined Git consumer, private C and Blood
+  peers, high-level extension fixtures and nested client lifecycles.
+- Each verifier executed 65 passing Blood test cases across its invocations
+  (24 scanner, 4 Git client, 1 window drawing, 12 native, 5 compositor,
+  17 SDK workspace, 2 inspector). The workspace includes the five
+  compositor and two inspector tests again, giving 58 distinct unit tests.
+  Integration executables and shell checks are additional. All three
+  generator modes matched 60 XMLs, 191 interfaces, 928 messages and 59
+  notices. Both sides checked with core plus 36 stable/staging XMLs.
+- The 18-line application submitted a 640×360 frame to the private probe.
+  The native endpoint linked only libc, presented on Cage and Weston,
+  and exchanged messages with both libwayland-backed SDK roles.
+  The 171-line desktop nested over the headless backend with two XDG
+  clients and Wpet's 144×120 overlay. Two application processes verified
+  393,216 UTF-8 bytes over the core clipboard. Cage exposed 24 globals,
+  one seat and one output to the redacted trace and live doctor tests.
+- With the same scrubbing and cache settings, both compilers also passed
+  `tests/gpu.sh --release` (one unit test and real acquire/release fences)
+  and `tests/egl.sh --release --headless --dmabuf` (three unit tests,
+  Radeon and llvmpipe draws, Cage, fallback and four animation callbacks).
+  On AMD Radeon Graphics, radeonsi, renoir, ACO, DRM 3.64, single-plane
+  ABGR8888 with implicit modifier and stride 1280 matched 230,400 bytes.
+  The private fence test uses one process and shared EGL context.
+- Additional 0.0.23 checks included AddressSanitizer with leak detection
+  on multi, desktop and clipboard, six clean bwl template builds, repeated
+  scanner corpus comparison, reproducible Git export, ribelo/bwl 61fefe7
+  in both directions, Mar Morto b827537 resize, and an isolated build
+  of Wpet 4cc238b against the SDK. The capture ran Panel, Paint, Notes
+  and Wpet under Blood Desktop nested in Cage.
+- On 2026-12-28 the development verifier passed again on 0.0.23.
+  An additional scrubbed, uncached 0.0.23 release run of tests/window-sdk.sh
+  checked retry after invalid UTF-8 on the primary selection and source-side
+  drag cancellation. These last two fixture assertions postdate the two-compiler run.
+  The offline site check covers six pages and 21 indexed guides.
+- Cage logged unavailable Xwayland and DRM lease support on its headless
+  backend. The native Wayland cases passed. Hardware input, full IME
+  engines, arbitrary external GPU imports, multiple physical outputs,
+  direct scanout, zero-copy, DRM/KMS session management and Vulkan remain
+  unverified or unimplemented. Timings and regressions are in
+  [Performance](PERFORMANCE.md). The CI matrix is configured locally.
+  No hosted CI, release, tags or publication are implied.
+
+## Published releases
+
+[v0.1.3](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3) was published from `897236d` with the benchmark report and 594 raw samples. The [tag CI](https://github.com/Levi1Queda/blood-wayland/actions/runs/52104438567) and main CI passed. Blood 0.0.23 passed the uncached release suite with Cage, 22 tests and 60 XMLs (191 interfaces, 928 messages, 59 notices) on Fedora 45 x86-64 with libwayland 1.26.0 and wayland-protocols 1.50. A fresh tag clone reproduced the core + echo + xdg-shell export revisions `a7f19374a4df9021c1817956abd188e647be323e` and `64bf4693f394436e38fb2c5b18e192c3b9213867`. The measurements below precede the manifest bump.
+
+[v0.1.2](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.2) was published as the latest GitHub Release from the tag at `3644e76`. Its [CI run](https://github.com/Levi1Queda/blood-wayland/actions/runs/52034690035) passed the quick start in a clean checkout, uncached release suite, all 60 XMLs and optimized examples, both bwl directions and the distribution check.
+
+[v0.1.1](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.1) was published from the tag at `49b1181`. Its [CI run](https://github.com/Levi1Queda/blood-wayland/actions/runs/51991698958) passed the dev and uncached release suites, Weston 15.0.2 with Pixman, both bwl directions at `61fefe7` and the distribution check. The local review changes are recorded under 0.1.2 in the [changelog](../CHANGELOG.md).
+
+[v0.1.0](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.0) was published from `4d1e232`. The [tag CI](https://github.com/Levi1Queda/blood-wayland/actions/runs/51987174727) passed, and a fresh clone of the tag passed package export, the distribution smoke test and the development suite. GitHub Actions reported the Node 20 deprecation for `actions/checkout` and ran it with Node 24.
+
+## SDK development build after 3644e76 on 2026-12-27
+
+Fedora 45 x86-64, Clang 23.1.8, GCC 16.2.1, libwayland 1.26.0, wayland-protocols 1.50. Blood 0.0.23 (`304e45c1`, store `ce5d0f30`) and the checksum-verified Blood 0.0.25 archive (store `e480e909`, `BLOOD_TOOLCHAIN=local`) used separate compiler caches.
+
+- Each compiler passed the release verifier with `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1`, Weston 15.0.2 with Pixman (640 × 360) and Cage 0.3.1 (1280 × 720). Each passed 22 unit tests (17 scanner, 4 consumer, 1 drawing), check, lint and builds of the Git consumers. All three generation modes matched 60 XMLs, 191 interfaces, 928 messages and 59 notices. Both packages passed check and lint with core and 36 stable/staging extensions.
+- The isolated SHM probe received one frame each from foot 1.28.0 (636 × 320), a GTK 4.24.2 label window using Cairo (360 × 220), the SDK example (800 × 480) and libwayland-blood's window (320 × 240). The probe tests configure, buffer reads, release and shutdown. Input, clipboard transfer, GPU presentation and desktop policy are outside the probe.
+- A separate dev run with Blood 0.0.23 loaded the client and server libraries built from [libwayland-blood 62082a1](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13) through a process-local `LD_LIBRARY_PATH`. The shared library build required `-fPIC` for native C sources in the temporary checkout. This run included the GTK4 probe. The performance comparison used the original pinned Blood source through `git archive`.
+- The multi-client program ran with AddressSanitizer, leak detection and a soft limit of 64 fds. It checked delayed releases, disconnects with outstanding pool buffers, malformed layouts, ownership, version selection, queue barriers and metadata trace overflow. Eight concurrent clients over 60 seconds completed 7,928 connections and 73,064,448 verified echoes after warmup. Between waves the server used 9 fds and 2,528–2,572 KiB RSS.
+- The one-command demo, both bwl directions at `61fefe7`, the Mar Morto prototype with both clients, the scale and allocation benchmarks and reproducible Git distribution passed. The core + echo + xdg-shell export produced `127814198f910c8b8ef7e358f95b53f7e0b48360` (client) and `f381b3b6bceaab45c3c91045c63fd298e9c0baa1` (server). [Typed echo and SHM measurements](perf/2026-12-27.md)
+
+## Blood 0.0.25 compatibility on 2026-12-27
+
+Compared separate copies of SDK `3644e76` on Fedora 45 x86-64 with Clang 23.1.8, GCC 16.2.1, libwayland 1.26.0, wayland-protocols 1.50 and Cage 0.3.1. The compilers were Blood 0.0.23 (`304e45c1`, store `ce5d0f30`) and the checksum-verified Blood 0.0.25 release (`427981f` upstream, store `e480e909`). The candidate compiler ran directly from its extracted archive. [Blood 0.0.24 changes](https://github.com/anomalyco/blood/releases/tag/v0.0.24) · [Blood 0.0.25 fixes](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+
+- Both passed `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release --headless --live` with separate disk-backed caches. They passed 21 unit tests (16 scanner, 4 consumer, 1 drawing). The scanner matched the system scanner for 60 XMLs, 191 interfaces, 928 messages and 59 notices in all three modes. The two compilers generated byte-identical packages for core plus 36 stable and staging XMLs on each side.
+- Scanner and consumer checks, lint and release builds passed on both compilers. Private tests covered the cookbook and echo guide, interoperability with C peers, resize, SHM frame release, DMA-BUF format tables and fractional scale. Cage presented a 1280 × 720 frame and closed cleanly. The active Maré session returned 18 registry globals. Weston was unavailable locally.
+- With the scanner pinned to 0.0.25 in a temporary copy, the one-command demo and both interoperability directions with bwl `61fefe7` passed. The local Mar Morto prototype verified resize from 640 × 360 to 768 × 432, release and shutdown with the SDK and bwl clients after adjusting its compiler version check in a copy.
+- Local Git exports from the candidate reproduced the 0.0.23 revisions listed below, including with a SHA-256 Git default. After `blood pkg lock` and the initial build, the consumer passed `blood --frozen check`, `blood --frozen lint` and `blood --frozen build` and created and destroyed a surface. With 0.0.25, `--frozen` enforces the lockfile and offline resolution. Consumer CI can use it after fetching the locked packages.
+- The scanner's `blood rewrite --to 0.0.24 --from 0.0.23` preview proposed only the manifest pin. The SDK compiled and ran on 0.0.25 with its Blood source as-is. A pin bump also needs the new archive checksum and a CI version check compatible with the 0.0.25 version string.
+- Cold `blood check` time was effectively flat between 0.0.23 and 0.0.25. The median went from 2.435 to 2.410 seconds for the client and from 2.570 to 2.565 seconds for the server. Each sample used byte-identical core + 36 protocol packages, a fresh disk-backed compiler cache and logical CPU 8 on a Ryzen 5 PRO 4650U. Six runs per compiler per package alternated compiler order. Runtime throughput was outside this measurement. The encoder already borrows text and copies directly into native scratch space. The zero-copy `std.text.into_bytes` API serves callers converting an owned string into a byte vector.
+- A follow-up on 2026-12-27 ran the full release suite with `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release --weston` on both compilers in separate copies. Each run passed 21 tests and matched the same 60 XMLs, 191 interfaces, 928 messages and 59 notices. Weston 15.0.2 (`15.0.2-1.fc45` RPMs from Fedora), with its headless backend, Pixman and kiosk shell, presented a 640 × 360 XRGB8888 frame and completed buffer release and window shutdown on both builds. Weston ran from signed RPMs extracted into a temporary directory. The README quick start also passed with Blood 0.0.25 on `PATH`, `BLOOD_TOOLCHAIN=local` and the original 0.0.23 scanner pin. [Fedora Weston package](https://packages.fedoraproject.org/pkgs/weston/weston/)
+
+## 0.1.2 candidate verification on 2026-12-26
+
+The local candidate passed uncached release verification with `BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1` and Cage. A separate development run built the Git consumers with AddressSanitizer and leak detection. Both exercised the viewporter and fractional-scale protocols on one surface. The full comparison covered 60 XMLs, 191 interfaces, 928 messages and 59 notices. The test host ran Fedora 45 x86-64, Blood 0.0.23 (`304e45c1`), libwayland 1.26.0, wayland-protocols 1.50 and Cage 0.3.1. Weston coverage comes from the preceding tag.
+
+The quick start and starter ran from a clean local clone. Mar Morto exercised the SDK and bwl clients, with both SHM frames captured from the SDK client. The five-minute test completed 36,856 connections and 339,664,896 checked echoes. The balanced 27-round test measured 12.0% more time per checked reply than C at batch 32. The initial 11 rounds measured 16.2%. [Performance report](perf/2026-12-26-v0.1.2.md)
+
+## Local performance work after `v0.1.1`
+
+- On Fedora 45 x86-64 with Blood 0.0.23 (`304e45c1`), libwayland 1.26.0 and wayland-protocols 1.50, the development pass instrumented the Git consumers with AddressSanitizer and leak detection. It passed, including the stale-client checks, two-string output geometry, 128 reconnects under a 64-fd limit and 10,000 object reuse cycles.
+- The uncached release pass with `BLOOD_RT_SCRUB=1`, `ALL_PROTOCOLS=1` and `--headless` passed 21 unit tests, 60 XMLs, 191 interfaces, 928 messages and 59 notices. Both packages passed check and lint with core and 36 stable/staging files. The old and new scanners produced identical raw output and matching public declarations in both typed modes. The scanner and templates should come from the same revision.
+- Cage 0.3.1 with Pixman, private C peers, both bwl directions at `61fefe7`, reproducible Git export and the cookbook and echo examples passed. A temporary copy of the Mar Morto consumer used the local SDK exports and passed resize and shutdown with the SDK and bwl clients. Weston coverage is from the published tag.
+- [Dispatch measurements and raw samples](perf/2026-12-26-dispatch.md) compare the published tag to the local build. Separate local probes used 11 alternating rounds pinned to logical CPU 8. Typed pointer motion and frame events took 651 and 454 ns per event before and after, with 131,072 checked events in groups of 128. Opening and closing a private server/client pair with a socket pair and peer credential checks took 122 and 79 µs per pair over 1,000 iterations.
+
+## Local review after `v0.1.1`
+
+- Three GPT‑6.2 Sol `high` reviews used the subscription and recorded zero Cloudroom credits. The changes cover queue and window shutdown, compiler store isolation, Git export compatibility, the cookbook and the benchmark harness.
+- On Fedora 45 x86-64 with Blood 0.0.23 (`304e45c1`), libwayland 1.26.0, wayland-protocols 1.50, Clang 23.1.8, GCC 16.2.1 and Git 2.98.0, the dev suite with AddressSanitizer and the uncached release suite with `ALL_PROTOCOLS=1` passed. The release pass covered 20 unit tests, 60 XMLs, 191 interfaces, 928 messages and 59 notices. The cookbook peers exchanged `7 hello` and Cage 0.3.1 presented the isolated 1280 × 720 frame. Weston ran in the tag CI.
+- In the C window fixture, the compositor sends a ping after surface destruction and releases the buffer after pong. The revised window passes through resize, pixel checks and shutdown. The healthy reconnect case also closes 128 clients after reading a server-created proxy and descriptor into a native queue. Leak detection reported 128 leaked proxies with the tag code and zero after the fix. A fatal libwayland connection error can still prevent native dispatch during teardown.
+- Both bwl directions and the local Git distribution smoke test passed with a caller-specified `BLOOD_DB` and a SHA-256 Git default. The exporter created SHA-1 package repositories. The revision comparison completed 168 echo and 126 scale samples. `tests/bench.sh scale alloc` completed both sections.
+
+## Tested on 2026-12-26
+
+Fedora Linux x86-64, Blood 0.0.23 (`304e45c1`), libwayland-client and libwayland-server 1.26.0, wayland-protocols 1.50. The native code assumes little-endian x86-64 layouts. The client now uses poll and libwayland’s prepare/read/cancel API. The server uses `wl_client_set_user_data` and `wl_resource_get_interface`. Older library versions remain unverified.
+
+- **Generation** — 60 XML files including core and the private echo fixture. All three output modes matched wayland-scanner for 191 interface declarations, 928 messages and 59 copyright notices. The comparison includes signatures, opcodes and interface references for each argument. See [the compatibility and performance report](LIBWAYLAND.md). The client and server packages each passed check and lint with core plus all 36 installed stable and staging files. Unstable protocols were checked separately as raw bindings because some reuse interface names. Live protocol coverage is smaller.
+- **Packaging** — five applications consumed freshly assembled packages from temporary Git repositories with pinned revisions. Each package reported zero C sources and one system library. The multi-client application imported both packages. Verification compiles the three cookbook programs, runs its echo pair and runs the separate echo guide in the optimized profile.
+- **Client** — the C reference server exercised echo v1 and v2, text, object, array and descriptor transfer, global removal, an event-created object and a stalled peer. The client and server rejected messages over 4096 bytes locally and successfully exchanged messages at the limit over the same connection. A missing display failed as expected. The latest run used only private sockets. Typed decoders reject malformed events, wrong interfaces, foreign handles and expired snapshots.
+- **Server** — two C clients shared a display via inherited sockets. Invalid UTF-8 disconnected one peer while the other completed an echo and descriptor transfer. Two Blood clients connected through a private display name. Tests rejected cross-client references and exercised 10,000 bind and destroy cycles on one connection, checking that stale handles could never destroy the next resource. They also covered automatic destruction, withdrawal of a global, live bindings and shutdown. The echo server handled a source object destroyed in the same batch as the transfer. AddressSanitizer with leak detection reported no findings in the review runs of the multi-client and echo tests. Typed request decoders check argument shapes, object interfaces and client ownership. Peak memory and sustained resource pressure remain unmeasured.
+- **DMA-BUF** — a linux-dmabuf v4 feedback exchange over a private socket checked format table encoding, indices, file seals on the received descriptor and client reads, including size limits, short reads and out-of-range indices. GPU import and rendering are outside the SDK.
+- **Window** — Blood server and Blood client completed configure, acknowledgment, a 640×360 XRGB8888 frame, release and close. A C server requested 320×180 and 641×361, verified pixels and delayed buffer releases. Against bwl at 61fefe7, its compositor resized and captured our client window, and our headless server accepted a bwl client frame. Cage with Pixman displayed one isolated 1280×720 frame. No real desktop window was used.
+
+## Compatibility matrix
+
+| Environment | Checked | Limits |
+| --- | --- | --- |
+| Fedora 45 x86-64, Blood 0.0.23, Clang 23.1.8, GCC 16.2.1 | Direct FFI, separate and combined Git consumers | Other architectures and compilers unverified |
+| C reference peers, Wayland 1.26.0 | Echo v1/v2, object and fd transfer, resize, errors, stalled peer | Private sockets |
+| Blood peers | External poll, two custom queues, cancellation, full socket recovery, checked SHM, typed decoders, DMA-BUF format tables, timer, SIGUSR1, fd watch, credentials, private global and fatal resource error | Single reader per connection |
+| [bwl 61fefe7 and 8cb28ae247](INTEROP.md) | SDK client on bwl resized and presented a captured frame. The bwl client on the SDK server mapped, presented and closed. | Buffered SHM |
+| Cage 0.3.1 with Pixman | One headless XRGB8888 frame at 1280×720 and release | Private headless session |
+| Weston 15.0.2 with Pixman | Tag CI window at 640 × 360, frame and shutdown | Private headless session |
+| Mutter, KWin | Pending | Unverified |
+
+[Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) was the latest official release checked on 2026-12-26. No compiler migration was needed. The development suite also ran with Clang AddressSanitizer and leak detection. No findings were reported. The multi-client test closes 128 connections with unread descriptors on native queues under a soft limit of 64 open files.
+
+**Migration.** Regenerate both packages and update [server callback grants](DISTRIBUTION.md). Exhaustive server event matches need a `.Ready` case. The [typed wrappers and decoders](BINDINGS.md) supplement the existing low-level calls. Catalog assembly now rejects unresolved enum references. Check [queue lifetimes](LOOP.md) and [signal mask ownership](SERVER.md) before integrating an external loop.
+
+**CI.** The workflow runs the dev suite, the uncached release suite with `ALL_PROTOCOLS=1`, and the local Git distribution check in a disposable Fedora 45 container on GitHub Actions. It installs Blood and the Wayland packages inside the container.
+
+**License.** The SDK uses [MIT](../LICENSE). The distribution test compares the committed license in both packages against the original. Protocol notices are checked separately.
+
+**Distribution.** Two exports with core, echo and stable xdg-shell produced the same local Git revisions. A fresh consumer locked, checked, linted, built and exchanged registry data using those exact packages. These IDs identify the test exports only.
+
+- `wlgen` — `401d5860b39bb1bf2705977b528a6e80b419e363`
+- `wlserver` — `2f0a8109830b453dc9ee279e2d86fa5deecffc96`
+
+## Reproduce
+
+Run from the project root. The first two commands require no desktop. They build a fresh scanner, check the generated bindings and run the reference peers. The optimized pass bypasses cached verdicts.
+
+```sh
+tests/verify.sh
+BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release
+scripts/test-distribution.sh
+tests/interop.sh /path/to/bwl
+```
+
+Append `--headless` for an isolated Cage run or `--weston` for Weston. The candidate ran with `--headless` on private sockets. The local suite passes with 21 unit tests (16 scanner, 4 consumer, 1 drawing). Integration tests run separately, and the bwl cross-test accepts a local checkout or `--fetch`.
+
+## Before tagging a preview
+
+- Verify the release candidate in GitHub Actions and check package export from a checkout of the published tag.
+- Record any compatibility breaks against the previous preview. Check the latest official Blood release in a separate copy before changing the compiler pin.
+
+## Before promising a stable API
+
+- Extend the Weston check to resize, input and output changes. Report results for each desktop separately.
+- Test sustained client churn, descriptor pressure, slow readers and memory use. The server retains withdrawn globals until shutdown. Applications must release received descriptors and enforce their own resource limits.
+- Review error reporting, event ordering and version negotiation with independent client and server applications. Custom dynamic `new_id` is outside the supported subset. Registry binding is handled by libwayland. Replies produced by an application can follow the sync barrier for the same batch.
+- Verify ABI layouts on each additional target before adding it to the support list. Keep compositor policy and rendering backends in their own projects.

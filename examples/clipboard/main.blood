@@ -1,0 +1,93 @@
+namespace clipboard
+
+priv const SAMPLE: str = "Uma ação no Mar Morto · çãé · 水 · 🩸"
+
+priv fn draw(size: wlwindow.Size, status: str, received: str) -> wlrender.Canvas fails { wlrender.Error } {
+    let c = wlrender.Canvas.new(size.width,size.height)?
+    c.clear(0xff100f14)
+    let y = size.height/2
+    let x = std.num.max(12i32,(size.width-552)/2)
+    c.text(x,y-106,"BLOOD CLIPBOARD",3,0xfffe3553)
+    c.text(x,y-58,"CLICK TO COPY  /  RIGHT CLICK TO PASTE",2,0xffc8c6ce)
+    c.fill(x,y-14,size.width-2*x,64,0xff251f2b)
+    c.fill(x,y-14,4,64,0xfffb3550)
+    c.text(x+16,y+10,received,2,0xfffaf9ff)
+    c.text(x,y+78,status,2,0xffeb5e75)
+    c
+}
+
+priv fn sample() -> str {
+    let result = ""
+    for _ in 0..8192 { result.push(SAMPLE) }
+    result
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    let checking = mode == "--source" || mode == "--sink"
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        app.enable_clipboard()?
+        let id = app.window(wlwindow.Options { title: "Blood Clipboard" })?
+        let dirty = true
+        let offered = false
+        let waiting = false
+        let text = "AÇÃO  /  CAFÉ  /  SÃO PAULO"
+        let label = if app.clipboard.available(.Clipboard) { "UTF-8" } else { "CLIPBOARD UNAVAILABLE" }
+        if checking { app.after(42,10000)? }
+        while !app.closed(id) {
+            for e in app.poll(1000)? {
+                match e {
+                    .Timer { token: 42 } => fail wlgen.Error.Timeout
+                    .Resize { .. } => dirty = true
+                    .Focus { entered: true, serial, .. } if mode == "--source" && !offered => {
+                        app.offer(.Clipboard,serial,sample())?
+                        offered = true
+                    }
+                    .Selection(.Changed(.Clipboard)) if mode == "--source" && offered && !waiting => {
+                        std.sys.Stdio.write_out("selection ready\n")?
+                        app.watch(0)?
+                        waiting = true
+                    }
+                    .Selection(.Changed(.Clipboard)) if mode == "--sink" && !waiting => waiting = app.paste(.Clipboard)?
+                    .Ready { fd: 0, .. } if mode == "--source" => return
+                    .Button { button: 272, down: true, serial, .. } if app.clipboard.available(.Clipboard) => {
+                        app.offer(.Clipboard,serial,text.clone())?
+                        label = "OFFERED"
+                        dirty = true
+                    }
+                    .Button { button: 273, down: true, .. } => {
+                        label = if app.paste(.Clipboard)? { "READING" } else { "NO UTF-8 TEXT" }
+                        dirty = true
+                    }
+                    .Transfer(.Text { text: result, .. }) => {
+                        if mode == "--sink" {
+                            if result != sample() { fail wlgen.Error.Protocol }
+                            std.sys.Stdio.write_out("verified ${result.len()} UTF-8 bytes\n")?
+                            return
+                        }
+                        text = result.clone()
+                        label = "RECEIVED ${text.len()} BYTES"
+                        dirty = true
+                    }
+                    .Transfer(.Cancelled(_)) => { label = "CANCELLED"; dirty = true }
+                    .Frame { .. } if mode == "--once" || mode == "--capture" => {
+                        std.sys.Stdio.write_out("frame clipboard\n")?
+                        if mode == "--capture" {
+                            let ack = std.bytes.Bytes.new()
+                            let _ = std.sys.Stdio.read_in(mut ack)?
+                        }
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            if dirty && app.ready(id) {
+                let canvas = draw(app.size(id)?,label,text)?
+                dirty = !app.present(id,canvas.bytes())?
+            }
+        }
+        if checking { fail wlgen.Error.Closed }
+    }
+}

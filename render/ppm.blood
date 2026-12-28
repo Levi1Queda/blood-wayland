@@ -1,0 +1,61 @@
+namespace wlrender
+
+/// Serialize a P6 image over a black background.
+pub fn Canvas.ppm(c: Canvas) -> Vec<u8> {
+    let image = std.bytes.Bytes.with_capacity(c.pixels.len()/4*3+32)
+    image.push_str("P6\n${c.w} ${c.h}\n255\n")
+    for i in 0..c.pixels.len()/4 {
+        image.push_byte(c.pixels[i*4+2])
+        image.push_byte(c.pixels[i*4+1])
+        image.push_byte(c.pixels[i*4])
+    }
+    image.into_vec()
+}
+
+priv fn space(b: u8) -> bool { b == 32 || b == 10 || b == 13 || b == 9 }
+
+priv fn number(data: [u8], mut pos: u64) -> i32 fails { Error } {
+    if pos >= data.len() || !space(data[pos]) { fail .Size }
+    while pos < data.len() {
+        if data[pos] == 35 {
+            while pos < data.len() && data[pos] != 10 { pos += 1 }
+        } else if space(data[pos]) { pos += 1 }
+        else { break }
+    }
+    let n: i32 = 0
+    while pos < data.len() && data[pos] >= 48 && data[pos] <= 57 {
+        n = n*10+data[pos].to_i32()-48
+        if n > 8192 { fail .Size }
+        pos += 1
+    }
+    if n == 0 { fail .Size }
+    n
+}
+
+pub fn Canvas.from_ppm(data: [u8]) -> Canvas fails { Error } {
+    if data.len() < 11 || data[0] != 80 || data[1] != 54 { fail .Size }
+    let pos: u64 = 2
+    let w = number(data,mut pos)?
+    let h = number(data,mut pos)?
+    if number(data,mut pos)? != 255 || pos >= data.len() || !space(data[pos]) { fail .Size }
+    pos += 1
+    let pixels = w.to_u64()*h.to_u64()
+    if data.len()-pos != pixels*3 { fail .Size }
+    let canvas = Canvas.new(w,h)?
+    for i in 0..pixels {
+        canvas.pixels[i*4] = data[pos+2]
+        canvas.pixels[i*4+1] = data[pos+1]
+        canvas.pixels[i*4+2] = data[pos]
+        canvas.pixels[i*4+3] = 255
+        pos += 3
+    }
+    canvas
+}
+
+test "P6 round trip, whitespace pixels, comments and truncated frames" {
+    let data = std.bytes.of_str("P6\n# demo\n1 1\n255\n #!")
+    let canvas = Canvas.from_ppm(data)?
+    assert canvas.ppm() == std.bytes.of_str("P6\n1 1\n255\n #!")
+    for i in 0..data.len() { assert (try Canvas.from_ppm(data[..i])) is .Err(.Size) }
+    assert (try Canvas.from_ppm("P6 8193 10 255\n")) is .Err(.Size)
+}

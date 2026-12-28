@@ -1,6 +1,6 @@
 # DMA-BUF format tables
 
-`linux-dmabuf-v1` carries the format table of a `zwp_linux_dmabuf_feedback_v1` object in a file descriptor, not in the protocol stream. Both packages include helpers for that table. They handle the wire format only; buffer import, GPU allocation and rendering stay in the application.
+`linux-dmabuf-v1` carries the format table of a `zwp_linux_dmabuf_feedback_v1` object in a file descriptor, not in the protocol stream. Both packages include helpers for that table. These table helpers handle wire metadata. The optional GPU packages below cover image import and rendering.
 
 A table is an array of 16-byte entries: a `u32` fourcc, 4 bytes of padding and a 64-bit DRM modifier. Modifiers are kept whole, including implicit and vendor-specific bits.
 
@@ -37,3 +37,10 @@ conn.close_fd(arg_fd)?
 ```
 
 `DmabufFormat.from_parts(fourcc, hi, lo)` builds a modifier from the driver's two words and `parts` splits it back. The multi-client test drives a full v4 feedback exchange over a private socket and checks these bounds and errors.
+
+## 0.1.4 optional GPU path
+
+The [EGL guide](EGL.md#explicit-sync-over-a-private-wayland-connection)
+documents format negotiation, single-plane import and export, explicit
+sync_file fences and the opt-in GPU verification. The default bindings
+and the software compositor have no EGL link requirement.

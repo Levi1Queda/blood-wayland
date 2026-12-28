@@ -2,6 +2,24 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## 0.1.4 · Desktop Ready · Unreleased
+
+### Added
+
+- Workspace activation and Panel switching, foreign window enumeration, dialog hints, toplevel tags and pointer gesture forwarding. Access to cross-client information and control is opt-in.
+- Optional [security context broker](docs/EXTENSIONS.md), reusable native wire arguments, checked packed messages and [current peer interoperability](docs/INTEROP.md).
+- Optional [application and input packages](docs/APPS.md), software canvas, XKB integration and ten examples, including a nested desktop.
+- Experimental [wlcompositor](docs/COMPOSITOR.md) with policy hooks, XDG and layer roles, transactional subsurfaces, scene rendering, seat focus and core clipboard selection.
+- Optional [GLES renderer, DMA-BUF and sync_file tests](docs/EGL.md). Measured [SHM and presentation](docs/PERFORMANCE.md) separately.
+- [bwl](docs/DEVTOOLS.md), six starter templates, redacted JSON probe and [second-generation scanner](docs/SCANNER.md) with selection, schema diagnostics, compatibility checks and incremental generation.
+- [wlnative](docs/NATIVE.md) experimental wire transport. Mixed and independent peers exercise both roles.
+
+### Changed
+
+- Opt-in reusable dispatch, fixed argument arrays, quotas, monotonic trace times, nonblocking transfer pipes and polling of external descriptors.
+- Sealed mapped SHM reuse and checked buffer damage inherited from post-0.1.3 main. See [migration](docs/MIGRATION.md) for changed validation and regeneration.
+- Release checks cover Blood 0.0.23 and 0.0.25 in separate copies. The default compiler pin is unchanged.
+
 ## [0.1.3] - 2026-12-27
 
 - Generate client bind helpers with a minimum version and a ceiling. Add timed dispatch and roundtrips on dedicated queues.

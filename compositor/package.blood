@@ -1,0 +1,5 @@
+Package {
+    name: "wlcompositor"
+    version: "0.1.4"
+    deps: [Dep { name: "wlserver", allow_ffi: true }]
+}

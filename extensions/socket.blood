@@ -1,0 +1,31 @@
+namespace wlext
+
+pub extern service Native {
+    priv fn option(fd: i32, level: i32, key: i32, @ptr mut result: [i32], @ptr mut len: [u32]) -> i32 = "getsockopt"
+    priv fn fcntl(fd: i32, cmd: i32, ...value: i32) -> i32 = "fcntl"
+    priv fn poll(mut fds: std.os.PollBatch, count: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    priv fn accept(fd: i32, addr: u64, len: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
+    priv fn close(fd: i32) -> i32 = "close"
+}
+
+priv fn option(fd: i32, key: i32) -> i32 needs { Native } {
+    let result: [i32; 1] = [0]
+    let len: [u32; 1] = [4]
+    if Native.option(fd,1,key,mut result,mut len) != 0 || len[0] != 4 { return -1 }
+    result[0]
+}
+
+priv const NONBLOCK: i32 = 2048
+
+priv fn listening(fd: i32) -> bool needs { Native } {
+    let flags = Native.fcntl(fd,3,0)
+    // SO_DOMAIN = AF_UNIX, SO_TYPE = SOCK_STREAM, SO_ACCEPTCONN.
+    flags >= 0 && (flags & NONBLOCK) != 0 &&
+        option(fd,39) == 1 && option(fd,3) == 1 && option(fd,30) == 1
+}
+
+// Zero interest reports only HUP/ERR/NVAL, even if ordinary data is queued.
+priv fn stopped(fd: i32) -> bool needs { Native } {
+    let batch = std.os.poll_batch(fd,0)
+    (Native.poll(mut batch,1,0) ?? -1) != 0
+}

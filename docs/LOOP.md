@@ -39,3 +39,23 @@ let submitted = conn.present_shm(chain,surface,pixels)?
 A successful call queues attach, full buffer damage and commit. Flush or dispatch to send the requests. If every buffer is busy, the call returns false before writing pixels or queuing requests. Retry after dispatching `wl_buffer.release` on the queue inherited from `wl_shm`. A frame callback controls pacing. Only a buffer release permits reuse.
 
 Leave buffer attachments and destruction to the swapchain. Create a new chain on resize and retire the old one with `destroy_shm_swapchain`. The connection also reclaims outstanding buffers and files at close. [Out-of-order release test](../tests/multi/shm.blood)
+
+## 0.1.4 borrowed FDs and reusable batches
+
+`c.wait(timeout_ms,watches)?` takes up to 15 `wlgen.Watch { fd, mask }`
+values and returns events plus ready descriptors. The default mask is
+POLLIN. The returned mask is the poll result including error and hangup
+bits. Never register the display itself. A pending queue makes the wait
+nonblocking. Prepared reads are resolved before returning.
+
+`wlgen.Batch.new()` and `c.dispatch_into(ms,mut batch)?` retain vectors.
+Borrow `batch.events()` until the next mutable use. The server has the
+same pattern. Descriptor handles remain owned by the connection or
+server. Recycling event storage never closes them on the caller's behalf.
+The caller must close or transfer each received descriptor. For
+variable-length strings, arrays and queue overflow storage allow for
+allocations. [Measurement and caveats](PERFORMANCE.md).
+
+`set_event_limit(n)` bounds the client callback batch (default 65,536).
+An overrun fails the connection. `registry_revision()` changes on global
+addition/removal. Check `advertised(id)` to detect loss of a bound global.

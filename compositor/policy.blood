@@ -1,0 +1,27 @@
+namespace wlcompositor
+
+/// Default floating policy. A shell can turn off automatic focus/raising and
+/// use scene(), hit(), focus(), raise(), place() and send_to() itself.
+@derive(Copy)
+pub struct Policy {
+    pub clipboard: bool = true
+    pub gestures: bool = false
+    pub workspaces: bool = false
+    pub foreign_toplevels: bool = false
+    pub dialogs: bool = true
+    pub tags: bool = true
+    pub focus_on_map: bool = true
+    pub raise_on_click: bool = true
+    pub width: i32 = 0
+    pub height: i32 = 0
+    pub background: u32 = 0x171923
+}
+
+pub fn Policy.initial(p: Policy, area: Rect, ordinal: u64) -> Rect {
+    let width = if p.width > 0 { std.num.min(area.width,p.width) } else { std.num.min(800i32,area.width*3/5) }
+    let height = if p.height > 0 { std.num.min(area.height,p.height) } else { std.num.min(480i32,area.height*2/3) }
+    let index = (ordinal%6).to_i32()
+    let x = (area.width-width)*(if index%2 == 0 { 1i32+index/2 } else { 7i32-index/2 })/8
+    let y = (area.height-height)*(1+index%3*2)/6
+    Rect { x: area.x+x, y: area.y+y, width: std.num.max(1i32,width), height: std.num.max(1i32,height) }
+}

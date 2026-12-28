@@ -41,6 +41,7 @@ pub linear struct Connection {
     priv registry: u64
     priv queue: u64
     priv globals: Vec<Global>
+    priv revision: u64 = 0
     priv objects: Vec<Bound>
     priv object_slots: Map<u64,u64> = Map.new()
     priv free_slots: Vec<u64> = []
@@ -144,15 +145,15 @@ priv fn update(mut globals: Vec<Global>, op: u32, args: Vec<Value>) fails { Erro
     } else { fail .Protocol }
 }
 
-priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } {
-    let events: Vec<Event> = Vec.with_capacity(load_word(c.queue+40))
+priv fn fill(mut c: Connection, mut batch: Batch) needs { Native } fails { Error } {
+
     let node = load_word(c.queue)
     while node != 0 {
         let h: [u64; 4] = [0; 4]
         read_words(mut h,node)
         let op = h[2].to_u32()
-        let args = decode(mut c,node,h[3])?
-        if h[1] == c.registry { update(mut c.globals,op,args)? }
+        let args = decode(mut c,node,h[3],mut batch)?
+        if h[1] == c.registry { update(mut c.globals,op,args)?; c.revision += 1 }
         else {
             let handle = object_for(c,h[1])?
             let api = c.types.schemas[handle.schema]
@@ -167,7 +168,7 @@ priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } 
             if c.objects[handle.slot].in_flight && op == wl_buffer_event_release_opcode {
                 c.objects[handle.slot].in_flight = false
             }
-            events.push(Event { source: handle, opcode: op, args: move args })
+            batch.rows.push(Event { source: handle, opcode: op, args: move args })
             if terminal {
                 Native.destroy(h[1])
                 forget(mut c,handle.slot)
@@ -177,7 +178,6 @@ priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } 
         store_words(c.queue,[node])
     }
     release_batch(c.queue)
-    events
 }
 
 /// Flush requests, dispatch through a sync barrier and return owned events.
@@ -236,3 +236,36 @@ priv fn wait_for_batch(mut c: Connection, queue: u64, timeout_ms: u32) -> Vec<Ev
     pump(mut c,queue,std.perf.now_ns()+timeout_ms.to_u64()*1000000)?
     drain(mut c)?
 }
+
+
+priv fn drain(mut c: Connection) -> Vec<Event> needs { Native } fails { Error } {
+    let batch = Batch { rows: Vec.with_capacity(load_word(c.queue+40)) }
+    fill(mut c,mut batch)?
+    batch.rows
+}
+
+/// Reuse event and value vectors after a caller has finished the previous batch.
+pub fn Connection.dispatch_into(mut c: Connection, timeout_ms: u32, mut batch: Batch) needs { Native } fails { Error } {
+    idle(c)?
+    errdefer c.failed = true
+    pump(mut c,0,std.perf.now_ns()+timeout_ms.to_u64()*1000000)?
+    while !batch.rows.is_empty() {
+        let event = batch.rows.pop() catch { _ => { fail .Protocol } }
+        recycle(mut batch,move event.args)
+    }
+    fill(mut c,mut batch)?
+}
+
+/// Accept a fixed array or a borrowed slice without constructing a Vec.
+pub fn Connection.send_args(mut c: Connection, target: Proxy, op: u32, args: [Value]) needs { Native } fails { Error } {
+    let _ = marshal(mut c,target,op,args,false)?
+}
+
+/// Test registry liveness without allocating a snapshot of all globals.
+pub fn Connection.advertised(c: Connection, id: u32) -> bool {
+    for global in c.globals { if global.id == id { return true } }
+    false
+}
+
+/// Changes when a global is added or withdrawn on the default queue.
+pub fn Connection.registry_revision(c: Connection) -> u64 { c.revision }

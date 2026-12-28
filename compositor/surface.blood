@@ -1,0 +1,262 @@
+namespace wlcompositor
+
+priv fn new_surface(mut d: Desktop, id: wlserver.Resource) fails { wlserver.Error } {
+    let count: u64 = 0
+    for s in d.surfaces { if s.id.client == id.client { count += 1 } }
+    if count >= d.limits.surfaces { fail .Memory }
+    d.surfaces.push(Surface { id, workspace: d.active, order: [id], next_order: [id] })
+}
+
+priv fn region_request(mut d: Desktop, id: wlserver.Resource, req: wlserver.wl_region_Request) fails { wlserver.Error } {
+    let part = match req {
+        .Add { arg_x, arg_y, arg_width, arg_height } => Patch { area: Rect { x: arg_x, y: arg_y, width: arg_width, height: arg_height }, add: true }
+        .Subtract { arg_x, arg_y, arg_width, arg_height } => Patch { area: Rect { x: arg_x, y: arg_y, width: arg_width, height: arg_height }, add: false }
+        .Destroy => return
+    }
+    if part.area.empty() { return }
+    for r in mut d.regions {
+        if r.id == id {
+            if r.parts.len() >= 256 { fail .Memory }
+            r.parts.push(part)
+            return
+        }
+    }
+    fail .Closed
+}
+
+priv fn snapshot_region(d: Desktop, id: Option<wlserver.Resource>) -> Option<Vec<Patch>> fails { wlserver.Error } {
+    let .Some(resource) = id else { return .None }
+    for r in d.regions { if r.id == resource { return .Some(r.parts.clone()) } }
+    fail .Closed
+}
+
+priv fn copy_buffer(d: Desktop, mut host: wlserver.Server, buffer: wlserver.Resource) -> Image needs { wlserver.Native } fails { wlserver.Error } {
+    let layout = host.shm_layout(buffer)?
+    let w = layout.width()
+    let h = layout.height()
+    if w > MAX_SIDE.to_u32() || h > MAX_SIDE.to_u32() { fail .Argument }
+    let opaque = layout.format() == wlserver.wl_shm_enum_format_entry_xrgb8888
+    if !opaque && layout.format() != wlserver.wl_shm_enum_format_entry_argb8888 { fail .Unsupported }
+    let size = w.to_u64()*h.to_u64()*4
+    let peer = size
+    let total = size
+    for s in d.surfaces {
+        let stored = s.image.pixels.len()+s.cache.image.pixels.len()
+        total += stored
+        if s.id.client == buffer.client { peer += stored }
+    }
+    if peer > d.limits.bytes || total > d.limits.total_bytes { fail .Memory }
+    let pixels = Vec.zeroed_u8(size)
+    host.read_rect(layout,0,0,w,h,mut pixels)?
+    if host.alive(buffer) { wlserver.wl_buffer_event_release_send(mut host,buffer)? }
+    Image { width: w.to_i32(), height: h.to_i32(), opaque, pixels: move pixels }
+}
+
+// Snapshot SHM at commit, even for synchronized children. Subsequent writes
+// after wl_buffer.release cannot affect the cache or the visible scene.
+priv fn stage(mut s: Surface, move image: Image) fails { wlserver.Error } {
+    let p = std.mem.replace(mut s.pending,Pending {})
+    s.pending.state = p.state.clone()
+    let changed = p.state.scale != s.state.scale || p.state.transform != s.state.transform
+    if p.attached {
+        s.cache.image = move image
+        s.cache.attached = true
+        s.cache.dx = coord(s.cache.dx+p.dx)
+        s.cache.dy = coord(s.cache.dy+p.dy)
+    }
+    let source = if s.cache.attached { s.cache.image } else { s.image }
+    if source.width%p.state.scale != 0 || source.height%p.state.scale != 0 { fail .Protocol }
+    let extent = dimensions(source,p.state)
+    let full = changed || p.buffer_damage || (p.attached && p.damage.empty())
+    let damage = if full { extent } else { clipped(p.damage,extent) }
+    s.cache.damage = union_rect(s.cache.damage,damage)
+    s.cache.state = move p.state
+    s.cache.frames.append_move(move p.frames)
+    s.cache.valid = true
+}
+
+priv fn apply_cache(mut s: Surface) {
+    if !s.cache.valid { return }
+    let cache = std.mem.replace(mut s.cache,Cache {})
+    if cache.attached {
+        s.image = move cache.image
+        if s.role != .Subsurface {
+            s.layout.x = coord(s.layout.x+cache.dx)
+            s.layout.y = coord(s.layout.y+cache.dy)
+        }
+    }
+    s.state = move cache.state
+    s.damage = union_rect(s.damage,cache.damage)
+    s.frames.append_move(move cache.frames)
+}
+
+// A synchronized ancestor forces all descendants into synchronized mode.
+priv fn synchronized(d: Desktop, start: u64) -> bool {
+    let i = start
+    while d.surfaces[i].role == .Subsurface {
+        if d.surfaces[i].sync { return true }
+        let .Some(id) = d.surfaces[i].parent else { break }
+        let .Ok(parent) = try index_of(d,id) else { break }
+        i = parent
+    }
+    false
+}
+
+// Positions and sibling order belong to the parent commit. A second
+// position request after that commit must wait for the next one, even if
+// the parent itself is still waiting for a synchronized ancestor.
+priv fn stage_stack(mut d: Desktop, i: u64) {
+    let stack: Vec<Placement> = []
+    for child in d.surfaces[i].next_order {
+        let .Ok(j) = try index_of(d,child) else { continue }
+        stack.push(Placement { id: child, x: d.surfaces[j].next_x, y: d.surfaces[j].next_y })
+    }
+    d.surfaces[i].cache.stack = move stack
+}
+
+priv fn apply_tree(mut d: Desktop, i: u64, forced: bool) {
+    let id = d.surfaces[i].id
+    if d.surfaces[i].cache.valid {
+        let stack = std.mem.take(mut d.surfaces[i].cache.stack)
+        apply_cache(mut d.surfaces[i])
+        d.surfaces[i].order.clear()
+        for item in stack {
+            let .Ok(j) = try index_of(d,item.id) else { continue }
+            if i != j {
+                if d.surfaces[j].parent != .Some(id) { continue }
+                d.surfaces[j].layout.x = item.x
+                d.surfaces[j].layout.y = item.y
+            }
+            d.surfaces[i].order.push(item.id)
+        }
+    }
+    let children = d.surfaces[i].order.clone()
+    for child in children {
+        if child == id { continue }
+        let .Ok(j) = try index_of(d,child) else { continue }
+        if forced || d.surfaces[j].sync { apply_tree(mut d,j,true) }
+    }
+}
+
+priv fn link_parent(mut d: Desktop, i: u64, parent: wlserver.Resource) fails { wlserver.Error } {
+    let id = d.surfaces[i].id
+    if id.client != parent.client || d.surfaces[i].parent.is_some() { fail .Protocol }
+    let ancestor = parent
+    loop {
+        if ancestor == id { fail .Protocol }
+        let j = index_of(d,ancestor)?
+        let .Some(next) = d.surfaces[j].parent else { break }
+        ancestor = next
+    }
+    d.surfaces[i].parent = .Some(parent)
+}
+
+priv fn new_subsurface(mut d: Desktop, object: wlserver.Resource, id: wlserver.Resource, parent: wlserver.Resource) fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    let j = index_of(d,parent)?
+    if d.surfaces[i].role != .None { fail .Protocol }
+    link_parent(mut d,i,parent)?
+    d.surfaces[i].role = .Subsurface
+    d.surfaces[i].object = .Some(object)
+    d.surfaces[j].next_order.push(id)
+}
+
+priv fn stack(mut d: Desktop, i: u64, sibling: wlserver.Resource, above: bool) fails { wlserver.Error } {
+    let .Some(parent) = d.surfaces[i].parent else { return }
+    let j = index_of(d,parent)?
+    let id = d.surfaces[i].id
+    let order: Vec<wlserver.Resource> = []
+    for item in d.surfaces[j].next_order {
+        if item == id { continue }
+        if item == sibling && !above { order.push(id) }
+        order.push(item)
+        if item == sibling && above { order.push(id) }
+    }
+    if !order.contains(id) { fail .Protocol }
+    d.surfaces[j].next_order = move order
+}
+
+priv fn sub_request(mut d: Desktop, id: wlserver.Resource, req: wlserver.wl_subsurface_Request) fails { wlserver.Error } {
+    let .Ok(i) = try role_index(d,id) else { return }
+    match req {
+        .SetPosition { arg_x, arg_y } => {
+            d.surfaces[i].next_x = coord(arg_x)
+            d.surfaces[i].next_y = coord(arg_y)
+        }
+        .PlaceAbove { arg_sibling } => stack(mut d,i,arg_sibling,true)?
+        .PlaceBelow { arg_sibling } => stack(mut d,i,arg_sibling,false)?
+        .SetSync => d.surfaces[i].sync = true
+        .SetDesync => {
+            d.surfaces[i].sync = false
+            // Also release caches of desynchronized descendants that no
+            // longer have any synchronized ancestor.
+            for j in 0..d.surfaces.len() {
+                if d.surfaces[j].cache.valid && !synchronized(d,j) { apply_tree(mut d,j,false) }
+            }
+        }
+        .Destroy => ()
+    }
+}
+
+priv fn commit(mut d: Desktop, mut host: wlserver.Server, i: u64) needs { wlserver.Native } fails { wlserver.Error } {
+    let role = d.surfaces[i].role
+    let buffer = d.surfaces[i].pending.buffer
+    let mapped = d.surfaces[i].image.width != 0
+    let shell = role == .Toplevel || role == .Layer || role == .Popup
+    if role == .Xdg || (shell && (d.surfaces[i].object.is_none() || (buffer.is_some() && !d.surfaces[i].configured))) { fail .Protocol }
+    let image = if buffer is .Some(b) { copy_buffer(d,mut host,b)? } else { Image {} }
+    stage(mut d.surfaces[i],move image)?
+    stage_stack(mut d,i)
+    if synchronized(d,i) { return }
+    apply_tree(mut d,i,false)
+    if !shell { return }
+    if !d.surfaces[i].initial {
+        configure(mut d,mut host,i)?
+    } else if mapped && d.surfaces[i].image.width == 0 {
+        d.surfaces[i].mapping = 0
+        d.surfaces[i].initial = false
+        d.surfaces[i].configured = false
+        d.surfaces[i].serials.clear()
+    } else if !mapped && d.surfaces[i].image.width != 0 {
+        if role == .Toplevel {
+            d.generation += 1
+            d.surfaces[i].mapping = d.generation
+        }
+        let id = d.surfaces[i].id
+        if role != .Popup { d.raise(id)? }
+        if d.policy.focus_on_map && ((role == .Toplevel && d.surfaces[i].workspace == d.active) || (role == .Layer && d.surfaces[i].state.layer.keyboard == 1)) {
+            d.focus(mut host,.Some(id))?
+        }
+    }
+}
+
+priv fn surface_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, req: wlserver.wl_surface_Request) needs { wlserver.Native } fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    match req {
+        .Attach { arg_buffer, arg_x, arg_y } => {
+            d.surfaces[i].pending.buffer = arg_buffer
+            d.surfaces[i].pending.attached = true
+            d.surfaces[i].pending.dx = coord(arg_x)
+            d.surfaces[i].pending.dy = coord(arg_y)
+        }
+        .Damage { arg_x, arg_y, arg_width, arg_height } => {
+            let rect = Rect { x: arg_x, y: arg_y, width: arg_width, height: arg_height }
+            let damage = clipped(rect,Rect { width: MAX_SIDE, height: MAX_SIDE })
+            d.surfaces[i].pending.damage = union_rect(d.surfaces[i].pending.damage,damage)
+        }
+        .DamageBuffer { .. } => d.surfaces[i].pending.buffer_damage = true
+        .Frame { arg_callback } => d.surfaces[i].pending.frames.push(arg_callback)
+        .SetInputRegion { arg_region } => d.surfaces[i].pending.state.input = snapshot_region(d,arg_region)?
+        .SetBufferScale { arg_scale } => {
+            if arg_scale <= 0 { fail .Protocol }
+            d.surfaces[i].pending.state.scale = arg_scale
+        }
+        .SetBufferTransform { arg_transform } => {
+            let t = wlserver.wl_output_enum_transform_to_wire(arg_transform)
+            if t > 7 { fail .Protocol }
+            d.surfaces[i].pending.state.transform = t
+        }
+        .Commit => commit(mut d,mut host,i)?
+        _ => ()
+    }
+}

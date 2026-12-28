@@ -1,0 +1,106 @@
+namespace wlnative
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Argument, Version, Unsupported, Closed, Limit, WouldBlock,
+    Connect, Memory, Transport, Disconnected, Protocol
+}
+
+@derive(Copy, Eq, Show)
+pub enum Role { Client, Server }
+
+/// Wire IDs alone are unsafe after reuse. Keep the complete handle.
+@derive(Copy, Eq, Show)
+pub struct Object {
+    pub id: u32
+    pub version: u32
+    priv owner: Owner
+    priv generation: u64
+    priv schema: u64
+}
+
+@derive(Copy, Eq, Show)
+priv struct Owner { socket: i32, opened: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Descriptor { priv owner: Owner, priv slot: u64, priv generation: u64 }
+
+/// Fixed carries signed 24.8 bits. New occurs only on received constructors.
+@derive(Eq, Show)
+pub enum Value {
+    Uint(u32), Int(i32), Fixed(i32), Text(str), Array(Vec<u8>),
+    Object(Object), New(Object), Fd(Descriptor), Null
+}
+
+pub struct Frame {
+    pub source: Object
+    pub opcode: u32
+    pub args: Vec<Value>
+}
+
+priv struct Message { signature: str, refs: str, since: u32, destructor: bool }
+priv struct Interface { name: str, version: u32, requests: Vec<Message>, events: Vec<Message> }
+
+@derive(Copy)
+priv struct Field { kind: u32, nullable: bool, target: Option<u64> }
+
+priv struct Layout {
+    packed: bool
+    fields: Vec<Field>
+    since: u32
+    destructor: bool
+    creates: bool
+    descriptors: u64
+}
+
+priv struct Schema { name: str, version: u32, requests: Vec<Layout>, events: Vec<Layout> }
+
+priv struct Protocol { schemas: Vec<Schema>, names: Map<str,u64> }
+
+priv fn layouts(messages: Vec<Message>, names: Map<str,u64>, registry_bind: bool, core: bool) -> Vec<Layout> fails { Error } {
+    let result: Vec<Layout> = []
+    for m in messages {
+        let fields: Vec<Field> = []
+        let targets = m.refs.split(",")
+        let nullable = false
+        let creates = false
+        let descriptors: u64 = 0
+        for kind in m.signature.chars() {
+            if kind >= '0' && kind <= '9' { continue }
+            if kind == '?' { nullable = true; continue }
+            let i = fields.len()
+            if i >= 20 { fail .Unsupported }
+            let target: Option<u64> = .None
+            if i < targets.len() && !targets[i].is_empty() {
+                target = .Some(names.get(targets[i]) catch { _ => { fail .Unsupported } })
+            }
+            if kind == 'n' {
+                if creates || (target.is_none() && !(registry_bind && m.signature == "usun")) { fail .Unsupported }
+                creates = true
+            }
+            if kind == 'h' { descriptors += 1 }
+            fields.push(Field { kind, nullable, target })
+            nullable = false
+        }
+        let packed = !core && packed_shape(fields,m.destructor)
+        result.push(Layout { packed, fields, since: m.since, destructor: m.destructor, creates, descriptors })
+    }
+    move result
+}
+
+priv fn protocol() -> Protocol fails { Error } {
+    let all = protocol_interfaces()
+    let names: Map<str,u64> = Map.new()
+    for i in 0..all.len() {
+        if names.contains(all[i].name) { fail .Unsupported }
+        names.insert(all[i].name.clone(),i)
+    }
+    let schemas: Vec<Schema> = []
+    for api in all {
+        let core = api.name == "wl_registry" || api.name == "wl_display"
+        let requests = layouts(api.requests,names,api.name == "wl_registry",core)?
+        let events = layouts(api.events,names,false,core)?
+        schemas.push(Schema { name: api.name.clone(), version: api.version, requests, events })
+    }
+    Protocol { schemas, names }
+}

@@ -1,0 +1,169 @@
+namespace wlnative
+
+// Linux msghdr (7 words). The first two words, msg_name and msg_namelen,
+// are unused on connected stream sockets. cmsg_len excludes final padding.
+priv fn header(scratch: u64, size: u64, control: u64) -> [u64; 7] needs { Native } {
+    let _ = Native.write_words(scratch,[scratch+16+CONTROL,size],16)
+    [0,0,scratch,1,scratch+16,control,0]
+}
+
+priv fn pack(scratch: u64, files: Vec<i32>) -> u64 needs { Native } {
+    if files.is_empty() { return 0 }
+    let bytes = std.bytes.Bytes.zeroed(CONTROL)
+    let len = 16+files.len()*4
+    bytes.put_u64_le(0,len)
+    bytes.put_u32_le(8,1) // SOL_SOCKET
+    bytes.put_u32_le(12,1) // SCM_RIGHTS
+    for i in 0..files.len() { bytes.put_u32_le(16+i*4,files[i].to_u32()) }
+    let space = (len+7)/8*8
+    let _ = Native.write(scratch+16,bytes,space)
+    space
+}
+
+// Even on truncation or unexpected control data, retain every installed
+// descriptor so the failure path can close it. The kernel owns cmsg headers.
+priv fn unpack(scratch: u64, count: u64, mut files: Vec<i32>) needs { Native } fails { Error } {
+    if count == 0 { return }
+    if count > CONTROL { fail .Protocol }
+    let data: [u8; 128] = [0; 128]
+    let _ = Native.read(mut data,scratch+16,count)
+    let at: u64 = 0
+    let rejected = false
+    while at+16 <= count {
+        let len = std.bytes.load_u64_le(data,at)
+        if len < 16 || len > count-at { fail .Protocol }
+        let level = std.bytes.load_u32_le(data,at+8)
+        let kind = std.bytes.load_u32_le(data,at+12)
+        if level == 1 && (kind == 1 || kind == 4) {
+            // SCM_PIDFD also installs an fd, but isn't Wayland data.
+            if kind != 1 || len < 20 || len%4 != 0 { rejected = true }
+            for i in 0..(len-16)/4 {
+                let fd = std.bytes.load_u32_le(data,at+16+i*4)
+                if fd <= 2147483647 { files.push(fd.to_i32()) } else { rejected = true }
+            }
+        } else { rejected = true }
+        at += (len+7)/8*8
+    }
+    if rejected || files.len() > FILE_LIMIT { fail .Protocol }
+}
+
+priv fn broken(mut c: Connection, problem: Error) -> Error needs { Native } {
+    c.failed = true
+    discard(c.incoming)
+    c.incoming.clear()
+    discard(c.outgoing)
+    c.outgoing.clear()
+    c.tx.clear()
+    problem
+}
+
+/// Drain until empty or blocked. Ancillary data transfers exactly once,
+/// on the first positive byte count, even after a short write.
+pub fn Connection.flush(mut c: Connection) -> bool needs { Native } fails { Error } {
+    if c.failed || (c.terminal && c.state.role is .Client) { fail .Closed }
+    while !c.tx.is_empty() {
+        let count = std.num.min(c.tx.len(),BLOCK)
+        let h = header(c.scratch,count,pack(c.scratch,c.outgoing))
+        let _ = Native.write(c.scratch+16+CONTROL,c.tx,count)
+        // MSG_DONTWAIT | MSG_NOSIGNAL
+        match try Native.send(c.fd,h,16448) {
+            .Ok(n) if n > 0 => {
+                discard(c.outgoing)
+                c.outgoing.clear()
+                c.tx.consume(n.to_u64())
+                c.state.sent += n.to_u64()
+            }
+            .Err(e) if e.code == std.os.EAGAIN || e.code == std.os.EINTR => return false
+            _ => fail broken(mut c,.Transport)
+        }
+    }
+    true
+}
+
+priv fn receive(mut c: Connection) -> bool needs { Native } fails { Error } {
+    // Compact once per read, never shift every following frame on dispatch.
+    if c.consumed != 0 { c.rx.consume(c.consumed); c.consumed = 0 }
+    let limit = std.num.min(BLOCK,QUEUE_BYTES-c.rx.len())
+    if limit == 0 { fail broken(mut c,.Limit) }
+    let h = header(c.scratch,limit,CONTROL)
+    // MSG_CMSG_CLOEXEC | MSG_DONTWAIT
+    let n = match try Native.receive(c.fd,mut h,1073741888) {
+        .Ok(size) => size.to_u64()
+        .Err(e) if e.code == std.os.EAGAIN || e.code == std.os.EINTR => return false
+        _ => fail broken(mut c,.Transport)
+    }
+    let result = try unpack(c.scratch,h[5],mut c.incoming)
+    if result.is_err() || (h[6] & 40) != 0 { fail broken(mut c,.Protocol) } // CTRUNC | TRUNC
+    if n == 0 {
+        if !c.rx.is_empty() || !c.incoming.is_empty() { fail broken(mut c,.Protocol) }
+        fail broken(mut c,.Disconnected)
+    }
+    let start = c.rx.len()
+    c.rx.resize(start+n,0)
+    let _ = Native.read(mut c.rx.slice_mut(start,start+n),c.scratch+16+CONTROL,n)
+    true
+}
+
+/// Flush queued traffic and wait for one frame. The deadline includes
+/// interrupted polls, partial reads and write retries. Zero never sleeps.
+pub fn Connection.dispatch(mut c: Connection, timeout_ms: u32) -> Option<Frame> needs { Native } fails { Error } {
+    let args: Vec<Value> = []
+    let .Some((source,opcode)) = c.dispatch_into(timeout_ms,mut args)? else { return .None }
+    .Some(Frame { source, opcode, args: move args })
+}
+
+/// Like dispatch, retaining the caller's argument capacity across reads.
+pub fn Connection.dispatch_into(mut c: Connection, timeout_ms: u32, mut args: Vec<Value>) -> Option<(Object,u32)> needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    let deadline = std.perf.now_ns()+timeout_ms.to_u64()*1000000
+    let polled = false
+    loop {
+        let flushed = c.flush()?
+        let mask: i16 = if flushed { 0 } else { std.os.POLLOUT }
+        let result = try c.pending_into(mut args)
+        match move result {
+            .Ok(.Some(header)) => return .Some(header)
+            .Ok(.None) => mask = mask | std.os.POLLIN
+            // Automatic delete_id needs space. Keep the frame intact
+            // and wait for output progress before reading more bytes.
+            .Err(.WouldBlock) => ()
+            .Err(e) => fail e
+        }
+        if !wait_io(mut c,mask,deadline,polled)? { return .None }
+        polled = true
+    }
+}
+
+/// Read another block after draining buffered frames. A true result may
+/// contain only part of a frame. Use pending_into for unmatched traffic.
+pub fn Connection.refill(mut c: Connection, timeout_ms: u32) -> bool needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    let deadline = std.perf.now_ns()+timeout_ms.to_u64()*1000000
+    let polled = false
+    loop {
+        let buffered = c.rx.len()-c.consumed
+        let mask = if c.flush()? { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+        if !wait_io(mut c,mask,deadline,polled)? { return false }
+        if c.rx.len()-c.consumed > buffered { return true }
+        polled = true
+    }
+}
+
+priv fn wait_io(mut c: Connection, mask: i16, deadline: u64, polled: bool) -> bool needs { Native } fails { Error } {
+    let now = std.perf.now_ns()
+    if polled && now >= deadline { return false }
+    let ms = if now >= deadline { 0u64 } else { (deadline-now+999999)/1000000 }
+    let batch = std.os.poll_batch(c.fd,mask)
+    match try Native.poll(mut batch,1,std.num.min(ms,2147483647u64).to_i32()) {
+        .Ok(n) if n > 0 => {
+            let flags = batch.items[0].revents
+            if (flags & std.os.POLLIN) != 0 || (flags & std.os.POLLOUT) == 0 {
+                let _ = receive(mut c)?
+            }
+        }
+        .Ok(_) => ()
+        .Err(e) if e.code == std.os.EINTR => ()
+        _ => fail broken(mut c,.Transport)
+    }
+    true
+}

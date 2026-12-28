@@ -1,0 +1,129 @@
+namespace wlwindow
+
+priv struct Devices {
+    seat: Option<wlinput.Seat> = .None
+    pointer: u64 = 0
+    focus: u64 = 0
+    held: Vec<u32> = []
+}
+
+priv fn discover(mut devices: Devices, mut c: wlgen.Connection) needs { wlgen.Native } fails { wlgen.Error } {
+    if devices.seat is .Some(seat) {
+        if c.advertised(seat.global) { return }
+        let seat = seat
+        seat.release(mut c)?
+        devices = Devices {}
+    }
+    if c.has_global("wl_seat") {
+        for g in c.globals() {
+            if g.name == "wl_seat" { devices.seat = .Some(wlinput.Seat.bind(mut c,g.id)?); break }
+        }
+    }
+}
+
+priv fn identify(windows: [Window], surface: wlgen.Proxy) -> u64 {
+    for w in windows { if w.surface == surface { return w.id } }
+    0
+}
+
+priv fn motion(windows: [Window], id: u64, raw_x: i32, raw_y: i32, mut out: Vec<Event>) {
+    for w in windows {
+        if w.id == id {
+            let x = wlgen.fixed_to_double(raw_x)
+            let y = wlgen.fixed_to_double(raw_y)
+            let size = physical(w.logical,w.scale) ?? w.logical
+            out.push(.Pointer { id, x, y, px: x*size.width.to_f64()/w.logical.width.to_f64(), py: y*size.height.to_f64()/w.logical.height.to_f64() })
+        }
+    }
+}
+
+priv fn device_event(mut d: Devices, mut c: wlgen.Connection, windows: [Window], e: wlgen.Event, mut out: Vec<Event>) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(s) = d.seat else { return false }
+    if e.source == s.seat {
+        if wlgen.wl_seat_decode_event(c,e)? is .Some(.Capabilities { arg_capabilities }) {
+            s.capabilities(mut c,wlgen.wl_seat_enum_capability_to_wire(arg_capabilities))?
+            if s.pointer.is_none() { d.pointer = 0 }
+            if s.keyboard.is_none() { d.focus = 0; d.held.clear() }
+        }
+    } else if s.pointer == .Some(e.source) {
+        match wlgen.wl_pointer_decode_event(c,e)? {
+            .Some(.Enter { arg_serial, arg_surface, arg_surface_x, arg_surface_y }) => {
+                d.pointer = identify(windows,arg_surface)
+                s.serial = .Some(arg_serial)
+                let _ = s.set_cursor(mut c,.Default)?
+                motion(windows,d.pointer,arg_surface_x,arg_surface_y,mut out)
+            }
+            .Some(.Leave { .. }) => { d.pointer = 0; s.serial = .None }
+            .Some(.Motion { arg_surface_x, arg_surface_y, .. }) => motion(windows,d.pointer,arg_surface_x,arg_surface_y,mut out)
+            .Some(.Button { arg_button, arg_state, arg_serial, .. }) => out.push(.Button { id: d.pointer, button: arg_button, down: arg_state is .Entry_pressed, serial: arg_serial })
+            .Some(.Axis { arg_axis, arg_value, .. }) => out.push(.Scroll { id: d.pointer, axis: wlgen.wl_pointer_enum_axis_to_wire(arg_axis), value: wlgen.fixed_to_double(arg_value) })
+            .Some(.AxisValue120 { arg_axis, arg_value120 }) => out.push(.Wheel { id: d.pointer, axis: wlgen.wl_pointer_enum_axis_to_wire(arg_axis), value120: arg_value120 })
+            _ => ()
+        }
+    } else if s.keyboard == .Some(e.source) {
+        match wlgen.wl_keyboard_decode_event(c,e)? {
+            .Some(.Enter { arg_surface, arg_serial, .. }) => { d.focus = identify(windows,arg_surface); out.push(.Focus { id: d.focus, entered: true, serial: arg_serial }) }
+            .Some(.Leave { arg_serial, .. }) => { out.push(.Focus { id: d.focus, entered: false, serial: arg_serial }); d.focus = 0; d.held.clear(); s.repeat.stop() }
+            .Some(.Keymap { arg_fd, arg_size, arg_format }) => {
+                if wlgen.wl_keyboard_enum_keymap_format_to_wire(arg_format) == 1 { out.push(.Keymap(wlinput.read_map(mut c,arg_fd,arg_size)?)) }
+                else { c.close_fd(arg_fd)? }
+            }
+            .Some(.Modifiers { arg_mods_depressed, arg_mods_latched, arg_mods_locked, arg_group, .. }) => out.push(.Modifiers { depressed: arg_mods_depressed, latched: arg_mods_latched, locked: arg_mods_locked, group: arg_group })
+            .Some(.RepeatInfo { arg_rate, arg_delay }) => s.repeat.configure(arg_rate,arg_delay)
+            .Some(.Key { arg_serial, arg_key, arg_state, .. }) => {
+                let down = arg_state is .Entry_pressed
+                if !down {
+                    d.held.retain { key => key != arg_key }
+                    s.repeat.key(arg_key,false,0)
+                } else if d.held.len() < 256 && !d.held.contains(arg_key) { d.held.push(arg_key) }
+                out.push(.Key { id: d.focus, key: arg_key, down, serial: arg_serial })
+            }
+            _ => ()
+        }
+    } else if s.touch == .Some(e.source) && wlgen.wl_touch_decode_event(c,e)? is .Some(v) { out.push(.Touch(move v)) }
+    else if s.relative == .Some(e.source) && wlgen.zwp_relative_pointer_v1_decode_event(c,e)? is .Some(v) { out.push(.Relative(move v)) }
+    else if s.swipe == .Some(e.source) && wlgen.zwp_pointer_gesture_swipe_v1_decode_event(c,e)? is .Some(v) { out.push(.Swipe(move v)) }
+    else if s.pinch == .Some(e.source) && wlgen.zwp_pointer_gesture_pinch_v1_decode_event(c,e)? is .Some(v) { out.push(.Pinch(move v)) }
+    else if s.hold == .Some(e.source) && wlgen.zwp_pointer_gesture_hold_v1_decode_event(c,e)? is .Some(v) { out.push(.Hold(move v)) }
+    else if s.ime == .Some(e.source) && wlgen.zwp_text_input_v3_decode_event(c,e)? is .Some(v) { out.push(.Ime(move v)) }
+    else { return false }
+    d.seat = .Some(move s)
+    true
+}
+
+pub fn App.seat(app: App) -> Option<wlgen.Proxy> {
+    if app.devices.seat is .Some(s) { return .Some(s.seat) }
+    .None
+}
+
+pub fn App.repeat(mut app: App, key: u32) {
+    // A later release or leave may already have arrived in the same batch.
+    if !app.devices.held.contains(key) || app.devices.focus == 0 { return }
+    if app.devices.seat is .Some(s) {
+        let s = s
+        s.repeat.key(key,true,std.perf.now_ns()/1000000)
+        app.devices.seat = .Some(move s)
+    }
+}
+
+pub fn App.cursor(mut app: App, cursor: wlinput.Cursor) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(s) = app.devices.seat else { return false }
+    s.set_cursor(mut app.connection,cursor)?
+}
+
+pub fn App.capture(mut app: App, id: u64, mode: wlinput.Capture) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let surface = app.surface(id)?
+    let .Some(s) = app.devices.seat else { return false }
+    let ok = s.constrain(mut app.connection,surface,mode)?
+    app.devices.seat = .Some(move s)
+    ok
+}
+
+pub fn App.text_input(mut app: App, enabled: bool) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(s) = app.devices.seat else { return false }
+    let .Some(ime) = s.ime else { return false }
+    if enabled { wlgen.zwp_text_input_v3_request_enable_send(mut app.connection,ime)? }
+    else { wlgen.zwp_text_input_v3_request_disable_send(mut app.connection,ime)? }
+    wlgen.zwp_text_input_v3_request_commit_send(mut app.connection,ime)?
+    true
+}

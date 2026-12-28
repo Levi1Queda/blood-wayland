@@ -1,0 +1,136 @@
+namespace wlrender
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum Transform { Normal, Right, Inverted, Left }
+
+@derive(Copy, Eq, Show)
+pub enum Error { Size }
+
+/// Intersect in widened coordinates. Empty rectangles have no pixels.
+pub fn Rect.clip(r: Rect, width: i32, height: i32) -> Option<Rect> {
+    let x = std.num.max(0i32,r.x)
+    let y = std.num.max(0i32,r.y)
+    let right = std.num.min(width.to_i64(),r.x.to_i64()+r.width.to_i64())
+    let bottom = std.num.min(height.to_i64(),r.y.to_i64()+r.height.to_i64())
+    if right <= x.to_i64() || bottom <= y.to_i64() { return .None }
+    .Some(Rect { x, y, width: right.to_i32()-x, height: bottom.to_i32()-y })
+}
+
+/// Convert straight 0xAARRGGBB into Wayland premultiplied ARGB.
+pub fn premultiply(color: u32) -> u32 {
+    let a = color >> 24
+    (a << 24) | (((((color >> 16) & 255)*a+127)/255) << 16)
+        | (((((color >> 8) & 255)*a+127)/255) << 8) | (((color & 255)*a+127)/255)
+}
+
+/// Packed, premultiplied BGRA bytes. Keep dimensions and allocation together.
+pub struct Canvas {
+    priv w: i32
+    priv h: i32
+    priv pixels: Vec<u8>
+    priv dirty: Option<Rect> = .None
+}
+
+pub fn Canvas.new(width: i32, height: i32) -> Canvas fails { Error } {
+    if width < 1 || height < 1 || width > 8192 || height > 8192 || width.to_u64()*height.to_u64() > 16777216 { fail .Size }
+    Canvas { w: width, h: height, pixels: Vec.zeroed_u8(width.to_u64()*height.to_u64()*4),
+        dirty: .Some(Rect { x: 0, y: 0, width, height }) }
+}
+
+pub fn Canvas.width(c: Canvas) -> i32 { c.w }
+pub fn Canvas.height(c: Canvas) -> i32 { c.h }
+pub fn Canvas.bytes(c: Canvas) -> [u8] { c.pixels.view_of() }
+pub fn Canvas.damage(c: Canvas) -> Option<Rect> { c.dirty }
+pub fn Canvas.clean(mut c: Canvas) { c.dirty = .None }
+
+priv fn mark(mut c: Canvas, r: Rect) {
+    let .Some(prev) = c.dirty else { c.dirty = .Some(r); return }
+    let x = std.num.min(prev.x,r.x)
+    let y = std.num.min(prev.y,r.y)
+    c.dirty = .Some(Rect { x, y, width: std.num.max(prev.x+prev.width,r.x+r.width)-x,
+        height: std.num.max(prev.y+prev.height,r.y+r.height)-y })
+}
+
+@inline
+priv fn index(c: Canvas, x: i32, y: i32) -> u64 { (y*c.w+x).to_u64()*4 }
+
+@inline
+priv fn put(mut c: Canvas, i: u64, pixel: u32) {
+    c.pixels[i] = (pixel & 255).to_u8()
+    c.pixels[i+1] = ((pixel >> 8) & 255).to_u8()
+    c.pixels[i+2] = ((pixel >> 16) & 255).to_u8()
+    c.pixels[i+3] = (pixel >> 24).to_u8()
+}
+
+/// Replace a rectangle with a premultiplied pixel, clipping at canvas edges.
+pub fn Canvas.fill(mut c: Canvas, x: i32, y: i32, width: i32, height: i32, color: u32) {
+    let rect = Rect { x, y, width, height }
+    let .Some(r) = rect.clip(c.w,c.h) else { return }
+    mark(mut c,r)
+    for row in r.y..r.y+r.height {
+        let start = index(c,r.x,row)
+        for col in 0..r.width.to_u64() { put(mut c,start+col*4,color) }
+    }
+}
+
+pub fn Canvas.clear(mut c: Canvas, color: u32) { c.fill(0,0,c.w,c.h,color) }
+
+pub fn Canvas.circle(mut c: Canvas, x: i32, y: i32, radius: i32, color: u32) {
+    if radius < 0 || radius > 8192 || x < -radius || y < -radius || x >= c.w+radius || y >= c.h+radius { return }
+    for dy in -radius..=radius {
+        let dx = std.f64.sqrt((radius*radius-dy*dy).to_f64()).to_i32()
+        c.fill(x-dx,y+dy,dx*2+1,1,color)
+    }
+}
+
+/// Draw one canvas over another with nearest-neighbour scaling and rotation.
+pub fn Canvas.over(mut dst: Canvas, src: Canvas, box: Rect, transform: Transform = .Normal) {
+    let .Some(r) = box.clip(dst.w,dst.h) else { return }
+    mark(mut dst,r)
+    let swap = transform == .Right || transform == .Left
+    let w = if swap { src.h } else { src.w }
+    let h = if swap { src.w } else { src.h }
+    for y in r.y..r.y+r.height {
+        let v = ((y.to_i64()-box.y.to_i64())*h.to_i64()/box.height.to_i64()).to_i32()
+        for x in r.x..r.x+r.width {
+            let u = ((x.to_i64()-box.x.to_i64())*w.to_i64()/box.width.to_i64()).to_i32()
+            let (sx,sy) = match transform {
+                .Normal => (u,v)
+                .Right => (v,src.h-1-u)
+                .Inverted => (src.w-1-u,src.h-1-v)
+                .Left => (src.w-1-v,u)
+            }
+            let i = index(src,sx,sy)
+            let j = index(dst,x,y)
+            let inv = 255u32-src.pixels[i+3].to_u32()
+            for k in 0..4u64 {
+                let val = src.pixels[i+k].to_u32()+(dst.pixels[j+k].to_u32()*inv+127)/255
+                dst.pixels[j+k] = std.num.min(val,255u32).to_u8()
+            }
+        }
+    }
+}
+
+/// Round brush stroke between two canvas points, clipped at the edges.
+pub fn Canvas.stroke(mut c: Canvas, ax: i32, ay: i32, bx: i32, by: i32, radius: i32, color: u32) {
+    if radius < 0 || radius > 64 { return }
+    let x = std.num.clamp(ax,-65i32,c.w+65)
+    let y = std.num.clamp(ay,-65i32,c.h+65)
+    let end_x = std.num.clamp(bx,-65i32,c.w+65)
+    let end_y = std.num.clamp(by,-65i32,c.h+65)
+    let dx = std.i32.abs(end_x-x)
+    let dy = -std.i32.abs(end_y-y)
+    let sx: i32 = if end_x > x { 1 } else { -1 }
+    let sy: i32 = if end_y > y { 1 } else { -1 }
+    let err = dx+dy
+    loop {
+        c.circle(x,y,radius,color)
+        if x == end_x && y == end_y { break }
+        let twice = err*2
+        if twice >= dy { err += dy; x += sx }
+        if twice <= dx { err += dx; y += sy }
+    }
+}

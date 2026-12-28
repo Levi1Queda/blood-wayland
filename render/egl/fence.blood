@@ -1,0 +1,61 @@
+namespace wlegl
+
+priv const NATIVE_FENCE: u32 = 0x3144
+priv const FENCE_EXT: str = "EGL_ANDROID_native_fence_sync"
+
+/// Export a close-on-exec sync_file for prior commands on this context.
+pub fn Renderer.fence(r: Renderer) -> std.os.Fd needs { Native, Extensions } fails { Error } {
+    let dup = entry(r,FENCE_EXT,c"eglDupNativeFenceFDANDROID")?
+    let sync = Extensions.sync(r.display,NATIVE_FENCE,[0x3038u64])
+    if sync == 0 { fail .Unsupported }
+    defer { let _ = Extensions.destroy_sync(r.display,sync) }
+    Extensions.flush()
+    check_gl()?
+    let fd = Extensions.dup_fence(dup,r.display,sync)
+    if fd < 0 { fail .Unsupported }
+    if Extensions.fcntl(fd,2,1) != 0 { let _ = Extensions.close(fd); fail .Unsupported }
+    std.os.from_raw(fd)
+}
+
+/// Import and consume a native fence. False means the timeout expired.
+/// This is a bounded CPU wait. For asynchronous waits poll the fd instead.
+pub fn Renderer.wait_fence(r: Renderer, move file: std.os.Fd, timeout_ms: u32) -> bool needs { Native, Extensions } fails { Error } {
+    let fd = std.os.into_raw(move file)
+    if fd < 0 { fail .Unsupported }
+    if Native.active() != r.context || !r.supports(FENCE_EXT) {
+        let _ = Extensions.close(fd)
+        fail .Unsupported
+    }
+    // EGL owns the passed descriptor from this call onward.
+    let sync = Extensions.sync(r.display,NATIVE_FENCE,[0x3145,fd.to_u64(),0x3038])
+    if sync == 0 { fail .Unsupported }
+    defer { let _ = Extensions.destroy_sync(r.display,sync) }
+    match Extensions.wait_sync(r.display,sync,0,timeout_ms.to_u64()*1000000) {
+        0x30f6 => true
+        0x30f5 => false
+        _ => fail .Unsupported
+    }
+}
+
+/// Export a texture snapshot and an acquire fence without glFinish. The
+/// receiver must wait on the fence before reading the image.
+pub fn Renderer.export_fenced(r: Renderer) -> (DmaBuf,std.os.Fd) needs { Native, Extensions } fails { Error } {
+    if !r.supports(FENCE_EXT) { fail .Unsupported }
+    let image = snapshot(r,false)?
+    errdefer image.close()
+    let file = r.fence()?
+    (move image,move file)
+}
+
+/// Adopt a trusted, negotiated, single-plane RGB buffer for read_dmabuf.
+/// Layout validation here is independent of the driver's import checks.
+pub fn DmaBuf.from_rgb(move file: std.os.Fd, width: i32, height: i32, fourcc: u32, stride: u32, offset: u32, modifier: u64) -> DmaBuf needs { Extensions } fails { Error } {
+    let fd = std.os.into_raw(move file)
+    errdefer { let _ = Extensions.close(fd) }
+    let _ = validate(width,height)?
+    if fourcc != 0x34325241 && fourcc != 0x34325258 && fourcc != 0x34324241 && fourcc != 0x34324258 { fail .Unsupported }
+    if stride < width.to_u32()*4 || stride > 2147483647 || offset > 2147483647
+        || offset.to_u64()+stride.to_u64()*(height.to_u64()-1)+width.to_u64()*4 > 4294967296 { fail .Size }
+    if Extensions.fcntl(fd,2,1) != 0 { fail .Unsupported }
+    DmaBuf { fd, width, height, fourcc, stride: stride.to_i32(), offset: offset.to_i32(), modifier }
+}

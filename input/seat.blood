@@ -1,0 +1,198 @@
+namespace wlinput
+
+@derive(Copy, Eq, Show)
+pub enum Capture { Free, Confined, Locked }
+
+@derive(Copy, Eq, Show)
+pub enum Cursor { Default, Text, Crosshair, Hand, Hidden }
+
+@derive(Copy, Eq, Show)
+pub struct Repeat {
+    pub rate: i32 = 0
+    pub delay: i32 = 0
+    priv held: Option<u32> = .None
+    priv due: u64 = 0
+}
+
+pub fn Repeat.new() -> Repeat { Repeat {} }
+
+pub fn Repeat.configure(mut r: Repeat, rate: i32, delay: i32) {
+    r.held = .None
+    r.rate = std.num.clamp(rate,0i32,1000i32)
+    r.delay = std.num.clamp(delay,0i32,60000i32)
+}
+
+pub fn Repeat.stop(mut r: Repeat) { r.held = .None }
+
+pub fn Repeat.key(mut r: Repeat, code: u32, down: bool, now_ms: u64) {
+    if !down {
+        if r.held == .Some(code) { r.stop() }
+    } else if r.rate > 0 && now_ms <= std.u64.MAX-r.delay.to_u64() {
+        r.held = .Some(code)
+        r.due = now_ms+r.delay.to_u64()
+    }
+}
+
+pub fn Repeat.wait(r: Repeat, now_ms: u64, timeout: u32) -> u32 {
+    if r.held.is_none() { return timeout }
+    if r.due <= now_ms { return 0 }
+    std.num.min(timeout.to_u64(),r.due-now_ms).to_u32()
+}
+
+/// Emit at most one repeat after a late wakeup.
+pub fn Repeat.tick(mut r: Repeat, now_ms: u64) -> Option<u32> {
+    if r.held.is_none() || r.due > now_ms || r.rate <= 0 { return .None }
+    let delta = std.num.max(1u64,1000u64/r.rate.to_u64())
+    if now_ms > std.u64.MAX-delta { r.stop(); return .None }
+    r.due = now_ms+delta
+    r.held
+}
+
+pub struct Seat {
+    pub global: u32
+    pub seat: wlgen.Proxy
+    pub pointer: Option<wlgen.Proxy> = .None
+    pub keyboard: Option<wlgen.Proxy> = .None
+    pub touch: Option<wlgen.Proxy> = .None
+    pub repeat: Repeat = Repeat {}
+    pub ime: Option<wlgen.Proxy> = .None
+    pub relative: Option<wlgen.Proxy> = .None
+    pub pinch: Option<wlgen.Proxy> = .None
+    pub swipe: Option<wlgen.Proxy> = .None
+    pub hold: Option<wlgen.Proxy> = .None
+    pub serial: Option<u32> = .None
+    priv cursor: Option<wlgen.Proxy> = .None
+    priv constraint: Option<wlgen.Proxy> = .None
+    priv capture: Capture = .Free
+    priv shape_manager: Option<wlgen.Proxy> = .None
+    priv constraint_manager: Option<wlgen.Proxy> = .None
+    priv relative_manager: Option<wlgen.Proxy> = .None
+    priv gestures: Option<wlgen.Proxy> = .None
+}
+
+/// Bind an explicit registry ID, so separate seats can have independent state.
+pub fn Seat.bind(mut c: wlgen.Connection, id: u32) -> Seat needs { wlgen.Native } fails { wlgen.Error } {
+    let seat = c.bind(id,wlgen.wl_seat_interface(),9)?
+    let s = Seat { global: id, seat }
+    if c.has_global("wp_cursor_shape_manager_v1") { s.shape_manager = .Some(wlgen.wp_cursor_shape_manager_v1_bind(mut c,1,1)?) }
+    if c.has_global("zwp_relative_pointer_manager_v1") { s.relative_manager = .Some(wlgen.zwp_relative_pointer_manager_v1_bind(mut c,1,1)?) }
+    if c.has_global("zwp_pointer_constraints_v1") { s.constraint_manager = .Some(wlgen.zwp_pointer_constraints_v1_bind(mut c,1,1)?) }
+    if c.has_global("zwp_pointer_gestures_v1") { s.gestures = .Some(wlgen.zwp_pointer_gestures_v1_bind(mut c,1,3)?) }
+    if c.has_global("zwp_text_input_manager_v3") {
+        let manager = wlgen.zwp_text_input_manager_v3_bind(mut c,1,1)?
+        s.ime = .Some(wlgen.zwp_text_input_manager_v3_request_get_text_input_construct(mut c,manager,seat)?)
+        wlgen.zwp_text_input_manager_v3_request_destroy_send(mut c,manager)?
+    }
+    s
+}
+
+pub fn Seat.release_capture(mut s: Seat, mut c: wlgen.Connection) needs { wlgen.Native } fails { wlgen.Error } {
+    if s.constraint is .Some(p) {
+        if s.capture == .Locked { wlgen.zwp_locked_pointer_v1_request_destroy_send(mut c,p)? }
+        else { wlgen.zwp_confined_pointer_v1_request_destroy_send(mut c,p)? }
+    }
+    s.constraint = .None
+    s.capture = .Free
+}
+
+pub fn Seat.constrain(mut s: Seat, mut c: wlgen.Connection, surface: wlgen.Proxy, mode: Capture) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    s.release_capture(mut c)?
+    if mode == .Free { return true }
+    let .Some(manager) = s.constraint_manager else { return false }
+    let .Some(pointer) = s.pointer else { return false }
+    s.constraint = if mode == .Locked {
+        .Some(wlgen.zwp_pointer_constraints_v1_request_lock_pointer_construct(mut c,manager,surface,pointer,.None,.Entry_persistent)?)
+    } else {
+        .Some(wlgen.zwp_pointer_constraints_v1_request_confine_pointer_construct(mut c,manager,surface,pointer,.None,.Entry_persistent)?)
+    }
+    s.capture = mode
+    true
+}
+
+pub fn Seat.set_cursor(s: Seat, mut c: wlgen.Connection, mode: Cursor) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(serial) = s.serial else { return false }
+    let .Some(pointer) = s.pointer else { return false }
+    if mode == .Hidden {
+        wlgen.wl_pointer_request_set_cursor_send(mut c,pointer,serial,.None,0,0)?
+        return true
+    }
+    let .Some(device) = s.cursor else { return false }
+    let shape: wlgen.wp_cursor_shape_device_v1_enum_shape_Type = match mode {
+        .Text => .Entry_text
+        .Crosshair => .Entry_crosshair
+        .Hand => .Entry_pointer
+        _ => .Entry_default
+    }
+    wlgen.wp_cursor_shape_device_v1_request_set_shape_send(mut c,device,serial,shape)?
+    true
+}
+
+pub fn Seat.capabilities(mut s: Seat, mut c: wlgen.Connection, mask: u32) needs { wlgen.Native } fails { wlgen.Error } {
+    if (mask & 1) != 0 && s.pointer.is_none() {
+        let p = wlgen.wl_seat_request_get_pointer_construct(mut c,s.seat)?
+        s.pointer = .Some(p)
+        if s.shape_manager is .Some(m) { s.cursor = .Some(wlgen.wp_cursor_shape_manager_v1_request_get_pointer_construct(mut c,m,p)?) }
+        if s.relative_manager is .Some(m) { s.relative = .Some(wlgen.zwp_relative_pointer_manager_v1_request_get_relative_pointer_construct(mut c,m,p)?) }
+        if s.gestures is .Some(m) {
+            s.pinch = .Some(wlgen.zwp_pointer_gestures_v1_request_get_pinch_gesture_construct(mut c,m,p)?)
+            s.swipe = .Some(wlgen.zwp_pointer_gestures_v1_request_get_swipe_gesture_construct(mut c,m,p)?)
+            if m.version >= 3 { s.hold = .Some(wlgen.zwp_pointer_gestures_v1_request_get_hold_gesture_construct(mut c,m,p)?) }
+        }
+    } else if (mask & 1) == 0 && s.pointer is .Some(p) {
+        s.release_capture(mut c)?
+        if s.cursor is .Some(d) { wlgen.wp_cursor_shape_device_v1_request_destroy_send(mut c,d)?; s.cursor = .None }
+        if s.relative is .Some(d) { wlgen.zwp_relative_pointer_v1_request_destroy_send(mut c,d)?; s.relative = .None }
+        if s.pinch is .Some(d) { wlgen.zwp_pointer_gesture_pinch_v1_request_destroy_send(mut c,d)?; s.pinch = .None }
+        if s.swipe is .Some(d) { wlgen.zwp_pointer_gesture_swipe_v1_request_destroy_send(mut c,d)?; s.swipe = .None }
+        if s.hold is .Some(d) { wlgen.zwp_pointer_gesture_hold_v1_request_destroy_send(mut c,d)?; s.hold = .None }
+        if p.version >= 3 { wlgen.wl_pointer_request_release_send(mut c,p)? }
+        s.pointer = .None
+        s.serial = .None
+    }
+    if (mask & 2) != 0 && s.keyboard.is_none() {
+        s.keyboard = .Some(wlgen.wl_seat_request_get_keyboard_construct(mut c,s.seat)?)
+    } else if (mask & 2) == 0 && s.keyboard is .Some(k) {
+        if k.version >= 3 { wlgen.wl_keyboard_request_release_send(mut c,k)? }
+        s.keyboard = .None
+        s.repeat.stop()
+    }
+    if (mask & 4) != 0 && s.touch.is_none() {
+        s.touch = .Some(wlgen.wl_seat_request_get_touch_construct(mut c,s.seat)?)
+    } else if (mask & 4) == 0 && s.touch is .Some(t) {
+        if t.version >= 3 { wlgen.wl_touch_request_release_send(mut c,t)? }
+        s.touch = .None
+    }
+}
+
+pub fn Seat.release(mut s: Seat, mut c: wlgen.Connection) needs { wlgen.Native } fails { wlgen.Error } {
+    s.capabilities(mut c,0)?
+    if s.ime is .Some(d) { wlgen.zwp_text_input_v3_request_destroy_send(mut c,d)? }
+    if s.shape_manager is .Some(m) { wlgen.wp_cursor_shape_manager_v1_request_destroy_send(mut c,m)? }
+    if s.relative_manager is .Some(m) { wlgen.zwp_relative_pointer_manager_v1_request_destroy_send(mut c,m)? }
+    if s.constraint_manager is .Some(m) { wlgen.zwp_pointer_constraints_v1_request_destroy_send(mut c,m)? }
+    if s.gestures is .Some(m) && m.version >= 2 { wlgen.zwp_pointer_gestures_v1_request_release_send(mut c,m)? }
+    if s.seat.version >= 5 { wlgen.wl_seat_request_release_send(mut c,s.seat)? }
+}
+
+/// Read a bounded keymap while its descriptor is owned, even for unsupported formats.
+pub fn read_map(mut c: wlgen.Connection, fd: wlgen.Descriptor, size: u32) -> Vec<u8> needs { wlgen.Native } fails { wlgen.Error } {
+    defer { let _ = try c.close_fd(fd) }
+    if size == 0 || size > 4194304 { fail .Argument }
+    let map = Vec.zeroed_u8(size.to_u64())
+    if c.read_at(fd,0,mut map)? != map.len() || map[map.len()-1] != 0 { fail .Protocol }
+    map
+}
+
+test "repeat cancels on release, overload does not replay missed ticks" {
+    let r = Repeat.new()
+    r.configure(20,250)
+    r.key(30,true,0)
+    assert r.wait(200,1000) == 50 && r.tick(249).is_none()
+    assert r.tick(250) == .Some(30u32)
+    assert r.tick(900) == .Some(30u32) && r.tick(900).is_none()
+    r.key(30,false,910)
+    assert r.tick(1200).is_none()
+    r.configure(-1,-5)
+    r.key(8,true,0)
+    assert r.tick(1).is_none()
+}

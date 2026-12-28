@@ -1,0 +1,382 @@
+namespace compositor_test
+
+// A single thread drives both ends. No helper reaches the session display.
+priv fn pump(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    assert c.flush()?
+    while host.has_pending() { desk.dispatch(mut host,0)? }
+    desk.dispatch(mut host,100)?
+    while host.has_pending() { desk.dispatch(mut host,0)? }
+}
+
+priv fn connect(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    pump(mut host,mut desk,mut c)?
+    desk.dispatch(mut host,100)?
+    let _ = c.dispatch(100)?
+    assert c.globals().len() == 13
+}
+
+priv struct Window {
+    comp: wlgen.Proxy
+    shm: wlgen.Proxy
+    base: wlgen.Proxy
+    surface: wlgen.Proxy
+    xdg: wlgen.Proxy
+    top: wlgen.Proxy
+    id: wlserver.Resource
+}
+
+priv fn submit(mut c: wlgen.Connection, shm: wlgen.Proxy, surface: wlgen.Proxy, w: i32, h: i32, blue: u8) needs { wlgen.Native } fails { wlgen.Error } {
+    let pixels = Vec.zeroed_u8(w.to_u64()*h.to_u64()*4)
+    for n in 0..pixels.len()/4 { pixels[n*4] = blue }
+    let buf = c.create_shm_buffer(shm,w,h,w*4,.Entry_xrgb8888,pixels)?
+    wlgen.wl_surface_request_attach_send(mut c,surface,.Some(buf),0,0)?
+    wlgen.wl_surface_request_damage_buffer_send(mut c,surface,0,0,w,h)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    // Exercise destruction in the commit batch, before the server dispatches.
+    wlgen.wl_buffer_request_destroy_send(mut c,buf)?
+}
+
+priv fn open_window(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, blue: u8) -> Window needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    connect(mut host,mut desk,mut c)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let shm = wlgen.wl_shm_bind(mut c,1,1)?
+    let base = wlgen.xdg_wm_base_bind(mut c,1,1)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let xdg = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,base,surface)?
+    let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,xdg)?
+    wlgen.xdg_toplevel_request_set_title_send(mut c,top,"Window $blue")?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    let configured = false
+    for e in c.dispatch(100)? {
+        if wlgen.xdg_surface_decode_event(c,e)? is .Some(.Configure { arg_serial }) {
+            wlgen.xdg_surface_request_ack_configure_send(mut c,xdg,arg_serial)?
+            configured = true
+        }
+    }
+    assert configured
+    submit(mut c,shm,surface,6,4,blue)?
+    pump(mut host,mut desk,mut c)?
+    let .Some(id) = desk.focused() else { fail wlserver.Error.Protocol }
+    assert desk.title(id)? == "Window $blue"
+    Window { comp, shm, base, surface, xdg, top, id }
+}
+
+priv fn tree(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let sub = wlgen.wl_subcompositor_bind(mut c,1,1)?
+    let child = wlgen.wl_compositor_request_create_surface_construct(mut c,win.comp)?
+    let role = wlgen.wl_subcompositor_request_get_subsurface_construct(mut c,sub,child,win.surface)?
+    wlgen.wl_subsurface_request_set_position_send(mut c,role,1,1)?
+    let callback = wlgen.wl_surface_request_frame_construct(mut c,child)?
+    submit(mut c,win.shm,child,2,2,91)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 1
+    desk.present(mut host)?
+    for e in c.dispatch(0)? { assert e.source != callback }
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    pump(mut host,mut desk,mut c)?
+    let pixels: Vec<u8> = []
+    let _ = desk.render(mut pixels)
+    assert desk.scene().len() == 2 && pixels[52] == 91
+    desk.present(mut host)?
+    assert c.dispatch(100)?.any({ e => e.source == callback })
+    // New pixels and parent-relative stacking are independently double-buffered.
+    wlgen.wl_subsurface_request_place_below_send(mut c,role,win.surface)?
+    submit(mut c,win.shm,child,2,2,92)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.damage().empty()
+    wlgen.wl_subsurface_request_set_desync_send(mut c,role)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.render(mut pixels) == wlcompositor.Rect { x: 1, y: 1, width: 2, height: 2 }
+    assert pixels[52] == 92
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    pump(mut host,mut desk,mut c)?
+    let _ = desk.render(mut pixels)
+    assert pixels[52] == 17
+    wlgen.wl_subsurface_request_place_above_send(mut c,role,win.surface)?
+    wlgen.wl_subsurface_request_set_position_send(mut c,role,-1,0)?
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    wlgen.wl_surface_request_set_buffer_scale_send(mut c,child,2)?
+    wlgen.wl_surface_request_set_buffer_transform_send(mut c,child,.Entry_90)?
+    submit(mut c,win.shm,child,2,4,99)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene()[1].area == wlcompositor.Rect { x: -1, y: 0, width: 2, height: 1 }
+    let _ = desk.render(mut pixels)
+    assert pixels[0] == 99 && pixels[4] == 17
+    // The grandchild is desynchronized, but its ancestor forces caching.
+    wlgen.wl_subsurface_request_set_sync_send(mut c,role)?
+    let leaf = wlgen.wl_compositor_request_create_surface_construct(mut c,win.comp)?
+    let leaf_role = wlgen.wl_subcompositor_request_get_subsurface_construct(mut c,sub,leaf,child)?
+    wlgen.wl_subsurface_request_set_desync_send(mut c,leaf_role)?
+    wlgen.wl_subsurface_request_set_position_send(mut c,leaf_role,2,1)?
+    submit(mut c,win.shm,leaf,1,1,44)?
+    wlgen.wl_surface_request_commit_send(mut c,child)?
+    wlgen.wl_subsurface_request_set_position_send(mut c,leaf_role,4,2)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 2
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene()[2].area == wlcompositor.Rect { x: 1, y: 1, width: 1, height: 1 }
+    wlgen.wl_surface_request_commit_send(mut c,child)?
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene()[2].area == wlcompositor.Rect { x: 3, y: 2, width: 1, height: 1 }
+    wlgen.wl_subsurface_request_destroy_send(mut c,leaf_role)?
+    wlgen.wl_surface_request_destroy_send(mut c,leaf)?
+    wlgen.wl_subsurface_request_destroy_send(mut c,role)?
+    wlgen.wl_surface_request_destroy_send(mut c,child)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 1
+}
+
+priv fn popup(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let p = wlgen.xdg_wm_base_request_create_positioner_construct(mut c,win.base)?
+    wlgen.xdg_positioner_request_set_size_send(mut c,p,2,2)?
+    wlgen.xdg_positioner_request_set_anchor_rect_send(mut c,p,2,1,1,1)?
+    wlgen.xdg_positioner_request_set_anchor_send(mut c,p,.Entry_bottom_right)?
+    wlgen.xdg_positioner_request_set_gravity_send(mut c,p,.Entry_bottom_right)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,win.comp)?
+    let xdg = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,win.base,surface)?
+    let role = wlgen.xdg_surface_request_get_popup_construct(mut c,xdg,.Some(win.xdg),p)?
+    wlgen.xdg_positioner_request_destroy_send(mut c,p)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    let geometry = false
+    for e in c.dispatch(100)? {
+        if wlgen.xdg_popup_decode_event(c,e)? is .Some(.Configure { arg_x, arg_y, arg_width, arg_height }) {
+            geometry = arg_x == 3 && arg_y == 2 && arg_width == 2 && arg_height == 2
+        }
+        if wlgen.xdg_surface_decode_event(c,e)? is .Some(.Configure { arg_serial }) {
+            assert geometry
+            wlgen.xdg_surface_request_ack_configure_send(mut c,xdg,arg_serial)?
+        }
+    }
+    submit(mut c,win.shm,surface,2,2,24)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.hit(3,2) is .Some(node) && node.role == .Popup
+    wlgen.xdg_popup_request_destroy_send(mut c,role)?
+    wlgen.xdg_surface_request_destroy_send(mut c,xdg)?
+    wlgen.wl_surface_request_destroy_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 1
+}
+
+priv fn overlay(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let output = wlgen.wl_output_bind(mut c,2,3)?
+    let shell = wlgen.zwlr_layer_shell_v1_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,win.comp)?
+    let role = wlgen.zwlr_layer_shell_v1_request_get_layer_surface_construct(mut c,shell,surface,.Some(output),.Entry_overlay,"overlay")?
+    wlgen.zwlr_layer_surface_v1_request_set_size_send(mut c,role,2,1)?
+    wlgen.zwlr_layer_surface_v1_request_set_anchor_send(mut c,role,.Unknown(5))?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    let size = false
+    let scale = false
+    let transform = false
+    for e in c.dispatch(100)? {
+        match wlgen.wl_output_decode_event(c,e)? {
+            .Some(.Mode { arg_width, arg_height, .. }) => size = arg_width == 16 && arg_height == 24
+            .Some(.Scale { arg_factor }) => scale = arg_factor == 2
+            .Some(.Geometry { arg_transform, .. }) => transform = arg_transform is .Entry_90
+            _ => ()
+        }
+        if wlgen.zwlr_layer_surface_v1_decode_event(c,e)? is .Some(.Configure { arg_serial, .. }) {
+            wlgen.zwlr_layer_surface_v1_request_ack_configure_send(mut c,role,arg_serial)?
+        }
+    }
+    assert size && scale && transform
+    let input = wlgen.wl_compositor_request_create_region_construct(mut c,win.comp)?
+    wlgen.wl_region_request_add_send(mut c,input,1,0,1,1)?
+    wlgen.wl_surface_request_set_input_region_send(mut c,surface,.Some(input))?
+    wlgen.wl_region_request_destroy_send(mut c,input)?
+    wlgen.zwlr_layer_surface_v1_request_set_margin_send(mut c,role,2,0,0,3)?
+    let buf = c.create_shm_buffer(win.shm,2,1,8,.Entry_argb8888,[0u8,0,0,0,0,0,128,128])?
+    wlgen.wl_surface_request_attach_send(mut c,surface,.Some(buf),0,0)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    let pixels: Vec<u8> = []
+    let _ = desk.render(mut pixels)
+    assert pixels[108] == 17 && pixels[112] == 8 && pixels[114] == 128
+    assert desk.hit(3,2) is .Some(a) && a.role == .Toplevel
+    assert desk.hit(4,2) is .Some(b) && b.role == .Layer
+    assert desk.focused() == .Some(win.id)
+    wlgen.zwlr_layer_surface_v1_request_set_margin_send(mut c,role,2,0,0,4)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.damage().empty()
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.render(mut pixels) == wlcompositor.Rect { x: 3, y: 2, width: 3, height: 1 }
+    assert pixels[112] == 17 && pixels[118] == 128
+    wlgen.zwlr_layer_surface_v1_request_destroy_send(mut c,role)?
+    wlgen.wl_surface_request_destroy_send(mut c,surface)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 1
+}
+
+priv fn input(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let seat = wlgen.wl_seat_bind(mut c,5,5)?
+    let pointer = wlgen.wl_seat_request_get_pointer_construct(mut c,seat)?
+    let manager = wlgen.zwp_pointer_gestures_v1_bind(mut c,3,3)?
+    let _ = wlgen.zwp_pointer_gestures_v1_request_get_swipe_gesture_construct(mut c,manager,pointer)?
+    let _ = wlgen.zwp_pointer_gestures_v1_request_get_pinch_gesture_construct(mut c,manager,pointer)?
+    let _ = wlgen.zwp_pointer_gestures_v1_request_get_hold_gesture_construct(mut c,manager,pointer)?
+    let _ = wlgen.wl_seat_request_get_keyboard_construct(mut c,seat)?
+    pump(mut host,mut desk,mut c)?
+    desk.motion(mut host,1,1)?
+    desk.gesture_begin(mut host,.Swipe,3)?
+    desk.gesture_update(mut host,.Swipe,64,-32)?
+    desk.gesture_end(mut host,false)?
+    desk.gesture_begin(mut host,.Pinch,2)?
+    desk.gesture_update(mut host,.Pinch,0,0,384,30)?
+    desk.gesture_begin(mut host,.Hold,4)?
+    desk.button(mut host,272,true)?
+    assert desk.focused() == .Some(win.id)
+    desk.motion(mut host,9,7)?
+    desk.axis(mut host,0,-512)?
+    desk.button(mut host,272,false)?
+    desk.key(mut host,42,true)?
+    desk.key(mut host,30,true)?
+    desk.key(mut host,30,false)?
+    desk.key(mut host,42,false)?
+    host.flush()
+    let keymap = false
+    let entered = false
+    let motion = false
+    let axis = false
+    let left = false
+    let key = false
+    let shift = false
+    let gestures: u32 = 0
+    let clicks: u64 = 0
+    for e in c.dispatch(100)? {
+        if wlgen.zwp_pointer_gesture_swipe_v1_decode_event(c,e)? is .Some(.Update { arg_dx: 64, arg_dy: -32, .. }) { gestures = gestures | 1 }
+        if wlgen.zwp_pointer_gesture_pinch_v1_decode_event(c,e)? is .Some(.Update { arg_scale: 384, .. }) { gestures = gestures | 2 }
+        if wlgen.zwp_pointer_gesture_pinch_v1_decode_event(c,e)? is .Some(.End { arg_cancelled: 1, .. }) { gestures = gestures | 4 }
+        if wlgen.zwp_pointer_gesture_hold_v1_decode_event(c,e)? is .Some(.End { arg_cancelled: 1, .. }) { gestures = gestures | 8 }
+        match wlgen.wl_pointer_decode_event(c,e)? {
+            .Some(.Enter { arg_surface, .. }) => entered = arg_surface == win.surface
+            .Some(.Motion { arg_surface_x, arg_surface_y, .. }) => motion = arg_surface_x == 2304 && arg_surface_y == 1792
+            .Some(.Axis { arg_value, .. }) => axis = arg_value == -512
+            .Some(.Button { arg_button: 272, .. }) => clicks += 1
+            .Some(.Leave { .. }) => left = true
+            _ => ()
+        }
+        match wlgen.wl_keyboard_decode_event(c,e)? {
+            .Some(.Keymap { arg_fd, arg_size, arg_format }) => {
+                let bytes = Vec.zeroed_u8(arg_size.to_u64())
+                assert c.read_at(arg_fd,0,mut bytes)? == bytes.len()
+                c.close_fd(arg_fd)?
+                keymap = arg_format is .Entry_xkb_v1 && bytes.len() > 32 && bytes[bytes.len()-1] == 0
+            }
+            .Some(.Modifiers { arg_mods_depressed: 1, .. }) => shift = true
+            .Some(.Key { arg_key: 30, arg_state: .Entry_pressed, .. }) => key = true
+            _ => ()
+        }
+    }
+    assert gestures == 15
+    assert keymap && shift && key
+    assert entered && motion && axis && clicks == 2 && left
+}
+
+priv fn reject_peer(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, socket: str, kind: u32) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    connect(mut host,mut desk,mut c)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let before = desk.rejections()
+    match kind {
+        0 => {
+            let shell = wlgen.xdg_wm_base_bind(mut c,1,1)?
+            let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,shell,surface)?
+            let _ = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
+            let _ = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
+        }
+        1 => {
+            for _ in 0..4 { let _ = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)? }
+        }
+        2 => {
+            let sub = wlgen.wl_subcompositor_bind(mut c,1,1)?
+            let child = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+            let _ = wlgen.wl_subcompositor_request_get_subsurface_construct(mut c,sub,child,surface)?
+            let _ = wlgen.wl_subcompositor_request_get_subsurface_construct(mut c,sub,surface,child)?
+        }
+        3 => {
+            // Declared layout is valid but the underlying file is short.
+            let shm = wlgen.wl_shm_bind(mut c,1,1)?
+            let fd = c.memory_file([1u8])?
+            let pool = wlgen.wl_shm_request_create_pool_construct(mut c,shm,fd,16)?
+            c.close_fd(fd)?
+            let buffer = wlgen.wl_shm_pool_request_create_buffer_construct(mut c,pool,0,2,2,8,.Entry_xrgb8888)?
+            wlgen.wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
+            wlgen.wl_surface_request_commit_send(mut c,surface)?
+        }
+        4 => {
+            let shm = wlgen.wl_shm_bind(mut c,1,1)?
+            submit(mut c,shm,surface,64,64,33)?
+        }
+        _ => {
+            let shell = wlgen.xdg_wm_base_bind(mut c,1,1)?
+            let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,shell,surface)?
+            let _ = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
+            wlgen.xdg_surface_request_ack_configure_send(mut c,role,1234)?
+        }
+    }
+    pump(mut host,mut desk,mut c)?
+    assert desk.rejections() == before+1 && desk.client_count() == 2 && !host.is_failed()
+}
+
+priv fn run() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 12, height: 8, transform: 1, scale: 2 },wlcompositor.Policy { workspaces: true, foreign_toplevels: true, gestures: true },wlcompositor.Limits { surfaces: 4, bytes: 4096 })?
+    let socket = host.listen_auto()?
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let first = open_window(mut host,mut desk,mut c,17)?
+    desk.place(first.id,0,0)?
+    tree(mut host,mut desk,mut c,first)?
+    popup(mut host,mut desk,mut c,first)?
+    overlay(mut host,mut desk,mut c,first)?
+    let other = wlgen.Connection.open_named(socket)?
+    defer other.close()
+    let second = open_window(mut host,mut desk,mut other,64)?
+    desk.place(second.id,2,1)?
+    assert first.id.client != second.id.client && first.id.id == second.id.id
+    assert desk.focused() == .Some(second.id)
+    let pixels: Vec<u8> = []
+    let _ = desk.render(mut pixels)
+    assert pixels[56] == 64
+    input(mut host,mut desk,mut c,first)?
+    let _ = desk.render(mut pixels)
+    assert pixels[56] == 17
+    clipboard(mut host,mut desk,mut c,mut other,first.id,second.id)?
+    desk.send_to(first.id,1)?
+    desk.refresh(mut host)?
+    assert desk.focused() == .Some(second.id)
+    desk.switch_to(1)
+    desk.refresh(mut host)?
+    assert desk.focused() == .Some(first.id)
+    assert desk.scene().len() == 1
+    desk.switch_to(2)
+    desk.refresh(mut host)?
+    assert desk.focused().is_none()
+    desk.switch_to(1)
+    desk.refresh(mut host)?
+    assert desk.focused() == .Some(first.id)
+    for kind in 0..6u32 { reject_peer(mut host,mut desk,socket,kind)? }
+    assert desk.rejections() == 6 && host.alive(first.id) && host.alive(second.id)
+    desk.resize(mut host,wlcompositor.Output { width: 7, height: 6 })?
+    assert desk.render(mut pixels) == wlcompositor.Rect { width: 7, height: 6 }
+    assert pixels.len() == 168 && pixels[0] == 17
+    desk.close_window(mut host,first.id)?
+    host.flush()
+    let closed = false
+    for e in c.dispatch(100)? { if wlgen.xdg_toplevel_decode_event(c,e)? is .Some(.Close) { closed = true } }
+    assert closed
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    provide { wlserver.Native, wlgen.Native } { run()?; extensions()?; restricted()? }
+    std.sys.Stdio.write_out("wlcompositor: two toplevels, subsurface cache, popup, overlay, output, seat, clipboard, workspaces, foreign handles, tags, dialogs and isolation passed\n")?
+}

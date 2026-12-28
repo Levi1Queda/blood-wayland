@@ -1,5 +1,21 @@
 namespace scan
 
+priv fn documentation(t: Tag) -> str {
+    let summary = attr(t,"summary").trim()
+    let text = if summary.is_empty() { t.description.clone() }
+        else if t.description.is_empty() { summary.clone() } else { "$summary\n${t.description}" }
+    text.replace("\r\n","\n").replace("\r","\n")
+}
+
+priv fn comments(mut out: str, t: Tag, prefix: str) {
+    let docs = documentation(t)
+    if !docs.is_empty() {
+        for line in docs.split("\n") { out.push("/// $prefix${line.trim()}\n") }
+    }
+    if t.attrs.contains("since") { out.push("/// ${prefix}Since v${attr(t,"since")}.\n") }
+    if t.attrs.contains("deprecated-since") { out.push("/// ${prefix}Deprecated since v${attr(t,"deprecated-since")}.\n") }
+}
+
 priv fn code(t: Tag) -> str fails { Invalid } {
     match attr(t,"type") {
         "uint" => "u"
@@ -119,47 +135,29 @@ priv fn typed_message(mut out: str, t: Tag, iface: str, args: [Tag], server: boo
     out.push("}\n")
 }
 
-priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: [Tag], server: bool, typed: bool, mut used: Set<str>) fails { Invalid } {
+priv fn message(mut out: str, t: Tag, iface: str, op: u64, args: [Tag], server: bool, typed: bool) fails { Invalid } {
     let name = ident(t,"name")?
     let key = "${iface}_${t.name}_$name"
-    reserve(mut used,key,t.at)?
     let since = number(t,"since",1)?
-    let invalid = Invalid { offset: t.at, reason: "invalid declaration of $key" }
-    if since > version || op > 65535 { fail invalid }
-    let kind = attr(t,"type")
-    if kind != "" && kind != "destructor" { fail invalid }
-    let destroy = kind == "destructor"
+    let destroy = attr(t,"type") == "destructor"
     let request = t.name == "request"
     let encode = request != server
     let sig = if since == 1 { "" } else { "$since" }
     let fields: Vec<str> = []
     let values: Vec<str> = []
-    let names: Set<str> = Set.new()
-    let constructor = false
     let meta = ""
     let targets: Vec<str> = []
     for arg in args {
         let a = ident(arg,"name")?
-        reserve(mut names,a,arg.at)?
         let c = code(arg)?
-        let null = attr(arg,"allow-null")
-        if null == "true" {
-            if c != "s" && c != "o" && c != "a" { fail invalid }
-            sig.push("?")
-        } else if null != "" && null != "false" { fail invalid }
-        let target = if arg.attrs.contains("interface") { ident(arg,"interface")? } else { "" }
-        if target != "" && c != "n" && c != "o" { fail invalid }
+        if attr(arg,"allow-null") == "true" { sig.push("?") }
+        let target = attr(arg,"interface")
         if arg.attrs.contains("enum") {
             let refname = attr(arg,"enum")
-            if refname.is_empty() || (c != "i" && c != "u") { fail invalid }
-            for j in 0..refname.len() {
-                if !word(refname.byte(j)) && refname.byte(j) != 46 { fail invalid }
-            }
             meta.push("// $a enum $refname\n")
         }
         if target != "" { meta.push("// $a interface $target\n") }
         if c == "n" && target == "" {
-            if !request { fail invalid }
             sig.push("su")
             targets.push("")
             targets.push("")
@@ -176,13 +174,9 @@ priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: [
         }
         sig.push(c)
         targets.push(target.clone())
-        if c == "n" && request {
-            if constructor { fail invalid }
-            constructor = true
-            if !server {
-                values.push("0")
-                continue
-            }
+        if c == "n" && request && !server {
+            values.push("0")
+            continue
         }
         let idx = values.len()
         let wide = c == "o" || (c == "n" && !request) || c == "a" || c == "s"
@@ -206,6 +200,8 @@ priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: [
         fail Invalid { offset: t.at, reason: "more than 20 wire arguments in $key" }
     }
     out.push("\n$meta")
+    comments(mut out,t,"")
+    for arg in args { comments(mut out,arg,"${attr(arg,"name")}: ") }
     out.push("pub const ${key}_name: str = \"$name\"\n")
     out.push("pub const ${key}_opcode: u32 = ${op}u32\n")
     out.push("pub const ${key}_since: u32 = ${since}u32\n")
@@ -229,10 +225,11 @@ priv fn message(mut out: str, t: Tag, iface: str, version: u64, op: u64, args: [
     if typed && encode { typed_message(mut out,t,iface,args,server)? }
 }
 
-priv fn emit_enum(mut out: str, group: str, entries: [Tag], typed: bool) fails { Invalid } {
+priv fn emit_enum(mut out: str, group: str, entries: [Tag], typed: bool, bits: bool) fails { Invalid } {
     for entry in entries {
         let name = ident(entry,"name")?
         let value = enum_value(entry)?
+        comments(mut out,entry,"")
         out.push("pub const ${group}_entry_${name}: u32 = ${value}u32\n")
     }
     if !typed { return }
@@ -241,11 +238,10 @@ priv fn emit_enum(mut out: str, group: str, entries: [Tag], typed: bool) fails {
     for entry in entries { out.push("    Entry_${ident(entry,"name")?},\n") }
     out.push("    Unknown(u32)\n}\n")
     out.push("pub fn ${group}_from_wire(value: u32) -> $typ {\n    match value {\n")
-    let seen_values: Vec<u64> = []
+    let seen_values: Set<u64> = Set.new()
     for entry in entries {
         let value = enum_value(entry)?
-        if seen_values.contains(value) { continue }
-        seen_values.push(value)
+        if !seen_values.insert(value) { continue }
         out.push("        ${value}u32 => .Entry_${ident(entry,"name")?}\n")
     }
     out.push("        _ => .Unknown(value)\n    }\n}\n")
@@ -255,6 +251,11 @@ priv fn emit_enum(mut out: str, group: str, entries: [Tag], typed: bool) fails {
         out.push("        .Entry_${name} => ${group}_entry_${name}\n")
     }
     out.push("        .Unknown(raw) => raw\n    }\n}\n")
+    if bits {
+        out.push("pub fn ${group}_union(a: $typ, b: $typ) -> $typ { ${group}_from_wire(${group}_to_wire(a) | ${group}_to_wire(b)) }\n")
+        out.push("pub fn ${group}_contains(a: $typ, mask: $typ) -> bool { (${group}_to_wire(a) & ${group}_to_wire(mask)) == ${group}_to_wire(mask) }\n")
+        out.push("pub fn ${group}_without(a: $typ, mask: $typ) -> $typ { ${group}_from_wire(${group}_to_wire(a) & (4294967295u32 ^ ${group}_to_wire(mask))) }\n")
+    }
     out.push("pub fn ${group}_from_i32(value: i32) -> $typ {\n")
     out.push("    let bits = ((value.to_i64()+4294967296i64).to_u64() & 4294967295u64).to_u32()\n")
     out.push("    ${group}_from_wire(bits)\n}\n")
@@ -266,8 +267,9 @@ priv fn emit_enum(mut out: str, group: str, entries: [Tag], typed: bool) fails {
 priv fn enum_value(t: Tag) -> u64 fails { Invalid } {
     let s = attr(t,"value")
     let err = Invalid { offset: t.at, reason: "invalid enum value" }
-    let hex = s.starts_with("0x")
-    let start: u64 = if hex { 2 } else { 0 }
+    let hex = s.starts_with("0x") || s.starts_with("0X")
+    let signed = s.starts_with("-")
+    let start: u64 = if hex { 2 } else if signed { 1 } else { 0 }
     if s.len() <= start { fail err }
     let n: u64 = 0
     for i in start..s.len() {
@@ -278,6 +280,10 @@ priv fn enum_value(t: Tag) -> u64 fails { Invalid } {
             else { fail err }
         n = n * (if hex { 16 } else { 10 }) + digit
         if n > 4294967295 { fail err }
+    }
+    if signed {
+        if n > 2147483648 { fail err }
+        return (4294967296-n) & 4294967295
     }
     n
 }
@@ -302,8 +308,6 @@ priv fn row(mut out: str, key: str) {
 
 @derive(Copy) priv enum Mode { Raw, Client, Server }
 
-priv struct EnumReference { owner: str, name: str, at: u64 }
-
 priv fn resolve_enum(owner: str, refname: str, at: u64) -> str fails { Invalid } {
     let dot = refname.find(".") ?? refname.len()
     if dot == refname.len() { return "${owner}.${refname}" }
@@ -314,8 +318,11 @@ priv fn resolve_enum(owner: str, refname: str, at: u64) -> str fails { Invalid }
 }
 
 priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
-    let license = ""
-    let all = tags(xml,mut license)?
+    let doc = parse(xml)?
+    render(doc.items,doc.license,mode,Set.new())?
+}
+
+priv fn render(all: [Tag], license: str, mode: Mode, selected: Set<str>) -> str fails { Invalid } {
     let proto = ident(all[0],"name")?
     let out = "// Generated from $proto. Do not edit.\n"
     if !license.is_empty() {
@@ -324,33 +331,36 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
         }
     }
     out.push("namespace wlgen\n")
+    if !all[0].description.is_empty() {
+        for line in documentation(all[0]).split("\n") { out.push("// ${line.trim()}\n") }
+    }
     let iface = ""
-    let version: u64 = 0
     let requests: Vec<str> = []
     let events: Vec<str> = []
     let group = ""
     let incoming = Incoming {}
-    let used: Set<str> = Set.new()
     let i: u64 = 1
     while i < all.len() {
         let t = all[i]
         i += 1
         match t.name {
             "interface" => {
+                if selected.len() > 0 && !selected.contains(ident(t,"name")?) {
+                    while i < all.len() && all[i].name != "interface" { i += 1 }
+                    continue
+                }
                 if !(mode is .Raw) {
                     table(mut out,iface,requests,events)
                     emit_incoming(mut out,iface,incoming,mode is .Server)
                     incoming = Incoming {}
                 }
                 iface = ident(t,"name")?
-                if iface.byte(0) >= 48 && iface.byte(0) <= 57 {
-                    fail Invalid { offset: t.at, reason: "interface cannot start with digit" }
-                }
-                reserve(mut used,iface,t.at)?
-                version = number(t,"version",0)?
+                let version = number(t,"version",0)?
                 requests.clear()
                 events.clear()
-                out.push("\npub const ${iface}_version: u32 = ${version}u32\n")
+                out.push("\n")
+                comments(mut out,t,"")
+                out.push("pub const ${iface}_version: u32 = ${version}u32\n")
                 if mode is .Client && iface != "wl_display" && iface != "wl_registry" {
                     out.push("pub fn ${iface}_bind(mut c: Connection, minimum: u32, ceiling: u32) -> Proxy needs { Native } fails { Error } {\n")
                     out.push("    bind_best(mut c,\"$iface\",${iface}_version,minimum,ceiling)?\n}\n")
@@ -361,7 +371,7 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
                 while i < all.len() && all[i].name == "arg" { i += 1 }
                 let args = all[start..i]
                 let request = t.name == "request"
-                message(mut out,t,iface,version,if request { requests.len() } else { events.len() },args,mode is .Server,!(mode is .Raw),mut used)?
+                message(mut out,t,iface,if request { requests.len() } else { events.len() },args,mode is .Server,!(mode is .Raw))?
                 let key = "${iface}_${t.name}_${ident(t,"name")?}"
                 if (mode is .Client && !request) || (mode is .Server && request) {
                     add_incoming(mut incoming,iface,t,key,args,request)?
@@ -370,27 +380,14 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
             }
             "enum" => {
                 group = "${iface}_enum_${ident(t,"name")?}"
-                reserve(mut used,group,t.at)?
-                let flag = attr(t,"bitfield")
-                if flag != "" && flag != "true" && flag != "false" {
-                    fail Invalid { offset: t.at, reason: "invalid bitfield value" }
-                }
-                let bits = flag == "true"
-                out.push("\npub const ${group}_is_bitfield: bool = $bits\n")
+                let bits = attr(t,"bitfield") == "true"
+                out.push("\n")
+                comments(mut out,t,"")
+                out.push("pub const ${group}_is_bitfield: bool = $bits\n")
                 let start = i
                 while i < all.len() && all[i].name == "entry" { i += 1 }
                 let entries = all[start..i]
-                for entry in entries {
-                    reserve(mut used,"${group}_entry_${ident(entry,"name")?}",entry.at)?
-                }
-                if !(mode is .Raw) {
-                    reserve(mut used,"${group}_Type",t.at)?
-                    reserve(mut used,"${group}_from_wire",t.at)?
-                    reserve(mut used,"${group}_to_wire",t.at)?
-                    reserve(mut used,"${group}_from_i32",t.at)?
-                    reserve(mut used,"${group}_to_i32",t.at)?
-                }
-                emit_enum(mut out,group,entries,!(mode is .Raw))?
+                emit_enum(mut out,group,entries,!(mode is .Raw),bits)?
             }
             _ => ()
         }
@@ -401,51 +398,4 @@ priv fn emit(xml: str, mode: Mode) -> str fails { Invalid } {
     }
     if iface.is_empty() { fail Invalid { offset: 0, reason: "no interface" } }
     out
-}
-
-/// Resolve references across the entire package, including cycles. Every
-/// interface is named once, independent of the order of the XML files.
-priv fn catalog(files: Vec<str>) -> str fails { Invalid } {
-    let names: Set<str> = Set.new()
-    let enum_names: Set<str> = Set.new()
-    let refs: Vec<str> = []
-    let enum_refs: Vec<EnumReference> = []
-    let calls: Vec<str> = []
-    for file in files {
-        let license = ""
-        let all = tags(file,mut license)?
-        let current = ""
-        for t in all {
-            if t.name == "interface" {
-                let name = ident(t,"name")?
-                reserve(mut names,name,t.at)?
-                calls.push("        ${name}_interface(),\n")
-                current = name
-            } else if t.name == "enum" {
-                let name = ident(t,"name")?
-                reserve(mut enum_names,"${current}.${name}",t.at)?
-            } else if t.name == "arg" {
-                if t.attrs.contains("interface") { refs.push(ident(t,"interface")?) }
-                if t.attrs.contains("enum") {
-                    let refname = attr(t,"enum")
-                    let c = code(t)?
-                    if refname.is_empty() || (c != "i" && c != "u") {
-                        fail Invalid { offset: t.at, reason: "invalid enum reference" }
-                    }
-                    enum_refs.push(EnumReference { owner: current.clone(), name: refname, at: t.at })
-                }
-            }
-        }
-    }
-    for name in refs {
-        if !names.contains(name) { fail Invalid { offset: 0, reason: "unresolved interface $name" } }
-    }
-    for reference in enum_refs {
-        let full = resolve_enum(reference.owner,reference.name,reference.at)?
-        if !enum_names.contains(full) {
-            fail Invalid { offset: reference.at, reason: "unresolved enum ${reference.name}" }
-        }
-    }
-    if calls.is_empty() { fail Invalid { offset: 0, reason: "empty catalog" } }
-    "namespace wlgen\n\npriv fn protocol_interfaces() -> Vec<Interface> {\n    [\n${std.text.join(calls,"")}    ]\n}\n"
 }

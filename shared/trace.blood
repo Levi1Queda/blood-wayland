@@ -7,6 +7,7 @@ pub enum Direction { Request, Event }
 /// identical wire IDs. On a client connection client_id is always zero.
 @derive(Show, Eq)
 pub struct TraceEntry {
+    pub time_ns: u64 = 0
     pub direction: Direction
     pub interface: str
     pub message: str
@@ -23,6 +24,7 @@ pub struct TraceBatch { pub entries: Vec<TraceEntry>, pub dropped: u64 }
 // Store indices while dispatching. Resolve names only when the caller asks.
 @derive(Copy)
 priv struct Record {
+    time_ns: u64
     direction: Direction
     schema: u64
     client_id: u64
@@ -48,7 +50,7 @@ priv fn record(mut trace: Trace, direction: Direction, schema: u64, client_id: u
     version: u32, opcode: u32, layout: Layout, args: [Value]) {
     let descriptors: u32 = 0
     for a in args { if a is .Fd(_) { descriptors += 1 } }
-    let row = Record { direction, schema, client_id, object_id, version, opcode, descriptors,
+    let row = Record { time_ns: std.perf.now_ns(), direction, schema, client_id, object_id, version, opcode, descriptors,
         bytes: wire_size(layout.fixed_bytes,args) }
     if trace.rows.len() < trace.limit {
         trace.rows.push(row)
@@ -72,7 +74,7 @@ pub fn Connection.take_trace(mut c: Connection) -> TraceBatch {
             .Event => schema.events[op].name.clone()
         }
         entries.push(TraceEntry {
-            direction: row.direction, interface: schema.name.clone(), message,
+            time_ns: row.time_ns, direction: row.direction, interface: schema.name.clone(), message,
             client_id: row.client_id, object_id: row.object_id, version: row.version,
             opcode: row.opcode, bytes: row.bytes, descriptors: row.descriptors
         })

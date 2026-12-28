@@ -1,0 +1,9 @@
+Package {
+    name: "multiwindow"
+    entry: "multiwindow.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlrender" }
+    ]
+}

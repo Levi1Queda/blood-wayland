@@ -1,0 +1,56 @@
+namespace wldmabuf
+
+/// Descriptors are borrowed for synchronous marshalling. The connection
+/// retains ownership. Plane indices are their order in the slice.
+@derive(Copy, Eq, Show)
+pub struct Plane { pub file: wlgen.Descriptor, pub offset: u32, pub stride: u32 }
+
+/// Preserve the compositor's preference order including implicit modifiers.
+pub fn negotiate(advertised: [wlgen.DmabufFormat], local: [wlgen.DmabufFormat]) -> Option<wlgen.DmabufFormat> {
+    if advertised.len() > 65536 || local.len() > 65536 { return .None }
+    let accepted = Set.new<(u32,u64)>()
+    for b in local { let _ = accepted.insert((b.fourcc,b.modifier)) }
+    for a in advertised { if accepted.contains((a.fourcc,a.modifier)) { return .Some(a) } }
+    .None
+}
+
+/// Request asynchronous import. Match Created or Failed on the returned
+/// params handle and destroy it in either case. The latter allows SHM retry.
+pub fn create(mut c: wlgen.Connection, factory: wlgen.Proxy, width: i32, height: i32, format: wlgen.DmabufFormat,
+    planes: [Plane], flags: wlgen.zwp_linux_buffer_params_v1_enum_flags_Type) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
+    if width <= 0 || height <= 0 || planes.is_empty() || planes.len() > 4 { fail .Argument }
+    if factory.version < 3 { fail .Version }
+    for p in planes {
+        if p.stride == 0 || p.offset.to_u64()+p.stride.to_u64() > 4294967296 { fail .Argument }
+    }
+    let (hi,lo) = format.parts()
+    let params = wlgen.zwp_linux_dmabuf_v1_request_create_params_construct(mut c,factory)?
+    errdefer { let _ = try wlgen.zwp_linux_buffer_params_v1_request_destroy_send(mut c,params) }
+    for i in 0..planes.len() {
+        let p = planes[i]
+        wlgen.zwp_linux_buffer_params_v1_request_add_send(mut c,params,p.file,i.to_u32(),p.offset,p.stride,hi,lo)?
+    }
+    wlgen.zwp_linux_buffer_params_v1_request_create_send(mut c,params,width,height,format.fourcc,flags)?
+    params
+}
+
+/// Queue a single fenced commit. Reuse a buffer only after immediate_release
+/// or after waiting for its fenced_release descriptor.
+pub fn commit(mut c: wlgen.Connection, surface: wlgen.Proxy, sync: wlgen.Proxy, buffer: wlgen.Proxy,
+    acquire: wlgen.Descriptor, width: i32, height: i32) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
+    if width <= 0 || height <= 0 || surface.version < 4 || c.interface_name(surface)? != "wl_surface"
+        || c.interface_name(buffer)? != "wl_buffer" { fail .Argument }
+    wlgen.zwp_linux_surface_synchronization_v1_request_set_acquire_fence_send(mut c,sync,acquire)?
+    let release = wlgen.zwp_linux_surface_synchronization_v1_request_get_release_construct(mut c,sync)?
+    wlgen.wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
+    wlgen.wl_surface_request_damage_buffer_send(mut c,surface,0,0,width,height)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    release
+}
+
+test "modifier equality and remote preference order" {
+    let x = wlgen.DmabufFormat { fourcc: 1, modifier: 0 }
+    let y = wlgen.DmabufFormat { fourcc: 1, modifier: 0x00ffffffffffffff }
+    assert negotiate([y,x],[x,y]) == .Some(y)
+    assert negotiate([x],[y]).is_none()
+}

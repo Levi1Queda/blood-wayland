@@ -1,6 +1,6 @@
 Package {
     name: "wlserver"
-    version: "0.1.3"
+    version: "0.1.4"
     ffi: Ffi {
         symbols: [
             "wl_display_create", "wl_display_destroy", "wl_display_destroy_clients",

@@ -1,0 +1,102 @@
+namespace wlcompositor
+
+priv fn dimensions(image: Image, state: State) -> Rect {
+    let w = image.width/state.scale
+    let h = image.height/state.scale
+    if state.transform%2 == 1 { return Rect { width: h, height: w } }
+    Rect { width: w, height: h }
+}
+
+pub fn Desktop.work_area(d: Desktop) -> Rect {
+    let area = bounds(d.config)
+    for s in d.surfaces {
+        if s.role == .Layer && s.object.is_some() && s.image.width > 0 {
+            reserve_zone(mut area,s.state.layer)
+        }
+    }
+    area
+}
+
+priv fn add_tree(d: Desktop, i: u64, root: wlserver.Resource, x: i32, y: i32, mut nodes: Vec<Node>) {
+    let s = d.surfaces[i]
+    if s.image.width == 0 || s.object.is_none() { return }
+    let area = dimensions(s.image,s.state)
+    area.x = x
+    area.y = y
+    for id in s.order {
+        if id == s.id {
+            nodes.push(Node { surface: id, role: s.role, area, root })
+        } else if (try index_of(d,id)) is .Ok(j) {
+            let child = d.surfaces[j]
+            if child.parent == .Some(s.id) {
+                add_tree(d,j,root,coord(x+child.layout.x),coord(y+child.layout.y),mut nodes)
+            }
+        }
+    }
+    for j in 0..d.surfaces.len() {
+        let popup = d.surfaces[j]
+        if popup.role == .Popup && popup.parent == .Some(s.id) {
+            let px = coord(x+s.state.geometry.x+popup.layout.x-popup.state.geometry.x)
+            let py = coord(y+s.state.geometry.y+popup.layout.y-popup.state.geometry.y)
+            add_tree(d,j,root,px,py,mut nodes)
+        }
+    }
+}
+
+// Bottom to top. Children may extend outside the parent surface.
+pub fn Desktop.scene(d: Desktop) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    let work = d.work_area()
+    for level in 0..5u32 {
+        for id in d.z {
+            let .Ok(i) = try index_of(d,id) else { continue }
+            let s = d.surfaces[i]
+            if s.role == .Toplevel && level == 2 && s.workspace == d.active {
+                add_tree(d,i,id,s.layout.x-s.state.geometry.x,s.layout.y-s.state.geometry.y,mut nodes)
+            } else if s.role == .Layer {
+                let l = s.state.layer
+                if (if l.level < 2 { l.level } else { l.level+1 }) != level { continue }
+                let place = layer_rect(l,if l.zone != 0 { bounds(d.config) } else { work })
+                add_tree(d,i,id,place.x,place.y,mut nodes)
+            }
+        }
+    }
+    nodes
+}
+
+pub fn Desktop.hit(d: Desktop, x: i32, y: i32) -> Option<Node> {
+    if !bounds(d.config).contains(x,y) { return .None }
+    let nodes = d.scene()
+    for n in 0..nodes.len() {
+        let node = nodes[nodes.len()-n-1]
+        if !node.area.contains(x,y) { continue }
+        let .Ok(i) = try index_of(d,node.surface) else { continue }
+        if accepts(d.surfaces[i].state.input,x-node.area.x,y-node.area.y) { return .Some(node.clone()) }
+    }
+    .None
+}
+
+priv fn changes(d: Desktop, nodes: Vec<Node>) -> Rect {
+    let dirty = d.dirty
+    let screen = bounds(d.config)
+    for n in 0..std.num.max(nodes.len(),d.last.len()) {
+        if n >= nodes.len() || n >= d.last.len() || nodes[n] != d.last[n] {
+            if n < d.last.len() { dirty = union_rect(dirty,clipped(d.last[n].area,screen)) }
+            if n < nodes.len() { dirty = union_rect(dirty,clipped(nodes[n].area,screen)) }
+        } else if (try index_of(d,nodes[n].surface)) is .Ok(i) {
+            let local = d.surfaces[i].damage
+            local.x += nodes[n].area.x
+            local.y += nodes[n].area.y
+            dirty = union_rect(dirty,clipped(local,screen))
+        }
+    }
+    dirty
+}
+
+pub fn Desktop.damage(d: Desktop) -> Rect { changes(d,d.scene()) }
+
+pub fn Desktop.needs_frame(d: Desktop) -> bool {
+    !d.damage().empty() || d.surfaces.any({ s => !s.frames.is_empty() })
+}
+
+pub fn Desktop.invalidate(mut d: Desktop) { d.dirty = bounds(d.config) }

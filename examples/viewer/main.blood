@@ -1,0 +1,91 @@
+namespace viewer
+
+priv fn load(path: str) -> wlrender.Canvas needs { std.sys.Fs } fails { std.sys.IoError, wlrender.Error } {
+    if path.is_empty() {
+        let pattern = wlrender.Canvas.new(512,320)?
+        pattern.clear(0xff21142e)
+        for y in 0..320i32 {
+            let t = y.to_u32()
+            pattern.fill(0,y,512,1,0xff000000 | ((31+t/2) << 16) | ((18+t/4) << 8) | (54+t/3))
+        }
+        for i in 0..90i32 { pattern.circle(i*197%512,i*i*1129%240,if i%5 == 0 { 1i32 } else { 0i32 },0xffeddac9) }
+        pattern.circle(254,164,102,0xfff65966)
+        pattern.circle(231,139,89,0xfffa9260)
+        pattern.circle(208,124,58,0xffffd789)
+        for x in 0..512i32 {
+            let t = x.to_f64()/512.0
+            let h = (50.0*std.f64.sin(t*6.0)+15.0*std.f64.sin(t*18.0)).to_i32()
+            pattern.fill(x,224+h,1,160,0xff161424)
+            pattern.fill(x,255-h/3,1,96,0xff321a3d)
+            pattern.fill(x,277+h/2,1,94,0xff100f16)
+        }
+        return pattern
+    }
+    let f = std.sys.Fs.open(path,.ReadNonBlock)?
+    defer { let _ = try std.sys.Fs.close(move f) }
+    let stat = std.sys.Fs.stat_fd(f)?
+    if stat.kind != .File || stat.len > 50335744 { fail wlrender.Error.Size }
+    let data = std.bytes.Bytes.new()
+    if std.sys.Fs.read_at(f,0,stat.len,mut data)? != stat.len { fail wlrender.Error.Size }
+    wlrender.Canvas.from_ppm(data.view_of())?
+}
+
+priv fn draw(image: wlrender.Canvas, size: wlwindow.Size, zoom: i32, turn: wlrender.Transform, scale: u32) -> wlrender.Canvas fails { wlrender.Error } {
+    let w = size.width
+    let h = size.height
+    let c = wlrender.Canvas.new(w,h)?
+    c.clear(0xff100f14)
+    let swap = turn == .Right || turn == .Left
+    let iw = if swap { image.height() } else { image.width() }
+    let ih = if swap { image.width() } else { image.height() }
+    let fit = std.num.max(0.01,std.num.min((w-64).to_f64()/iw.to_f64(),(h-124).to_f64()/ih.to_f64()))
+    let dw = std.num.max(1i32,(iw.to_f64()*fit*zoom.to_f64()/100.0).to_i32())
+    let dh = std.num.max(1i32,(ih.to_f64()*fit*zoom.to_f64()/100.0).to_i32())
+    c.over(image,wlrender.Rect { x: (w-dw)/2, y: (h-dh)/2, width: dw, height: dh },turn)
+    c.fill(0,0,w,44,0xff18151c)
+    c.text(18,16,"VIEWER",2,0xffff3a52)
+    c.text(w-150,16,"$zoom%  /  ${scale*100/120}%",2,0xfff4eee9)
+    c.fill(0,h-40,w,40,0xff18151c)
+    c.text(18,h-26,"${image.width()} X ${image.height()}",2,0xfff4eee9)
+    if w > 520 { c.text(w-340,h-26,"SCROLL ZOOM   R ROTATE   F FIT",1,0xffc8bcc7) }
+    c
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    let once = mode == "--once" || mode == "--capture"
+    let image = load(if once { std.sys.Env.arg(1) ?? "" } else { mode })?
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Blood Viewer", width: 760, height: 520 })?
+        let zoom: i32 = 100
+        let turn: wlrender.Transform = .Normal
+        let scale: u32 = 120
+        let dirty = true
+        while !app.closed(id) {
+            for e in app.poll(1500)? {
+                match e {
+                    .Resize { scale: s, .. } => scale = s
+                    .Scroll { value, .. } => zoom = std.num.clamp(zoom+if value < 0.0 { 10i32 } else { -10i32 },10i32,800i32)
+                    .Key { key: 33, down: true, .. } => zoom = 100
+                    .Key { key: 19, down: true, .. } => turn = match turn { .Normal => .Right, .Right => .Inverted, .Inverted => .Left, .Left => .Normal }
+                    .Frame { .. } if once => {
+                        std.sys.Stdio.write_out("frame viewer ${image.width()}x${image.height()}\n")?
+                        if mode == "--capture" {
+                            let ack = std.bytes.Bytes.new()
+                            let _ = std.sys.Stdio.read_in(mut ack)?
+                        }
+                        return
+                    }
+                    _ => continue
+                }
+                dirty = true
+            }
+            if dirty && app.ready(id) {
+                let canvas = draw(image,app.size(id)?,zoom,turn,scale)?
+                dirty = !app.present(id,canvas.bytes())?
+            }
+        }
+    }
+}

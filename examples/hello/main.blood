@@ -1,0 +1,18 @@
+namespace hello
+pub fn main() fails { wlgen.Error, wlrender.Error } {
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Hello, Blood" })?
+        let dirty = true
+        while !app.closed(id) {
+            for e in app.poll(1000)? { if e is .Resize { .. } { dirty = true } }
+            if !dirty || !app.ready(id) { continue }
+            let s = app.size(id)?
+            let image = wlrender.Canvas.new(s.width,s.height)?
+            image.clear(0xff140f14)
+            image.circle(s.width/2,s.height/2,s.height/4,0xffff3045)
+            dirty = !app.present(id,image.bytes())?
+        }
+    }
+}

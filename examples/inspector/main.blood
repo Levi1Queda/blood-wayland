@@ -1,0 +1,222 @@
+namespace inspector
+
+priv const RED: u32 = 0xffff3656
+priv const MUTED: u32 = 0xffaaa5af
+priv const WHITE: u32 = 0xfff5f3f6
+
+@derive(Copy, Eq)
+priv enum Filter { All, Core, Extensions }
+
+@derive(Copy)
+priv struct View {
+    filter: Filter = .All
+    top: u64 = 0
+    rows: u64 = 1
+}
+
+priv fn fits(g: wlgen.Global, filter: Filter) -> bool {
+    let core = g.name.starts_with("wl_")
+    filter == .All || (filter == .Core && core) || (filter == .Extensions && !core)
+}
+
+priv fn changed(a: [wlgen.Global], b: [wlgen.Global]) -> bool {
+    if a.len() != b.len() { return true }
+    for i in 0..a.len() {
+        if a[i].id != b[i].id || a[i].name != b[i].name || a[i].version != b[i].version { return true }
+    }
+    false
+}
+
+// Key codes are Linux input codes sent by wl_keyboard. The ordinary axis
+// accompanies value120 events, so only consume the former for wheel motion.
+priv fn navigate(mut view: View, key: u32, count: u64) {
+    let last = count-std.num.min(count,view.rows)
+    view.top = std.num.min(view.top,last)
+    match key {
+        15 => {
+            view.filter = match view.filter { .All => .Core, .Core => .Extensions, .Extensions => .All }
+            view.top = 0
+        }
+        102 => view.top = 0
+        107 => view.top = last
+        103 => view.top -= std.num.min(view.top,1u64)
+        108 => view.top += std.num.min(last-view.top,1u64)
+        104 => view.top -= std.num.min(view.top,view.rows)
+        109 => view.top += std.num.min(last-view.top,view.rows)
+        _ => ()
+    }
+}
+
+// Limit the label before rendering, including for non-standard registry names.
+priv fn label(name: str, cells: u64) -> str {
+    let text = ""
+    for c in name.chars() {
+        if text.len() == cells {
+            if cells >= 3 { return "${text[..cells-3]}..." }
+            break
+        }
+        if c < 32 || c > 126 { text.push("?") }
+        else { text.push(std.text.from_scalar(c)) }
+    }
+    text
+}
+
+priv fn draw(size: wlwindow.Size, globals: [wlgen.Global], mut view: View) -> wlrender.Canvas fails { wlrender.Error } {
+    let w = size.width
+    let h = size.height
+    let c = wlrender.Canvas.new(w,h)?
+    c.clear(0xff0e0d11)
+    let wide = w >= 940
+    let compact = w < 620 || h < 370
+    let pad: i32 = if wide { 42 } else if compact { 12 } else { 26 }
+    let font: i32 = if compact { 1 } else { 2 }
+    let header: i32 = if compact { 62 } else { 106 }
+    let row: i32 = if compact { 22 } else { 36 }
+    let bottom: i32 = if compact { 34 } else { 56 }
+    view.rows = std.num.max(1i32,(h-header-bottom-row)/row).to_u64()
+    let ids: Vec<u64> = []
+    let seats: u64 = 0
+    let outputs: u64 = 0
+    for i in 0..globals.len() {
+        let g = globals[i]
+        if fits(g,view.filter) { ids.push(i) }
+        if g.name == "wl_output" { outputs += 1 }
+        if g.name == "wl_seat" { seats += 1 }
+    }
+    let count = ids.len()
+    navigate(mut view,0,count)
+    let showing = std.num.min(count,view.rows)
+    let filter = match view.filter { .All => "ALL", .Core => "CORE", .Extensions => "EXTENSIONS" }
+
+    c.fill(0,0,w,3,RED)
+    if compact {
+        c.text(pad,16,"PROTOCOL INSPECTOR",2,WHITE)
+        c.text(pad,42,"$filter  /  $count GLOBALS",1,RED)
+    } else {
+        c.circle(pad+6,28,6,RED)
+        c.text(pad+24,22,"BLOOD  /  WAYLAND",2,RED)
+        c.text(pad,55,"PROTOCOL INSPECTOR",if w < 740 { 3 } else { 4 },WHITE)
+        if wide {
+            c.text(w-pad-334,26,"OUTPUTS  $outputs",2,MUTED)
+            c.text(w-pad-145,26,"SEATS  $seats",2,MUTED)
+        }
+        c.text(w-pad-228,63,"$count GLOBALS",2,WHITE)
+        c.circle(w-pad-68,69,4,RED)
+        c.text(w-pad-48,63,"LIVE",2,RED)
+    }
+    let id_x = pad+9*font
+    let name_x = pad+52*font
+    let version_x = w-pad-57*font
+    let group_x = if wide { version_x-166 } else { version_x }
+    let available = std.num.max(0i32,(group_x-name_x-12)/(6*font)).to_u64()
+    let inset = (row-7*font)/2
+    c.fill(pad,header,w-2*pad,row,0xff29262e)
+    c.text(id_x,header+inset,"ID",font,MUTED)
+    c.text(name_x,header+inset,"INTERFACE",font,MUTED)
+    if wide { c.text(group_x,header+inset,"FAMILY",font,MUTED) }
+    c.text(version_x,header+inset,"VERSION",font,MUTED)
+    for j in 0..showing {
+        let g = globals[ids[view.top+j]]
+        let y = header+(j.to_i32()+1)*row
+        let bg: u32 = if j%2 == 0 { 0xff18171c } else { 0xff141318 }
+        c.fill(pad,y,w-pad*2,row,bg)
+        c.text(id_x,y+inset,label("${g.id}",6),font,MUTED)
+        c.text(name_x,y+inset,label(g.name,available),font,WHITE)
+        if wide {
+            let family = if g.name.starts_with("wl_") { "CORE" } else { "EXTENSION" }
+            c.text(group_x,y+inset,family,font,if family == "CORE" { 0xfff8abb8 } else { MUTED })
+        }
+        c.text(version_x,y+inset,"V${g.version}",font,RED)
+    }
+    if showing == 0 { c.text(id_x,header+row+inset,"NO MATCHING GLOBALS",font,MUTED) }
+    if count > showing {
+        let track = showing*row.to_u64()
+        let thumb = std.num.max(10u64,track*showing/count)
+        let offset = (track-thumb)*view.top/(count-showing)
+        c.fill(w-pad-4,header+row,4,track.to_i32(),0xff35313a)
+        c.fill(w-pad-4,header+row+offset.to_i32(),4,thumb.to_i32(),RED)
+    }
+    let first = if count == 0 { 0u64 } else { view.top+1 }
+    let page = "$first-${view.top+showing} / $count"
+    let footer = h-bottom/2-3*font
+    c.text(pad,footer,"TAB  $filter",font,RED)
+    if w >= 740 { c.text(pad+238,footer,"SCROLL  /  PGUP  PGDN",font,MUTED) }
+    if w >= 240 { c.text(w-pad-page.len().to_i32()*6*font,footer,page,font,WHITE) }
+    c
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Protocol inspector", app_id: "blood-inspector", width: 1010, height: 640 })?
+        let view = View {}
+        let globals = app.connection.globals()
+        let dirty = true
+        let count = globals.len()
+        app.after(1,1000)?
+        while !app.closed(id) {
+            for event in app.poll(1000)? {
+                let key: u32 = match event {
+                    .Resize { .. } => { dirty = true; 0 }
+                    .Timer { .. } => {
+                        let current = app.connection.globals()
+                        if changed(globals,current) { globals = move current; dirty = true }
+                        app.after(1,1000)?
+                        0
+                    }
+                    .Key { key, down: true, .. } => {
+                        if key == 1 { return }
+                        if key == 103 || key == 108 { app.repeat(key) }
+                        key
+                    }
+                    .Repeat { key, .. } => key
+                    .Scroll { axis: 0, value, .. } => if value < 0.0 { 103 } else if value > 0.0 { 108 } else { 0 }
+                    .Frame { .. } if mode == "--once" || mode == "--capture" => {
+                        std.sys.Stdio.write_out("inspector: $count globals\n")?
+                        if mode == "--capture" {
+                            let ack = std.bytes.Bytes.new()
+                            let _ = std.sys.Stdio.read_in(mut ack)?
+                        }
+                        return
+                    }
+                    _ => 0
+                }
+                if key != 0 {
+                    let old = view
+                    navigate(mut view,key,count)
+                    if old.top != view.top || old.filter != view.filter { dirty = true }
+                }
+            }
+            if dirty && app.ready(id) {
+                count = 0
+                for g in globals { if fits(g,view.filter) { count += 1 } }
+                let image = draw(app.size(id)?,globals,mut view)?
+                dirty = !app.present(id,image.bytes())?
+            }
+        }
+    }
+}
+
+test "registry scroll clamps at the last page and resets on filtering" {
+    let view = View { rows: 4 }
+    navigate(mut view,109,6)
+    assert view.top == 2
+    navigate(mut view,108,6)
+    assert view.top == 2
+    navigate(mut view,103,6)
+    assert view.top == 1
+    navigate(mut view,15,6)
+    assert view.top == 0 && view.filter == .Core
+    navigate(mut view,107,0)
+    assert view.top == 0
+}
+
+test "a resized registry with filtered or non-ASCII globals stays bounded" {
+    let view = View { top: 3, filter: .Extensions }
+    let globals = [wlgen.Global { id: 1, name: "wl_output", version: 3 }]
+    let c = draw(wlwindow.Size { width: 240, height: 140 },globals,mut view)?
+    assert c.bytes().len() == 240*140*4 && view.top == 0
+    assert label("wl_ã\nxyz",8) == "wl_??xyz"
+}

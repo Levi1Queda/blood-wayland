@@ -1,0 +1,50 @@
+namespace wlcompositor
+
+test "regions accept full-range extents and apply ordered subtractions" {
+    let wide = Rect { x: 3, width: 2147483647, height: 2147483647 }
+    let small = Rect { x: 4, y: 9, width: 2, height: 3 }
+    assert clipped(wide,small) == small
+    let input: Option<Vec<Patch>> = .Some([Patch { area: wide, add: true },Patch { area: small, add: false }])
+    assert accepts(input,6,10) && !accepts(input,5,10) && !accepts(.Some([]),0,0)
+}
+
+test "layer placement and exclusive edge" {
+    let area = Rect { width: 640, height: 480 }
+    let panel = Layer { anchor: 13, height: 24, zone: 24, top: 3, left: 10, right: 10 }
+    assert layer_rect(panel,area) == Rect { x: 10, y: 3, width: 620, height: 24 }
+    reserve_zone(mut area,panel)
+    assert area.y == 27 && area.height == 453
+}
+
+test "popup gravity, flip, slide and resize" {
+    let area = Rect { width: 100, height: 100 }
+    let p = Position { area: Rect { x: 75, y: 90, width: 15, height: 6 }, anchor: 8, gravity: 8, width: 30, height: 12, adjust: 6 }
+    assert popup_rect(p,area) == Rect { x: 45, y: 88, width: 30, height: 12 }
+    p.adjust = 48
+    assert popup_rect(p,area) == Rect { x: 90, y: 96, width: 10, height: 4 }
+}
+
+test "premultiplied alpha blends over opaque pixels and clips left" {
+    let src = Image { width: 3, height: 1, pixels: [1,1,1,255,0,0,128,128,0,0,0,0] }
+    let pixels: Vec<u8> = [255,0,0,255,42,40,3,255]
+    paint(src,State {},Rect { x: -1, width: 3, height: 1 },Rect { width: 2, height: 1 },8,mut pixels)
+    assert pixels == [127u8,0,128,255,42,40,3,255]
+}
+
+test "rotated and mirrored scaled buffer samples" {
+    let image = Image { width: 4, height: 6 }
+    assert dimensions(image,State { transform: 1, scale: 2 }) == Rect { width: 3, height: 2 }
+    assert sample(image,2,1,2,1) == 24
+    assert sample(image,2,5,2,1) == 72
+    for transform in 0..8u32 {
+        let area = dimensions(image,State { transform })
+        let seen: Vec<u64> = []
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let k = sample(image,1,transform,x,y)
+                assert k < 96 && !seen.contains(k)
+                seen.push(k)
+            }
+        }
+    }
+}

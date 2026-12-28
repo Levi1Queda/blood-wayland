@@ -1,0 +1,221 @@
+namespace wlcompositor
+
+@derive(Copy, Eq, Show)
+pub enum Role { None, Xdg, Toplevel, Popup, Layer, Subsurface, Cursor }
+
+@derive(Eq, Show)
+pub struct Node {
+    pub surface: wlserver.Resource
+    pub role: Role
+    pub area: Rect
+    pub root: wlserver.Resource
+}
+
+@derive(Copy)
+pub struct Limits {
+    pub clients: u64 = 32
+    pub surfaces: u64 = 64
+    pub resources: u64 = 512
+    pub bytes: u64 = 67108864
+    pub total_bytes: u64 = 268435456
+}
+
+priv struct Image {
+    width: i32 = 0
+    height: i32 = 0
+    opaque: bool = false
+    pixels: Vec<u8> = []
+}
+
+priv struct State {
+    scale: i32 = 1
+    transform: u32 = 0
+    input: Option<Vec<Patch>> = .None
+    layer: Layer = Layer {}
+    geometry: Rect = Rect {}
+}
+
+// An absent attachment leaves pixels intact. An explicit null clears them.
+priv struct Pending {
+    state: State = State {}
+    attached: bool = false
+    buffer: Option<wlserver.Resource> = .None
+    frames: Vec<wlserver.Resource> = []
+    damage: Rect = Rect {}
+    buffer_damage: bool = false
+    dx: i32 = 0
+    dy: i32 = 0
+}
+
+@derive(Copy)
+priv struct Placement { id: wlserver.Resource, x: i32, y: i32 }
+
+priv struct Cache {
+    stack: Vec<Placement> = []
+    valid: bool = false
+    state: State = State {}
+    image: Image = Image {}
+    attached: bool = false
+    frames: Vec<wlserver.Resource> = []
+    damage: Rect = Rect {}
+    dx: i32 = 0
+    dy: i32 = 0
+}
+
+priv struct Surface {
+    id: wlserver.Resource
+    role: Role = .None
+    xdg: Option<wlserver.Resource> = .None
+    object: Option<wlserver.Resource> = .None
+    parent: Option<wlserver.Resource> = .None
+    title: str = ""
+    tag: str = ""
+    description: str = ""
+    dialog: Option<wlserver.Resource> = .None
+    modal: bool = false
+    mapping: u64 = 0
+    metadata_changed: bool = false
+    app_id: str = ""
+    workspace: u32 = 0
+    layout: Rect = Rect {}
+    initial: bool = false
+    configured: bool = false
+    serials: Vec<u32> = []
+    position: Position = Position {}
+    min_w: i32 = 0
+    min_h: i32 = 0
+    max_w: i32 = 0
+    max_h: i32 = 0
+    maximized: bool = false
+    fullscreen: bool = false
+    restore: Rect = Rect {}
+    sync: bool = true
+    next_x: i32 = 0
+    next_y: i32 = 0
+    order: Vec<wlserver.Resource> = []
+    next_order: Vec<wlserver.Resource> = []
+    pending: Pending = Pending {}
+    cache: Cache = Cache {}
+    state: State = State {}
+    image: Image = Image {}
+    frames: Vec<wlserver.Resource> = []
+    damage: Rect = Rect {}
+    entered: bool = false
+}
+
+priv struct Area { id: wlserver.Resource, parts: Vec<Patch> = [] }
+priv struct Rule { id: wlserver.Resource, value: Position = Position {} }
+@derive(Copy) priv struct Peer { id: wlserver.Client, resources: u64 = 0 }
+
+pub struct Desktop {
+    priv config: Output
+    priv policy: Policy
+    priv limits: Limits
+    priv clients: Vec<Peer> = []
+    priv surfaces: Vec<Surface> = []
+    priv regions: Vec<Area> = []
+    priv positions: Vec<Rule> = []
+    priv outputs: Vec<wlserver.Resource> = []
+    priv pointers: Vec<wlserver.Resource> = []
+    priv subscriptions: Vec<Subscription> = []
+    priv keyboards: Vec<wlserver.Resource> = []
+    priv z: Vec<wlserver.Resource> = []
+    priv active: u32 = 0
+    priv managers: Vec<Manager> = []
+    priv lists: Vec<Watcher> = []
+    priv handles: Vec<Foreign> = []
+    priv generation: u64 = 0
+    priv switched: bool = false
+    priv pointer: Option<wlserver.Resource> = .None
+    priv keyboard: Option<wlserver.Resource> = .None
+    priv buttons: Vec<u32> = []
+    priv clip: Clipboard = Clipboard {}
+    priv keys: Vec<u32> = []
+    priv x: i32 = -1
+    priv y: i32 = -1
+    priv locked: u32 = 0
+    priv rejected: u64 = 0
+    priv dirty: Rect
+    priv last: Vec<Node> = []
+}
+
+pub fn Desktop.open(mut host: wlserver.Server, output: Output, policy: Policy, limits: Limits = Limits {}) -> Desktop needs { wlserver.Native } fails { wlserver.Error } {
+    if !output_valid(output) || limits.surfaces > 128 || limits.clients > 128 || limits.resources > 4096 { fail .Argument }
+    let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+    let _ = host.publish(wlserver.wl_subcompositor_interface(),1)?
+    let _ = host.publish(wlserver.wl_shm_interface(),1)?
+    let _ = host.publish(wlserver.xdg_wm_base_interface(),1)?
+    let _ = host.publish(wlserver.zwlr_layer_shell_v1_interface(),4)?
+    let _ = host.publish(wlserver.wl_seat_interface(),5)?
+    if policy.gestures { let _ = host.publish(wlserver.zwp_pointer_gestures_v1_interface(),3)? }
+    let _ = host.publish(wlserver.wl_output_interface(),3)?
+    if policy.workspaces { let _ = host.publish(wlserver.ext_workspace_manager_v1_interface(),1)? }
+    if policy.foreign_toplevels { let _ = host.publish(wlserver.ext_foreign_toplevel_list_v1_interface(),1)? }
+    if policy.dialogs { let _ = host.publish(wlserver.xdg_wm_dialog_v1_interface(),1)? }
+    if policy.tags { let _ = host.publish(wlserver.xdg_toplevel_tag_manager_v1_interface(),1)? }
+    if policy.clipboard { let _ = host.publish(wlserver.wl_data_device_manager_interface(),1)? }
+    Desktop { config: output, policy, limits, dirty: bounds(output) }
+}
+
+pub fn Desktop.output(d: Desktop) -> Output { d.config }
+pub fn Desktop.client_count(d: Desktop) -> u64 { d.clients.len() }
+pub fn Desktop.rejections(d: Desktop) -> u64 { d.rejected }
+pub fn Desktop.workspace(d: Desktop) -> u32 { d.active }
+pub fn Desktop.focused(d: Desktop) -> Option<wlserver.Resource> { d.keyboard }
+
+priv fn index_of(d: Desktop, id: wlserver.Resource) -> u64 fails { wlserver.Error } {
+    for i in 0..d.surfaces.len() { if d.surfaces[i].id == id { return i } }
+    fail .Closed
+}
+
+priv fn role_index(d: Desktop, role: wlserver.Resource) -> u64 fails { wlserver.Error } {
+    for i in 0..d.surfaces.len() {
+        if d.surfaces[i].object == .Some(role) || d.surfaces[i].xdg == .Some(role) { return i }
+    }
+    fail .Closed
+}
+
+pub fn Desktop.title(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error } {
+    d.surfaces[index_of(d,id)?].title.clone()
+}
+
+pub fn Desktop.app_id(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error } {
+    d.surfaces[index_of(d,id)?].app_id.clone()
+}
+
+pub fn Desktop.place(mut d: Desktop, id: wlserver.Resource, x: i32, y: i32) fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    if d.surfaces[i].role != .Toplevel { fail .Argument }
+    d.surfaces[i].layout.x = coord(x)
+    d.surfaces[i].layout.y = coord(y)
+}
+
+pub fn Desktop.raise(mut d: Desktop, id: wlserver.Resource) fails { wlserver.Error } {
+    if !d.z.contains(id) { fail .Argument }
+    d.z.retain { r => r != id }
+    d.z.push(id)
+}
+
+pub fn Desktop.switch_to(mut d: Desktop, workspace: u32) {
+    if d.active != workspace {
+        d.active = workspace
+        d.switched = true
+    }
+}
+
+pub fn Desktop.send_to(mut d: Desktop, id: wlserver.Resource, workspace: u32) fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    if d.surfaces[i].role != .Toplevel { fail .Argument }
+    d.surfaces[i].workspace = workspace
+}
+
+pub fn Desktop.close_window(d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    let .Some(role) = d.surfaces[i].object else { fail .Closed }
+    match d.surfaces[i].role {
+        .Toplevel => wlserver.xdg_toplevel_event_close_send(mut host,role)?
+        .Layer => wlserver.zwlr_layer_surface_v1_event_closed_send(mut host,role)?
+        .Popup => wlserver.xdg_popup_event_popup_done_send(mut host,role)?
+        _ => fail .Argument
+    }
+}

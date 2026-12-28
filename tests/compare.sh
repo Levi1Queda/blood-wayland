@@ -110,6 +110,18 @@ fi
 names=(C Blood)
 clients=(C ./client)
 servers=(C ./server)
+if [[ ${BENCH_NATIVE:-0} == 1 ]]; then
+    WL_SCAN="$tmp/wl-scan" "$root/assemble.sh" --native "$tmp/wlnative" "$root/tests/echo.xml"
+    cp -r "$root/tests/native-bench" "$tmp/wirebench"
+    echo 'Workspace { members: ["wlnative","wirebench"] }' > workspace.blood
+    blood pkg lock
+    blood check
+    blood lint
+    blood build wirebench.main --release -o ./native
+    names+=(Native)
+    clients+=(./native)
+    servers+=(./native)
+fi
 if [[ -n $land ]]; then
     names+=(Bloodland)
     clients+=(./land/echo)

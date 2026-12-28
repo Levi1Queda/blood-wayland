@@ -94,3 +94,15 @@ Each command above reads one file and writes Blood source to stdout. Redirect to
 Choose one mode per interface. Compile legacy protocols separately if they reuse stable names. Low-level argument slots represent the in-memory libwayland ABI. Addresses are borrowed u64 values. Fixed-point values use the signed 24.8 representation. A caller using the raw API is responsible for object lifetimes, nullability, negotiated versions and file descriptors.
 
 Use trusted protocol XML. The reader handles the Wayland vocabulary, quoted attributes, comments, an optional XML declaration and CDATA in descriptions and copyright notices. Generated comments preserve notice text, including numeric references and the five predefined XML entities. The scanner does not implement DTDs, external entities, or general entity expansion. Interface and enum references are checked during package assembly.
+
+## 0.1.4 additions
+
+Metadata tracing now includes a monotonic `time_ns` for each record.
+This records marshalling or dispatch time in the current process. Use
+presentation feedback for compositor timing. The [CLI probe](DEVTOOLS.md)
+does not inspect another process. The [scanner guide](SCANNER.md) covers
+XML documentation, bitfield operations, projection, validation and XML
+compatibility checks. The ABI-word helpers remain available.
+
+Use the [protocol matrix](PROTOCOLS.md) to distinguish generated calls,
+client extensions and globals actually implemented by the compositor.

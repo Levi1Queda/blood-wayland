@@ -1,0 +1,140 @@
+namespace scan
+
+// The catalog keeps declaration order. Position is the wire opcode for
+// messages and the argument index within the owning message for arguments.
+@derive(std.Json)
+priv struct Declaration {
+    kind: str
+    path: str
+    position: Option<u64>
+    attributes: Map<str,str>
+    description: str
+}
+
+priv fn declarations(doc: Document, keep: Set<str>) -> Vec<Declaration> {
+    let rows: Vec<Declaration> = []
+    let iface = ""
+    let member = ""
+    let requests: u64 = 0
+    let events: u64 = 0
+    let args: u64 = 0
+    for t in doc.items {
+        let name = attr(t,"name")
+        if t.name == "interface" {
+            iface = name.clone()
+            requests = 0
+            events = 0
+        }
+        if !iface.is_empty() && keep.len() > 0 && !keep.contains(iface) { continue }
+        let position: Option<u64> = .None
+        let path = match t.name {
+            "protocol" => "protocol"
+            "interface" => iface.clone()
+            "arg" => {
+                position = .Some(args)
+                args += 1
+                "$member.arg.$name"
+            }
+            "entry" => "$member.entry.$name"
+            _ => {
+                member = "$iface.${t.name}.$name"
+                args = 0
+                if t.name == "request" { position = .Some(requests); requests += 1 }
+                if t.name == "event" { position = .Some(events); events += 1 }
+                member.clone()
+            }
+        }
+        rows.push(Declaration { kind: t.name.clone(), path, position, attributes: t.attrs.clone(), description: documentation(t) })
+    }
+    rows
+}
+
+priv fn describe(docs: Vec<Document>, keep: Set<str>) -> str {
+    let result: Vec<Vec<Declaration>> = []
+    for doc in docs { result.push(declarations(doc,keep)) }
+    std.json.encode(result)
+}
+
+priv struct Contract {
+    versions: Map<str,u64> = Map.new()
+    entries: Map<str,str> = Map.new()
+    messages: Map<str,u64> = Map.new()
+}
+
+priv fn contract(doc: Document) -> Contract fails { Invalid } {
+    let result = Contract {}
+    let iface = ""
+    let group_since: u64 = 1
+    let rows = declarations(doc,Set.new())
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let t = doc.items[i]
+        let pos = row.position ?? 0
+        let since = number(t,"since",if t.name == "entry" { group_since } else { 1 })?
+        let signature = match t.name {
+            "protocol" => continue
+            "interface" => {
+                iface = row.path.clone()
+                result.versions.insert(iface.clone(),number(t,"version",0)?)
+                continue
+            }
+            "arg" => {
+                let group = if t.attrs.contains("enum") { resolve_enum(iface,attr(t,"enum"),t.at)? } else { "" }
+                "slot=$pos type=${attr(t,"type")} nullable=${attr(t,"allow-null") == "true"} interface=${attr(t,"interface")} enum=$group"
+            }
+            "enum" => {
+                group_since = since
+                "since=$since bitfield=${attr(t,"bitfield") == "true"}"
+            }
+            "entry" => "since=$since value=${enum_value(t)?}"
+            _ => {
+                result.messages.insert(row.path.clone(),since)
+                "opcode=$pos since=$since destructor=${attr(t,"type") == "destructor"}"
+            }
+        }
+        result.entries.insert(row.path.clone(),signature.clone())
+    }
+    result
+}
+
+priv struct Comparison { text: str = "", breaking: bool = false }
+
+priv fn change(mut diff: Comparison, breaking: bool, text: str) {
+    if breaking { diff.breaking = true; diff.text.push("BREAKING ") }
+    else { diff.text.push("compatible ") }
+    diff.text.push("$text\n")
+}
+
+priv fn compare(before: Document, after: Document) -> Comparison fails { Invalid } {
+    let old = contract(before)?
+    let new = contract(after)?
+    let diff = Comparison {}
+    for key in old.versions.keys_view() {
+        let prev = old.versions.lookup(key) ?? 0
+        let next = new.versions.lookup(key) ?? 0
+        if next == 0 { change(mut diff,true,"removed interface $key") }
+        else if next != prev { change(mut diff,next < prev,"interface $key v$prev -> v$next") }
+    }
+    for key in new.versions.keys_view() {
+        if !old.versions.contains(key) { change(mut diff,false,"added interface $key") }
+    }
+    for key in old.entries.keys_view() {
+        let prev = old.entries.lookup(key) ?? ""
+        let next = new.entries.lookup(key) ?? ""
+        if next.is_empty() { change(mut diff,true,"removed $key") }
+        else if next != prev { change(mut diff,true,"changed $key [$prev] -> [$next]") }
+    }
+    for key in new.entries.keys_view() {
+        if old.entries.contains(key) { continue }
+        let parts = key.split(".")
+        let conflict = false
+        if new.messages.lookup(key) is .Some(since) {
+            conflict = since <= (old.versions.lookup(parts[0]) ?? 0)
+        } else if parts.len() == 5 && parts[3] == "arg" {
+            conflict = old.messages.contains("${parts[0]}.${parts[1]}.${parts[2]}")
+        }
+        change(mut diff,conflict,"added $key")
+    }
+    if diff.text.is_empty() { diff.text.push("No binding changes\n") }
+    diff
+}

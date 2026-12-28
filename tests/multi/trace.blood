@@ -31,6 +31,7 @@ priv fn trace_messages() needs { wlserver.Native, wlgen.Native } fails { wlserve
     assert transfer.bytes == 20 && transfer.descriptors == 1 && transfer.object_id == r.id
     assert transfer.opcode == 3 && transfer.client_id == 0 && transfer.version == 2
     let response = history.entries[1]
+    assert response.time_ns >= transfer.time_ns && transfer.time_ns > 0
     assert response.direction == .Event && response.message == "reply" && response.bytes == 24
     let server = host.take_trace()
     assert server.dropped == 0 && server.entries.len() == 3

@@ -1,0 +1,228 @@
+namespace wlnative
+
+// WL_MAX_MESSAGE_SIZE includes the header, terminators and 4-byte padding.
+// Padding is unspecified on the wire. Emit zeroes and ignore input padding.
+pub const MESSAGE_BYTES: u64 = 4096
+
+priv fn aligned(n: u64) -> u64 { (n+3)/4*4 }
+
+priv fn signed(n: i32) -> u32 { ((n.to_i64()+4294967296i64).to_u64() & 4294967295u64).to_u32() }
+
+priv fn field_bytes(mut bytes: std.bytes.Bytes, start: u64, v: [u8], text: bool) fails { Error } {
+    let n = v.len() + (if text { 1u64 } else { 0u64 })
+    if n > MESSAGE_BYTES || bytes.len()-start+4+aligned(n) > MESSAGE_BYTES { fail .Limit }
+    if text && std.bytes.find_byte(v,0,v.len(),0) != v.len() { fail .Argument }
+    bytes.push_u32_le(n.to_u32())
+    bytes.push_bytes(v)
+    for _ in v.len()..aligned(n) { bytes.push_byte(0) }
+}
+
+priv struct Packet {
+    files: Vec<i32>
+    created: Option<Object>
+    destructor: bool
+}
+
+priv fn encode(state: Objects, slots: Vec<File>, mut bytes: std.bytes.Bytes, target: Object, opcode: u32, args: [Value], creates: bool) -> Packet fails { Error } {
+    checked(state,target)?
+    let schema = state.types.schemas[target.schema]
+    let request = state.role is .Client
+    let messages = if request { schema.requests.view_of() } else { schema.events.view_of() }
+    if opcode.to_u64() >= messages.len() { fail .Argument }
+    let m = messages[opcode.to_u64()]
+    if target.version < m.since { fail .Version }
+    if m.creates != creates || m.fields.len() != args.len() + (if creates { 1u64 } else { 0u64 }) { fail .Argument }
+    let start = bytes.len()
+    bytes.push_u32_le(target.id)
+    bytes.push_u32_le(opcode)
+    let files: Vec<i32> = []
+    let created: Option<Object> = .None
+    let index: u64 = 0
+    for field in m.fields {
+        let kind = field.kind
+        if kind == 'n' {
+            let obj = child(state,target,field,candidate(state),args,request)?
+            bytes.push_u32_le(obj.id)
+            created = .Some(obj)
+            continue
+        }
+        match args[index] {
+            .Uint(n) if kind == 'u' => bytes.push_u32_le(n)
+            .Int(n) if kind == 'i' => bytes.push_u32_le(signed(n))
+            .Fixed(n) if kind == 'f' => bytes.push_u32_le(signed(n))
+            .Text(s) if kind == 's' => field_bytes(mut bytes,start,s,true)?
+            .Array(data) if kind == 'a' => field_bytes(mut bytes,start,data,false)?
+            .Object(obj) if kind == 'o' => {
+                checked(state,obj)?
+                if field.target is .Some(schema_id) && schema_id != obj.schema { fail .Argument }
+                bytes.push_u32_le(obj.id)
+            }
+            .Fd(handle) if kind == 'h' => files.push(number(state,slots,handle)?)
+            .Null if field.nullable => bytes.push_u32_le(0)
+            _ => fail .Argument
+        }
+        index += 1
+    }
+    if bytes.len()-start > MESSAGE_BYTES { fail .Limit }
+    bytes.put_u32_le(start+4,opcode | ((bytes.len()-start).to_u32() << 16))
+    Packet { files, created, destructor: m.destructor }
+}
+
+priv fn retire_size(role: Role, target: Object, destructor: bool) -> u64 {
+    if destructor && role is .Server && target.id < SERVER_ID_START { 12 } else { 0 }
+}
+
+priv fn enqueue(mut c: Connection, target: Object, opcode: u32, args: [Value], creates: bool) -> Option<Object> needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    // Append directly into the transmit queue. Until the final commit,
+    // errors roll back the byte cursor, descriptor copies and object changes.
+    let start = c.tx.len()
+    errdefer c.tx.truncate(start)
+    let p = encode(c.state,c.files,mut c.tx,target,opcode,args,creates)?
+    let required = retire_size(c.state.role,target,p.destructor)
+    if c.tx.len()+required > QUEUE_BYTES || c.outgoing.len()+p.files.len() > RIGHTS { fail .WouldBlock }
+    if p.files.is_empty() && !p.destructor && p.created.is_none() {
+        if c.state.role is .Server && (target.id == 1 || c.state.types.schemas[target.schema].name == "wl_registry") {
+            c.terminal = core_event(mut c.state,target,opcode,args)?
+        }
+        return .None
+    }
+    let copies = duplicate(p.files)?
+    errdefer discard(copies)
+    if c.state.role is .Server { c.terminal = core_event(mut c.state,target,opcode,args)? }
+    c.outgoing.append_copy(copies)
+    if p.created is .Some(obj) { register(mut c.state,obj,true) }
+    if p.destructor { retire(mut c.state,target,mut c.tx,false) }
+    p.created
+}
+
+pub fn Connection.send(mut c: Connection, target: Object, opcode: u32, args: Vec<Value>) needs { Native } fails { Error } {
+    let _ = enqueue(mut c,target,opcode,args,false)?
+}
+
+/// Borrow a fixed array or a reusable vector for the duration of the send.
+pub fn Connection.send_args(mut c: Connection, target: Object, opcode: u32, args: [Value]) needs { Native } fails { Error } {
+    let _ = enqueue(mut c,target,opcode,args,false)?
+}
+
+/// Omit the new_id argument. The ID is allocated when queuing succeeds.
+pub fn Connection.construct(mut c: Connection, target: Object, opcode: u32, args: Vec<Value>) -> Object needs { Native } fails { Error } {
+    let .Some(obj) = enqueue(mut c,target,opcode,args,true)? else { fail .Protocol }
+    obj
+}
+
+priv fn read_field(data: [u8], raw: u32, field: Field, state: Objects) -> Value fails { Error } {
+    let kind = field.kind
+    if raw == 0 && field.nullable && kind != 'a' { return .Null }
+    if kind == 'u' { return .Uint(raw) }
+    if kind == 'i' || kind == 'f' {
+        let n = ((raw.to_u64() ^ 2147483648u64).to_i64() - 2147483648i64).to_i32()
+        if kind == 'i' { return .Int(n) }
+        return .Fixed(n)
+    }
+    if kind == 'o' {
+        let obj = state.live.get(raw) catch { _ => { fail .Protocol } }
+        if field.target is .Some(index) && obj.schema != index { fail .Protocol }
+        return .Object(obj)
+    }
+    if kind == 'a' {
+        let bytes = Vec.with_capacity<u8>(data.len())
+        bytes.push_bytes(data)
+        return .Array(move bytes)
+    }
+    if kind == 's' {
+        if data.is_empty() || std.bytes.find_byte(data,0,data.len(),0) != data.len()-1 { fail .Protocol }
+        let text = std.text.from_utf8_slice(data[..data.len()-1]) catch { _ => { fail .Protocol } }
+        return .Text(move text)
+    }
+    fail .Protocol
+}
+
+priv struct Decoded { source: Object, opcode: u32, size: u64, created: Option<Object>, destructor: bool }
+
+priv fn decode(state: Objects, data: [u8], mut files: Vec<File>, mut incoming: Vec<i32>, queued: u64, mut args: Vec<Value>) -> Option<Decoded> fails { Error } {
+    if data.len() < 8 { return .None }
+    let id = std.bytes.load_u32_le(data,0)
+    let header = std.bytes.load_u32_le(data,4)
+    let size = (header >> 16).to_u64()
+    let opcode = header & 65535u32
+    if size < 8 || size > MESSAGE_BYTES || size%4 != 0 { fail .Protocol }
+    let source = state.live.get(id) catch { _ => { fail .Protocol } }
+    let schema = state.types.schemas[source.schema]
+    let request = state.role is .Server
+    let messages = if request { schema.requests.view_of() } else { schema.events.view_of() }
+    if opcode.to_u64() >= messages.len() { fail .Protocol }
+    let m = messages[opcode.to_u64()]
+    if m.since > source.version { fail .Protocol }
+    if data.len() < size || m.descriptors > incoming.len() { return .None }
+    if queued + retire_size(state.role,source,m.destructor) > QUEUE_BYTES { fail .WouldBlock }
+    let at: u64 = 8
+    args.clear()
+    let created: Option<Object> = .None
+    for field in m.fields {
+        if field.kind == 'h' {
+            // Adopt only after validating all in-band fields.
+            args.push(.Null)
+            continue
+        }
+        if at+4 > size { fail .Protocol }
+        let raw = std.bytes.load_u32_le(data,at)
+        at += 4
+        if field.kind == 'n' {
+            let obj = child(state,source,field,raw,args,request)?
+            args.push(.New(obj))
+            created = .Some(obj)
+            continue
+        }
+        let len = if field.kind == 's' || field.kind == 'a' { raw.to_u64() } else { 0u64 }
+        if at+aligned(len) > size { fail .Protocol }
+        args.push(read_field(data[at..at+len],raw,field,state)?)
+        at += aligned(len)
+    }
+    if at != size { fail .Protocol }
+    if m.descriptors > 0 {
+        let count = m.descriptors
+        for f in files { if f.fd >= 0 { count += 1 } }
+        if count > FILE_LIMIT { fail .Limit }
+        let used: u64 = 0
+        for i in 0..m.fields.len() {
+            if m.fields[i].kind == 'h' {
+                args[i] = .Fd(save(mut files,source.owner,incoming[used])?)
+                incoming[used] = -1
+                used += 1
+            }
+        }
+        incoming.retain { fd => fd >= 0 }
+    }
+    .Some(Decoded { source, opcode, size, created, destructor: m.destructor })
+}
+
+priv fn pending(mut c: Connection, mut args: Vec<Value>) -> Option<(Object,u32)> fails { Error } {
+    if c.rx.len()-c.consumed < 8 { return .None }
+    let .Some(decoded) = decode(c.state,c.rx.view_range(c.consumed,c.rx.len()),mut c.files,mut c.incoming,c.tx.len(),mut args)? else { return .None }
+    let Decoded { source, opcode, size, created, destructor } = move decoded
+    if c.state.role is .Client { c.terminal = core_event(mut c.state,source,opcode,args)? }
+    if created is .Some(obj) { register(mut c.state,obj,false) }
+    if destructor { retire(mut c.state,source,mut c.tx,true) }
+    c.consumed += size
+    .Some((source,opcode))
+}
+
+/// Return one already buffered frame, including registry and display traffic.
+pub fn Connection.dispatch_pending(mut c: Connection) -> Option<Frame> needs { Native } fails { Error } {
+    let args: Vec<Value> = []
+    let .Some((source,opcode)) = c.pending_into(mut args)? else { return .None }
+    .Some(Frame { source, opcode, args: move args })
+}
+
+/// Drain one complete buffered message. On success the vector is replaced
+/// using its existing storage. On None it is unchanged. The connection owns
+/// all descriptors, even after the vector is reused.
+pub fn Connection.pending_into(mut c: Connection, mut args: Vec<Value>) -> Option<(Object,u32)> needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    pending(mut c,mut args) catch {
+        Error.WouldBlock => fail .WouldBlock
+        Error.Limit => fail broken(mut c,.Limit)
+        _ => fail broken(mut c,.Protocol)
+    }
+}

@@ -1,0 +1,106 @@
+namespace window_sdk
+
+priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let app = wlwindow.App.open()?
+    defer app.close()
+    app.enable_clipboard()?
+    let id = app.window(wlwindow.Options { title: "Extensions", buffers: 3, presentation: true })?
+    app.after(1,0)?
+    app.after(2,0)?
+    app.cancel(2)
+    app.after(3,5000)?
+    let frames: u32 = 0
+    let pointers: u32 = 0
+    let touches: u32 = 0
+    let dirty = false
+    let seen: u32 = 0
+    let ime = wlinput.Ime.new()
+    let doc = ""
+    let caret: u64 = 0
+    while !app.closed(id) {
+        for e in app.poll(250)? {
+            match e {
+                .Timer { token: 1 } => seen = seen | 1
+                .Timer { .. } => fail wlgen.Error.Timeout
+                .Resize { .. } => dirty = true
+                .Frame { .. } => frames += 1
+                .Presented { seconds: 4294967303, nsec: 12, refresh: 16666667, .. } => seen = seen | 2
+                .Discarded { .. } => seen = seen | 4
+                .Pointer { x, y, px, py, .. } => {
+                    assert x == 10.0 && y == 20.0
+                    if pointers == 0 {
+                        assert px >= 12.5 && px < 15.1 && py >= 25.0 && py < 30.1
+                        assert app.cursor(.Hidden)? && app.cursor(.Crosshair)?
+                        assert app.capture(id,.Locked)?
+                    }
+                    pointers += 1
+                }
+                .Other(raw) => {
+                    if wlgen.zwp_locked_pointer_v1_decode_event(app.connection,raw)? is .Some(.Locked) {
+                        seen = seen | 8
+                        assert app.capture(id,.Confined)?
+                    } else if wlgen.zwp_confined_pointer_v1_decode_event(app.connection,raw)? is .Some(.Confined) {
+                        seen = seen | 16
+                        assert app.capture(id,.Free)?
+                    }
+                }
+                .Button { button: 272, down: true, serial, .. } if pointers == 2 => app.drag(id,serial,"sample")?
+                .Button { button: 272, down: false, serial: 19, .. } => seen = seen | 131072
+                .Wheel { value120: 30, .. } => seen = seen | 32
+                .Scroll { value, .. } if value == 0.375 => seen = seen | 64
+                .Touch(.Down { .. }) => touches += 1
+                .Touch(.Cancel) => seen = seen | 128
+                .Swipe(.Update { arg_dx: 64, .. }) => seen = seen | 256
+                .Pinch(.Update { arg_scale: 384, .. }) => seen = seen | 512
+                .Hold(.End { arg_cancelled: 1, .. }) => seen = seen | 1024
+                .Relative(.RelativeMotion { arg_dx: 512, .. }) => seen = seen | 2048
+                .Key { key: 30, down: true, .. } => seen = seen | 4096
+                .Ime(event) => {
+                    if event is .Enter { .. } { assert app.text_input(true)? }
+                    if ime.update(event,mut doc,mut caret,80)? && ime.preedit == "ã" { seen = seen | 8192 }
+                }
+                .Selection(.Changed(.Primary)) => assert app.paste(.Primary)?
+                .Selection(.Enter { .. }) => assert app.accept_drop()?
+                .Selection(.Dropped) => assert app.paste(.Drop)?
+                .Transfer(.Cancelled(.Primary)) => {
+                    // Invalid UTF-8 cancels one operation without losing the offer.
+                    assert (seen & 65536) == 0
+                    seen = seen | 65536
+                    assert app.paste(.Primary)?
+                }
+                .Transfer(.Text { selection: .Primary, text }) if text == "café" => seen = seen | 16384
+                .Transfer(.Text { selection: .Drop, text }) if text == "drop" => seen = seen | 32768
+                _ => ()
+            }
+        }
+        if dirty && app.ready(id) {
+            let s = app.size(id)?
+            assert !app.client_side(id)?
+            if frames == 0 {
+                assert s.width == 400 && s.height == 250
+                app.state(id,.Maximized)?
+                app.state(id,.Fullscreen)?
+                app.state(id,.Minimized)?
+                app.state(id,.Normal)?
+            } else { assert s.width == 602 && s.height == 362 }
+            let canvas = wlrender.Canvas.new(s.width,s.height)?
+            canvas.clear(0xff901234)
+            assert app.present(id,canvas.bytes())?
+            assert !app.ready(id)
+            dirty = false
+        }
+        if pointers == 2 && frames == 2 && doc == "ação" && seen == 262143 {
+            assert touches == 2
+            std.sys.Stdio.write_out("SDK extensions: resize, scaling, presentation, seat replacement, gestures, locks, IME, primary retry, drop and cancelled drag verified\n")?
+            return
+        }
+    }
+    fail wlgen.Error.Closed
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, wlgen.Error, wlrender.Error, std.sys.IoError } {
+    provide { wlserver.Native, Writer, wlgen.Native } {
+        if (std.sys.Env.arg(0) ?? "") == "--client" { client()? }
+        else { peer()? }
+    }
+}

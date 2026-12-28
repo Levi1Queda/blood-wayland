@@ -1,0 +1,157 @@
+namespace cube
+
+// Two backdrop triangles and six correctly wound cube faces. A zero normal
+// selects the backdrop. Face coordinates run from -1 to 1 in both axes.
+priv fn face(index: u64, u: f32, v: f32) -> (f32,f32,f32) {
+    match index {
+        0 => (u,v,1.0)
+        1 => (-u,v,-1.0)
+        2 => (1.0,v,-u)
+        3 => (-1.0,v,u)
+        4 => (u,1.0,-v)
+        5 => (u,-1.0,v)
+        _ => (u,v,0.0)
+    }
+}
+
+priv fn mesh() -> Vec<f32> {
+    let vertices = Vec.with_capacity<f32>(42*8)
+    for f in [6u64,0,1,2,3,4,5] {
+        let (nx,ny,nz) = face(f,0.0,0.0)
+        for corner in [0u32,1,3,3,2,0] {
+            let u = if (corner & 1) == 0 { -1.0f32 } else { 1.0f32 }
+            let v = if (corner & 2) == 0 { -1.0f32 } else { 1.0f32 }
+            let (x,y,z) = face(f,u,v)
+            for value in [x,y,z,nx,ny,nz,u,v] { vertices.push(value) }
+        }
+    }
+    move vertices
+}
+
+priv const VERTEX: str = """
+attribute vec3 a_position;
+attribute vec3 a_normal;
+attribute vec2 a_uv;
+uniform vec4 u_frame;
+varying vec3 normal, world;
+varying vec2 uv;
+varying float side;
+void main() {
+    uv = a_uv;
+    float yaw = u_frame.z;
+    float pitch = u_frame.w;
+    float c = cos(yaw), s = sin(yaw), a = cos(pitch), b = sin(pitch);
+    mat3 spin = mat3(c,0.,-s, 0.,1.,0., s,0.,c);
+    mat3 tilt = mat3(1.,0.,0., 0.,a,b, 0.,-b,a);
+    normal = tilt * spin * a_normal;
+    world = tilt * spin * a_position;
+    side = abs(a_normal.y) * 2. + abs(a_normal.x);
+    float d = 5.65 - world.z;
+    vec2 aspect = min(u_frame.x,u_frame.y) / u_frame.xy;
+    vec2 projected = world.xy * 1.04 + vec2(0.,.082 + .012*sin(2.*yaw)) * d;
+    gl_Position = vec4(2.*projected*aspect, -world.z, d);
+    if (dot(a_normal,a_normal) < .5) gl_Position = vec4(a_position.xy,.995,1.);
+}
+"""
+
+priv const FRAGMENT: str = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec4 u_frame;
+varying vec3 normal, world;
+varying vec2 uv;
+varying float side;
+float band(float x, float radius, float width, float aa) {
+    return 1. - smoothstep(width, width+aa, abs(x-radius));
+}
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
+    q += dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+vec3 environment(vec2 p, float pixel) {
+    vec3 ember = vec3(1.,.055,.125);
+    vec3 color = vec3(.025,.022,.049);
+    vec2 halo = p-vec2(.03,.02);
+    color += vec3(.34,.016,.074)*exp(-5.8*dot(halo,halo));
+    color += vec3(.048,.046,.116)*exp(-4.*length(p-vec2(-.42,.31)));
+    vec2 cell = p*39.;
+    vec2 key = floor(cell);
+    float star = hash(key);
+    float dust = length(fract(cell)-vec2(hash(key+8.),hash(key-5.)));
+    color += vec3(.93,.29,.25)*step(.86,star)*exp(-29.*dust)*smoothstep(-.22,.18,p.y);
+    float horizon = .006-p.y;
+    if (horizon > .001) {
+        vec2 floorPos = vec2(p.x,.30)*(.8/horizon);
+        vec2 grid = abs(fract(floorPos*2.+.5)-.5);
+        float lines = 1.-smoothstep(.0,.01+.8*pixel/horizon,min(grid.x,grid.y));
+        color += vec3(.15,.045,.075)*lines*smoothstep(.08,.36,horizon)*exp(-2.*abs(p.x));
+    }
+    vec2 ground = vec2(p.x,(p.y+.318)*4.55);
+    float r = length(ground);
+    float angle = atan(ground.y,ground.x);
+    color *= 1.-.82*exp(-18.*r*r);
+    color += ember*.16*exp(-25.*abs(r-.326));
+    color += ember*.80*band(r,.326,.0019,2.3*pixel);
+    color += vec3(1.,.32,.33)*.52*band(r,.294,.0009,1.9*pixel);
+    float marks = step(.49,cos(angle*96.+u_frame.z*2.));
+    color += ember*.55*marks*band(r,.36,.004,2.*pixel);
+    color += vec3(1.,.19,.20)*pow(max(cos(angle*3.+u_frame.z*2.),0.),24.)*band(r,.326,.003,3.*pixel);
+    return color;
+}
+float drop(vec2 p, float aa) {
+    p.y += .12;
+    float lower = length(p)-.225;
+    float upper = (abs(p.x)+p.y*.46-.247)*.91;
+    return 1.-smoothstep(-aa,aa,p.y > .094 ? upper : lower);
+}
+void main() {
+    float pixel = 1./min(u_frame.x,u_frame.y);
+    vec2 p = (gl_FragCoord.xy-.5*u_frame.xy)*pixel;
+    if (dot(normal,normal) < .5) {
+        gl_FragColor = vec4(environment(p,pixel),1.);
+        return;
+    }
+    vec3 n = normalize(normal);
+    vec3 v = normalize(vec3(0.,0.,5.65)-world);
+    vec3 key = normalize(vec3(-.52,1.,.68));
+    vec3 rim = normalize(vec3(.78,.08,-.28));
+    float diffuse = max(0.,dot(n,key));
+    float fresnel = pow(1.-max(dot(n,v),0.),2.);
+    float shine = pow(max(0.,dot(n,normalize(v+key))),24.);
+    vec2 a = abs(uv);
+    float edge = max(a.x,a.y);
+    float aa = min(.035,5.*pixel);
+    float local = .5+.5*uv.y;
+    vec3 ink = vec3(1.,.028,.073);
+    vec3 color = vec3(.23,.009,.041) + ink*(.49*diffuse+.12*local);
+    color += vec3(.42,.029,.075)*max(dot(n,rim),0.);
+    color += vec3(.56,.15,.16)*shine + vec3(.36,.014,.066)*fresnel;
+    color *= 1.-.20*smoothstep(.63,1.,edge);
+    vec2 box = max(a-vec2(.79),0.);
+    float outline = length(box);
+    color *= 1.-.54*band(outline,.098,.014,aa);
+    color += vec3(.86,.27,.28)*.49*band(outline,.122,.003,aa);
+    color += vec3(.57,.069,.15)*smoothstep(.916,.98,edge);
+    color += vec3(1.,.64,.52)*band(edge,.978,.006,aa);
+    color *= 1.-.60*smoothstep(.987,1.,edge);
+    if (side < .5) {
+        float d = drop(uv,aa);
+        float inner = drop((uv-vec2(.049,.017))*1.65,aa);
+        color = mix(color, vec3(1.,.88,.82), d*(1.-inner));
+        color += vec3(.13,.034,.04)*exp(-4.*dot(uv,uv));
+    } else if (side < 1.5) {
+        float ribs = band(fract((uv.x-.35*uv.y)*4.),.5,.105,aa*3.);
+        color *= 1.-.55*ribs*(1.-smoothstep(.57,.60,edge));
+    } else {
+        float ring = length(uv);
+        color += vec3(.39,.16,.12)*band(ring,.44,.009,aa);
+        color *= 1.-.43*band(ring,.415,.006,aa);
+        color += vec3(.36,.22,.16)*drop(uv*.95,aa);
+    }
+    gl_FragColor = vec4(color,1.);
+}
+"""

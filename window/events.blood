@@ -1,0 +1,240 @@
+namespace wlwindow
+
+pub enum Event {
+    Resize { id: u64, width: i32, height: i32, scale: u32 }
+    Frame { id: u64, time: u32 }
+    Popup { id: u64, x: i32, y: i32 }
+    Presented { id: u64, seconds: u64, nsec: u32, refresh: u32 }
+    Discarded { id: u64 }
+    Close { id: u64 }
+    Ready { fd: i32, mask: i16 }
+    Timer { token: u64 }
+    Pointer { id: u64, x: f64, y: f64, px: f64, py: f64 }
+    Button { id: u64, button: u32, down: bool, serial: u32 }
+    Scroll { id: u64, axis: u32, value: f64 }
+    Wheel { id: u64, axis: u32, value120: i32 }
+    Focus { id: u64, entered: bool, serial: u32 }
+    Transfer(wlinput.Transfer)
+    Selection(wlinput.Change)
+    Key { id: u64, key: u32, down: bool, serial: u32 }
+    Repeat { id: u64, key: u32 }
+    Keymap(Vec<u8>)
+    Modifiers { depressed: u32, latched: u32, locked: u32, group: u32 }
+    Touch(wlgen.wl_touch_Event)
+    Relative(wlgen.zwp_relative_pointer_v1_Event)
+    Pinch(wlgen.zwp_pointer_gesture_pinch_v1_Event)
+    Swipe(wlgen.zwp_pointer_gesture_swipe_v1_Event)
+    Hold(wlgen.zwp_pointer_gesture_hold_v1_Event)
+    Ime(wlgen.zwp_text_input_v3_Event)
+    Other(wlgen.Event)
+}
+
+pub fn App.watch(mut app: App, fd: i32, mask: i16 = std.os.POLLIN) fails { wlgen.Error } {
+    let limit: u64 = if app.transfers { 7 } else { 15 }
+    if fd < 0 || app.watches.len() >= limit || app.watches.any({ w => w.fd == fd }) { fail .Argument }
+    app.watches.push(wlgen.Watch { fd, mask })
+}
+
+pub fn App.unwatch(mut app: App, fd: i32) { app.watches.retain { w => w.fd != fd } }
+
+pub fn App.after(mut app: App, token: u64, milliseconds: u32) fails { wlgen.Error } {
+    app.cancel(token)
+    if app.timers.len() >= 256 { fail .Argument }
+    app.timers.push(Timer { id: token, deadline: std.perf.now_ns()/1000000+milliseconds.to_u64() })
+}
+
+pub fn App.cancel(mut app: App, token: u64) { app.timers.retain { t => t.id != token } }
+
+priv fn configure(mut c: wlgen.Connection, mut w: Window, logical: Size, scale: u32, mut out: Vec<Event>) needs { wlgen.Native } fails { wlgen.Error } {
+    let size = physical(logical,scale)?
+    if (w.logical != logical || scale != w.scale) && w.chain is .Some(old) {
+        c.destroy_shm_swapchain(old)?
+        w.chain = .None
+    }
+    w.logical = logical
+    w.scale = scale
+    if w.configured { out.push(.Resize { id: w.id, width: size.width, height: size.height, scale }) }
+}
+
+priv fn apply_pending(mut c: wlgen.Connection, mut w: Window, mut out: Vec<Event>) needs { wlgen.Native } fails { wlgen.Error } {
+    let pending = w.pending
+    let scale = w.scale
+    configure(mut c,mut w,pending,scale,mut out)?
+}
+
+priv fn handle(mut c: wlgen.Connection, mut w: Window, e: wlgen.Event, mut out: Vec<Event>) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let id = w.id
+    if w.role == e.source {
+        if w.top.is_some() || w.popup.is_some() {
+            if wlgen.xdg_surface_decode_event(c,e)? is .Some(.Configure { arg_serial }) {
+                wlgen.xdg_surface_request_ack_configure_send(mut c,w.role,arg_serial)?
+                w.maximized = w.pending_maximized
+                w.configured = true
+                apply_pending(mut c,mut w,mut out)?
+            }
+        } else {
+            match wlgen.zwlr_layer_surface_v1_decode_event(c,e)? {
+                .Some(.Closed) => { w.closing = true; out.push(.Close { id }) }
+                .Some(.Configure { arg_serial, arg_width, arg_height }) => {
+                    if arg_width > 8192 || arg_height > 8192 { fail .Protocol }
+                    wlgen.zwlr_layer_surface_v1_request_ack_configure_send(mut c,w.role,arg_serial)?
+                    if arg_width > 0 { w.pending.width = arg_width.to_i32() }
+                    if arg_height > 0 { w.pending.height = arg_height.to_i32() }
+                    w.configured = true
+                    apply_pending(mut c,mut w,mut out)?
+                }
+                _ => ()
+            }
+        }
+    } else if w.top == .Some(e.source) {
+        match wlgen.xdg_toplevel_decode_event(c,e)? {
+            .Some(.Configure { arg_width, arg_height, arg_states }) => {
+                if arg_width < 0 || arg_height < 0 || arg_states.len()%4 != 0 { fail .Protocol }
+                w.pending_maximized = false
+                for j in 0..arg_states.len()/4 {
+                    let pos = j*4
+                    if arg_states[pos] == 1 && arg_states[pos+1] == 0 && arg_states[pos+2] == 0 && arg_states[pos+3] == 0 { w.pending_maximized = true }
+                }
+                w.pending.width = if arg_width == 0 { w.logical.width } else { arg_width }
+                w.pending.height = if arg_height == 0 { w.logical.height } else { arg_height }
+            }
+            .Some(.Close) => { w.closing = true; out.push(.Close { id }) }
+            _ => ()
+        }
+    } else if w.popup == .Some(e.source) {
+        match wlgen.xdg_popup_decode_event(c,e)? {
+            .Some(.Configure { arg_width, arg_height, arg_x, arg_y }) => {
+                w.pending = Size { width: arg_width, height: arg_height }
+                out.push(.Popup { id, x: arg_x, y: arg_y })
+            }
+            .Some(.PopupDone) => { w.closing = true; out.push(.Close { id }) }
+            _ => ()
+        }
+    } else if w.decoration == .Some(e.source) {
+        if wlgen.zxdg_toplevel_decoration_v1_decode_event(c,e)? is .Some(.Configure { arg_mode }) {
+            w.client_side = arg_mode is .Entry_client_side
+        }
+    } else if w.fractional == .Some(e.source) {
+        if wlgen.wp_fractional_scale_v1_decode_event(c,e)? is .Some(.PreferredScale { arg_scale }) {
+            let logical = w.logical; configure(mut c,mut w,logical,arg_scale,mut out)?
+        }
+    } else if w.surface == e.source {
+        if w.options.scale && w.viewport.is_none() && wlgen.wl_surface_decode_event(c,e)? is .Some(.PreferredBufferScale { arg_factor }) {
+            if arg_factor < 1 || arg_factor > 8 { fail .Protocol }
+            let logical = w.logical; configure(mut c,mut w,logical,arg_factor.to_u32()*120,mut out)?
+        }
+    } else if w.frame == .Some(e.source) {
+        if wlgen.wl_callback_decode_event(c,e)? is .Some(.Done { arg_callback_data }) {
+            w.frame = .None
+            out.push(.Frame { id, time: arg_callback_data })
+        }
+    } else if w.feedback == .Some(e.source) {
+        match wlgen.wp_presentation_feedback_decode_event(c,e)? {
+            .Some(.Presented { arg_tv_sec_hi, arg_tv_sec_lo, arg_tv_nsec, arg_refresh, .. }) => {
+                w.feedback = .None
+                out.push(.Presented { id, seconds: (arg_tv_sec_hi.to_u64() << 32) | arg_tv_sec_lo.to_u64(), nsec: arg_tv_nsec, refresh: arg_refresh })
+            }
+            .Some(.Discarded) => { w.feedback = .None; out.push(.Discarded { id }) }
+            _ => ()
+        }
+    } else { return false }
+    true
+}
+
+priv fn route(mut app: App, e: wlgen.Event, mut out: Vec<Event>) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    if app.wm == .Some(e.source) {
+        if wlgen.xdg_wm_base_decode_event(app.connection,e)? is .Some(.Ping { arg_serial }) {
+            wlgen.xdg_wm_base_request_pong_send(mut app.connection,e.source,arg_serial)?
+        }
+        return true
+    }
+    if app.compositor.version < 6 && app.fractional.is_none() {
+        if output_event(mut app.connection,mut app.outputs,mut app.windows,e,mut out)? { return true }
+    }
+    for w in mut app.windows {
+        if handle(mut app.connection,mut w,e,mut out)? { return true }
+    }
+    device_event(mut app.devices,mut app.connection,app.windows,e,mut out)?
+}
+
+pub fn App.poll(mut app: App, timeout_ms: u32) -> Vec<Event> needs { wlgen.Native } fails { wlgen.Error } {
+    let now = std.perf.now_ns()/1000000
+    let wait = timeout_ms
+    for timer in app.timers {
+        if timer.deadline <= now { wait = 0 }
+        else { wait = std.num.min(wait.to_u64(),timer.deadline-now).to_u32() }
+    }
+    if app.devices.seat is .Some(s) { wait = s.repeat.wait(now,wait) }
+    let active = app.watches.clone()
+    if app.transfers { wait = app.clipboard.prepare(mut active,wait)? }
+    let wake = app.connection.wait(wait,active)?
+    let out: Vec<Event> = []
+    for w in wake.ready {
+        if app.watches.any({ watch => watch.fd == w.fd }) { out.push(.Ready { fd: w.fd, mask: w.mask }) }
+    }
+    if app.transfers {
+        let transfers: Vec<wlinput.Transfer> = []
+        app.clipboard.pump(mut app.connection,mut transfers)?
+        for t in move transfers { out.push(.Transfer(move t)) }
+    }
+    for e in move wake.events {
+        if route(mut app,e,mut out)? { continue }
+        if app.transfers {
+            match app.clipboard.handle(mut app.connection,e)? {
+                .Unrelated => ()
+                .Handled => continue
+                change => { out.push(.Selection(change)); continue }
+            }
+        }
+        out.push(.Other(move e))
+    }
+    if app.transfers && app.devices.seat is .Some(seat) && !app.connection.advertised(seat.global) {
+        app.clipboard.cancel(mut app.connection)?
+    }
+    if app.revision != app.connection.registry_revision() {
+        if app.compositor.version < 6 && app.fractional.is_none() {
+            sync_outputs(mut app.connection,mut app.outputs)?
+            update_scales(mut app.connection,app.outputs,mut app.windows,mut out)?
+        }
+        app.revision = app.connection.registry_revision()
+    }
+    discover(mut app.devices,mut app.connection)?
+    if app.transfers && app.seat() is .Some(proxy) { app.clipboard.bind(mut app.connection,proxy)? }
+    let after = std.perf.now_ns()/1000000
+    for timer in app.timers {
+        if timer.deadline <= after { out.push(.Timer { token: timer.id }) }
+    }
+    app.timers.retain { t => t.deadline > after }
+    if app.devices.seat is .Some(seat) {
+        let seat = seat
+        if seat.repeat.tick(after) is .Some(key) {
+            out.push(.Repeat { id: app.devices.focus, key })
+            app.devices.seat = .Some(move seat)
+        }
+    }
+    out
+}
+
+/// Subscription is opt-in. Receiving contents always requires paste().
+pub fn App.enable_clipboard(mut app: App) needs { wlgen.Native } fails { wlgen.Error } {
+    if app.watches.len() > 7 { fail .Argument }
+    app.transfers = true
+    if app.seat() is .Some(p) { app.clipboard.bind(mut app.connection,p)? }
+}
+
+pub fn App.offer(mut app: App, kind: wlinput.Selection, serial: u32, move text: str) needs { wlgen.Native } fails { wlgen.Error } {
+    app.clipboard.offer(mut app.connection,kind,serial,move text)?
+}
+
+pub fn App.paste(mut app: App, kind: wlinput.Selection) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    app.clipboard.request(mut app.connection,kind)?
+}
+
+pub fn App.drag(mut app: App, id: u64, serial: u32, move text: str) needs { wlgen.Native } fails { wlgen.Error } {
+    let surface = app.surface(id)?
+    app.clipboard.offer(mut app.connection,.Drop,serial,move text,.Some(surface))?
+}
+
+pub fn App.accept_drop(mut app: App) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    app.clipboard.accept_drop(mut app.connection)?
+}

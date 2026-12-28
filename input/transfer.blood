@@ -1,0 +1,286 @@
+namespace wlinput
+
+/// The transfer API is UTF-8 only. Other MIME types remain accessible via
+/// wlgen. Receiving requires an explicit request from the application.
+@derive(Copy, Eq, Show)
+pub enum Selection { Clipboard, Primary, Drop }
+
+pub enum Transfer { Text { selection: Selection, text: str }, Cancelled(Selection) }
+
+priv const UTF8: str = "text/plain;charset=utf-8"
+priv const PLAIN: str = "text/plain"
+priv const LIMIT: u64 = 1048576
+
+priv struct Offer {
+    object: wlgen.Proxy
+    primary: bool
+    mime: str = ""
+}
+
+priv struct Source { object: wlgen.Proxy, kind: Selection, text: str }
+priv struct Pipe {
+    descriptor: wlgen.Descriptor
+    watch: wlgen.Watch
+    kind: Selection
+    deadline: u64
+    data: Vec<u8> = []
+    sent: u64 = 0
+    drop: Option<wlgen.Proxy> = .None
+}
+
+pub struct Clipboard {
+    priv manager: Option<wlgen.Proxy> = .None
+    priv primary_manager: Option<wlgen.Proxy> = .None
+    priv device: Option<wlgen.Proxy> = .None
+    priv primary_device: Option<wlgen.Proxy> = .None
+    priv selection: Option<wlgen.Proxy> = .None
+    priv primary: Option<wlgen.Proxy> = .None
+    priv drag: Option<wlgen.Proxy> = .None
+    priv drag_serial: u32 = 0
+    priv dropped: bool = false
+    priv sources: Vec<Source> = []
+    priv offers: Vec<Offer> = []
+    priv pipes: Vec<Pipe> = []
+}
+
+pub fn Clipboard.new() -> Clipboard { Clipboard {} }
+
+pub fn Clipboard.bind(mut cb: Clipboard, mut c: wlgen.Connection, seat: wlgen.Proxy) needs { wlgen.Native } fails { wlgen.Error } {
+    if cb.device.is_none() && c.has_global("wl_data_device_manager") {
+        let m = wlgen.wl_data_device_manager_bind(mut c,1,3)?
+        cb.manager = .Some(m)
+        cb.device = .Some(wlgen.wl_data_device_manager_request_get_data_device_construct(mut c,m,seat)?)
+    }
+    if cb.primary_device.is_none() && c.has_global("zwp_primary_selection_device_manager_v1") {
+        let m = wlgen.zwp_primary_selection_device_manager_v1_bind(mut c,1,1)?
+        cb.primary_manager = .Some(m)
+        cb.primary_device = .Some(wlgen.zwp_primary_selection_device_manager_v1_request_get_device_construct(mut c,m,seat)?)
+    }
+}
+
+pub fn Clipboard.available(cb: Clipboard, kind: Selection) -> bool {
+    if kind == .Primary { cb.primary_device.is_some() } else { cb.device.is_some() }
+}
+
+pub fn Clipboard.offer(mut cb: Clipboard, mut c: wlgen.Connection, kind: Selection, serial: u32, move text: str, origin: Option<wlgen.Proxy> = .None) needs { wlgen.Native } fails { wlgen.Error } {
+    if text.len() > LIMIT || cb.sources.len() >= 16 { fail .Argument }
+    if kind == .Drop && origin.is_none() { fail .Argument }
+    let object = if kind == .Primary {
+        let .Some(m) = cb.primary_manager else { fail wlgen.Error.Unsupported }
+        let .Some(d) = cb.primary_device else { fail wlgen.Error.Unsupported }
+        let p = wlgen.zwp_primary_selection_device_manager_v1_request_create_source_construct(mut c,m)?
+        wlgen.zwp_primary_selection_source_v1_request_offer_send(mut c,p,UTF8.clone())?
+        wlgen.zwp_primary_selection_source_v1_request_offer_send(mut c,p,PLAIN.clone())?
+        wlgen.zwp_primary_selection_device_v1_request_set_selection_send(mut c,d,.Some(p),serial)?
+        p
+    } else {
+        let .Some(m) = cb.manager else { fail wlgen.Error.Unsupported }
+        let .Some(d) = cb.device else { fail wlgen.Error.Unsupported }
+        let p = wlgen.wl_data_device_manager_request_create_data_source_construct(mut c,m)?
+        wlgen.wl_data_source_request_offer_send(mut c,p,UTF8.clone())?
+        wlgen.wl_data_source_request_offer_send(mut c,p,PLAIN.clone())?
+        if kind == .Drop && origin is .Some(surface) {
+            if p.version >= 3 { wlgen.wl_data_source_request_set_actions_send(mut c,p,.Entry_copy)? }
+            wlgen.wl_data_device_request_start_drag_send(mut c,d,.Some(p),surface,.None,serial)?
+        } else { wlgen.wl_data_device_request_set_selection_send(mut c,d,.Some(p),serial)? }
+        p
+    }
+    cb.sources.push(Source { object, kind, text: move text })
+}
+
+priv fn mime(cb: Clipboard, object: wlgen.Proxy) -> str {
+    for offer in cb.offers { if offer.object == object { return offer.mime.clone() } }
+    ""
+}
+
+priv fn forget(mut cb: Clipboard, mut c: wlgen.Connection, id: Option<wlgen.Proxy>) needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(object) = id else { return }
+    for o in cb.offers {
+        if o.object == object {
+            if o.primary { wlgen.zwp_primary_selection_offer_v1_request_destroy_send(mut c,object)? }
+            else { wlgen.wl_data_offer_request_destroy_send(mut c,object)? }
+        }
+    }
+    cb.offers.retain { o => o.object != object }
+}
+
+pub fn Clipboard.accept_drop(cb: Clipboard, mut c: wlgen.Connection) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(o) = cb.drag else { return false }
+    let name = mime(cb,o)
+    if name.is_empty() || cb.dropped { return false }
+    wlgen.wl_data_offer_request_accept_send(mut c,o,cb.drag_serial,.Some(move name))?
+    if o.version >= 3 { wlgen.wl_data_offer_request_set_actions_send(mut c,o,.Entry_copy,.Entry_copy)? }
+    true
+}
+
+pub fn Clipboard.request(mut cb: Clipboard, mut c: wlgen.Connection, kind: Selection) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let id = match kind { .Clipboard => cb.selection, .Primary => cb.primary, .Drop => cb.drag }
+    let .Some(offer) = id else { return false }
+    let name = mime(cb,offer)
+    if name.is_empty() || cb.pipes.len() >= 8 || (kind == .Drop && !cb.dropped) { return false }
+    let (reader,writer) = c.pipe()?
+    defer { let _ = try c.close_fd(writer) }
+    errdefer { let _ = try c.close_fd(reader) }
+    let watch = c.watch_pipe(reader,false)?
+    if kind == .Primary { wlgen.zwp_primary_selection_offer_v1_request_receive_send(mut c,offer,move name,writer)? }
+    else { wlgen.wl_data_offer_request_receive_send(mut c,offer,move name,writer)? }
+    let drop: Option<wlgen.Proxy> = .None
+    if kind == .Drop { drop = id; cb.drag = .None }
+    cb.pipes.push(Pipe { descriptor: reader, watch, kind, deadline: std.perf.now_ns()/1000000+10000, drop })
+    true
+}
+
+priv fn serve(mut cb: Clipboard, mut c: wlgen.Connection, source: wlgen.Proxy, fd: wlgen.Descriptor, name: str) needs { wlgen.Native } fails { wlgen.Error } {
+    if (name == UTF8 || name == PLAIN) && cb.pipes.len() < 8 {
+        for s in cb.sources {
+            if s.object != source { continue }
+            if (try c.watch_pipe(fd,true)) is .Ok(watch) {
+                cb.pipes.push(Pipe { descriptor: fd, watch, kind: s.kind, deadline: std.perf.now_ns()/1000000+10000, data: std.bytes.of_str(s.text) })
+                return
+            }
+        }
+    }
+    c.close_fd(fd)?
+}
+
+@derive(Copy) pub enum Change { Unrelated, Handled, Changed(Selection), Enter { surface: wlgen.Proxy, x: i32, y: i32 }, Dropped }
+
+pub fn Clipboard.handle(mut cb: Clipboard, mut c: wlgen.Connection, e: wlgen.Event) -> Change needs { wlgen.Native } fails { wlgen.Error } {
+    let id = e.source
+    if cb.device == .Some(id) {
+        match wlgen.wl_data_device_decode_event(c,e)? {
+            .Some(.DataOffer { arg_id }) => {
+                if cb.offers.len() >= 16 { fail .Protocol }
+                cb.offers.push(Offer { object: arg_id, primary: false })
+            }
+            .Some(.Selection { arg_id }) => {
+                let old = cb.selection
+                cb.selection = arg_id
+                if old != arg_id { forget(mut cb,mut c,old)? }
+                return .Changed(.Clipboard)
+            }
+            .Some(.Enter { arg_serial, arg_surface, arg_x, arg_y, arg_id }) => {
+                let old = cb.drag
+                if old != arg_id { forget(mut cb,mut c,old)? }
+                cb.drag = arg_id
+                cb.drag_serial = arg_serial
+                cb.dropped = false
+                return .Enter { surface: arg_surface, x: arg_x, y: arg_y }
+            }
+            .Some(.Drop) => { cb.dropped = true; return .Dropped }
+            .Some(.Leave) if !cb.dropped => {
+                let old = cb.drag
+                cb.drag = .None
+                forget(mut cb,mut c,old)?
+            }
+            _ => ()
+        }
+    } else if cb.primary_device == .Some(id) {
+        match wlgen.zwp_primary_selection_device_v1_decode_event(c,e)? {
+            .Some(.DataOffer { arg_offer }) => {
+                if cb.offers.len() >= 16 { fail .Protocol }
+                cb.offers.push(Offer { object: arg_offer, primary: true })
+            }
+            .Some(.Selection { arg_id }) => {
+                let old = cb.primary
+                cb.primary = arg_id
+                if old != arg_id { forget(mut cb,mut c,old)? }
+                return .Changed(.Primary)
+            }
+            _ => ()
+        }
+    } else if cb.offers.any({ o => o.object == id }) {
+        let name = if wlgen.wl_data_offer_decode_event(c,e)? is .Some(.Offer { arg_mime_type }) { arg_mime_type.clone() }
+            else if wlgen.zwp_primary_selection_offer_v1_decode_event(c,e)? is .Some(.Offer { arg_mime_type }) { arg_mime_type.clone() }
+            else { "" }
+        for offer in mut cb.offers {
+            if offer.object == id && (name == UTF8 || (name == PLAIN && offer.mime.is_empty())) { offer.mime = name.clone() }
+        }
+    } else if cb.sources.any({ s => s.object == id }) {
+        match wlgen.wl_data_source_decode_event(c,e)? {
+            .Some(.Send { arg_mime_type, arg_fd }) => serve(mut cb,mut c,id,arg_fd,arg_mime_type)?
+            .Some(.Cancelled) | .Some(.DndFinished) => {
+                wlgen.wl_data_source_request_destroy_send(mut c,id)?
+                cb.sources.retain { s => s.object != id }
+            }
+            .None => {
+                match wlgen.zwp_primary_selection_source_v1_decode_event(c,e)? {
+                    .Some(.Send { arg_mime_type, arg_fd }) => serve(mut cb,mut c,id,arg_fd,arg_mime_type)?
+                    .Some(.Cancelled) => {
+                        wlgen.zwp_primary_selection_source_v1_request_destroy_send(mut c,id)?
+                        cb.sources.retain { s => s.object != id }
+                    }
+                    _ => ()
+                }
+            }
+            _ => ()
+        }
+    } else { return .Unrelated }
+    .Handled
+}
+
+pub fn Clipboard.prepare(cb: Clipboard, mut watches: Vec<wlgen.Watch>, timeout: u32) -> u32 fails { wlgen.Error } {
+    if watches.len()+cb.pipes.len() > 15 { fail .Argument }
+    let wait = timeout
+    let now = std.perf.now_ns()/1000000
+    for p in cb.pipes {
+        watches.push(p.watch)
+        wait = if p.deadline <= now { 0 } else { std.num.min(wait.to_u64(),p.deadline-now).to_u32() }
+    }
+    wait
+}
+
+priv fn advance(mut p: Pipe, c: wlgen.Connection) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    if p.watch.mask == std.os.POLLOUT {
+        p.sent += c.write_pipe(p.descriptor,p.data[p.sent..p.data.len()])?
+        return p.sent == p.data.len()
+    }
+    let buf: [u8; 8192] = [0; 8192]
+    let .Some(n) = c.read_pipe(p.descriptor,mut buf)? else { return false }
+    if n == 0 { return true }
+    if p.data.len()+n > LIMIT { fail .Argument }
+    for i in 0..n { p.data.push(buf[i]) }
+    false
+}
+
+/// Make bounded progress per event loop iteration. Invalid text, timeout,
+/// closed readers and oversized offers cancel only the individual transfer.
+pub fn Clipboard.pump(mut cb: Clipboard, mut c: wlgen.Connection, mut out: Vec<Transfer>) needs { wlgen.Native } fails { wlgen.Error } {
+    let now = std.perf.now_ns()/1000000
+    let done: Vec<wlgen.Proxy> = []
+    for p in mut cb.pipes {
+        let result = if p.deadline <= now { Result<bool,wlgen.Error>.Err(.Timeout) } else { try advance(mut p,c) }
+        if result is .Ok(false) { continue }
+        c.close_fd(p.descriptor)?
+        let success = result.is_ok()
+        if p.watch.mask == std.os.POLLIN && success {
+            if (try std.text.from_utf8(p.data)) is .Ok(text) { out.push(.Text { selection: p.kind, text: text.clone() }) }
+            else { success = false }
+        }
+        if !success { out.push(.Cancelled(p.kind)) }
+        if p.drop is .Some(o) {
+            if success && o.version >= 3 { wlgen.wl_data_offer_request_finish_send(mut c,o)? }
+            done.push(o)
+        }
+        p.deadline = 0
+    }
+    cb.pipes.retain { p => p.deadline != 0 }
+    for o in done { forget(mut cb,mut c,.Some(o))? }
+}
+
+pub fn Clipboard.cancel(mut cb: Clipboard, mut c: wlgen.Connection) needs { wlgen.Native } fails { wlgen.Error } {
+    for p in cb.pipes { c.close_fd(p.descriptor)? }
+    cb.pipes.clear()
+    for o in cb.offers {
+        if o.primary { wlgen.zwp_primary_selection_offer_v1_request_destroy_send(mut c,o.object)? }
+        else { wlgen.wl_data_offer_request_destroy_send(mut c,o.object)? }
+    }
+    for s in cb.sources {
+        if s.kind == .Primary { wlgen.zwp_primary_selection_source_v1_request_destroy_send(mut c,s.object)? }
+        else { wlgen.wl_data_source_request_destroy_send(mut c,s.object)? }
+    }
+    if cb.device is .Some(d) && d.version >= 2 { wlgen.wl_data_device_request_release_send(mut c,d)? }
+    if cb.primary_device is .Some(d) { wlgen.zwp_primary_selection_device_v1_request_destroy_send(mut c,d)? }
+    if cb.primary_manager is .Some(m) { wlgen.zwp_primary_selection_device_manager_v1_request_destroy_send(mut c,m)? }
+    cb = Clipboard {}
+}

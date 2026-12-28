@@ -1,0 +1,182 @@
+namespace wlegl
+
+// Opt in separately. Entry points are resolved by EGL after checking the
+// relevant extension, never supplied by the application.
+pub extern service Extensions {
+    priv fn address(name: std.ffi.CStr) -> u64 = "eglGetProcAddress"
+    @indirect priv fn formats(fp: u64, d: u64, n: i32, @ptr mut values: [u32], @ptr mut count: [i32]) -> u32
+    @indirect priv fn modifiers(fp: u64, d: u64, format: u32, n: i32, @ptr mut values: [u64], @ptr mut external: [u32], @ptr mut count: [i32]) -> u32
+    @indirect priv fn query(fp: u64, d: u64, image: u64, @ptr mut format: [u32], @ptr mut planes: [i32], @ptr mut modifier: [u64]) -> u32
+    @indirect priv fn export_image(fp: u64, d: u64, image: u64, @ptr mut fds: [i32], @ptr mut strides: [i32], @ptr mut offsets: [i32]) -> u32
+    @indirect priv fn texture_image(fp: u64, target: u32, image: u64)
+    priv fn image(d: u64, context: u64, target: u32, buffer: u64, @ptr attrs: [u64]) -> u64 = "eglCreateImage"
+    priv fn destroy(d: u64, image: u64) -> u32 = "eglDestroyImage"
+    priv fn textures(n: i32, @ptr mut ids: [u32]) = "glGenTextures"
+    priv fn delete_textures(n: i32, @ptr ids: [u32]) = "glDeleteTextures"
+    priv fn bind_texture(target: u32, id: u32) = "glBindTexture"
+    priv fn parameter(target: u32, key: u32, value: i32) = "glTexParameteri"
+    priv fn snapshot(target: u32, level: i32, format: u32, x: i32, y: i32, width: i32, height: i32, border: i32) = "glCopyTexImage2D"
+    priv fn framebuffers(n: i32, @ptr mut ids: [u32]) = "glGenFramebuffers"
+    priv fn delete_framebuffers(n: i32, @ptr ids: [u32]) = "glDeleteFramebuffers"
+    priv fn bind_framebuffer(target: u32, id: u32) = "glBindFramebuffer"
+    priv fn attach(target: u32, attachment: u32, texture: u32, id: u32, level: i32) = "glFramebufferTexture2D"
+    priv fn status(target: u32) -> u32 = "glCheckFramebufferStatus"
+    priv fn finish() = "glFinish"
+    priv fn flush() = "glFlush"
+    priv fn sync(display: u64, kind: u32, @ptr attrs: [u64]) -> u64 = "eglCreateSync"
+    priv fn destroy_sync(display: u64, sync: u64) -> u32 = "eglDestroySync"
+    priv fn wait_sync(display: u64, sync: u64, flags: i32, timeout: u64) -> i32 = "eglClientWaitSync"
+    @indirect priv fn dup_fence(fp: u64, display: u64, sync: u64) -> i32
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 = "fcntl"
+}
+
+priv const TEXTURE: u32 = 0x0de1
+priv const FBO: u32 = 0x8d40
+priv const MODIFIERS: str = "EGL_EXT_image_dma_buf_import_modifiers"
+
+priv fn entry(r: Renderer, extension: str, name: std.ffi.CStr) -> u64 needs { Native, Extensions } fails { Error } {
+    if Native.active() != r.context { fail .Current }
+    if !r.supports(extension) { fail .Unsupported }
+    let address = Extensions.address(name)
+    if address == 0 { fail .Unsupported }
+    address
+}
+
+pub fn Renderer.formats(r: Renderer) -> Vec<u32> needs { Native, Extensions } fails { Error } {
+    let fp = entry(r,MODIFIERS,c"eglQueryDmaBufFormatsEXT")?
+    let list = Vec.filled(1025,0u32)
+    let n: [i32; 1] = [0]
+    if Extensions.formats(fp,r.display,1025,mut list,mut n) == 0 || n[0] < 0 || n[0] > 1024 { fail .Unsupported }
+    list.slice(0,n[0].to_u64())
+}
+
+@derive(Copy, Eq, Show)
+pub struct Modifier { pub value: u64, pub external_only: bool }
+
+pub fn Renderer.modifiers(r: Renderer, fourcc: u32) -> Vec<Modifier> needs { Native, Extensions } fails { Error } {
+    let fp = entry(r,MODIFIERS,c"eglQueryDmaBufModifiersEXT")?
+    let list = Vec.filled(1025,0u64)
+    let external = Vec.filled(1025,0u32)
+    let n: [i32; 1] = [0]
+    if Extensions.modifiers(fp,r.display,fourcc,1025,mut list,mut external,mut n) == 0 || n[0] < 0 || n[0] > 1024 { fail .Unsupported }
+    let result: Vec<Modifier> = []
+    for i in 0..n[0].to_u64() { result.push(Modifier { value: list[i], external_only: external[i] != 0 }) }
+    move result
+}
+
+/// One complete, single-plane RGB snapshot, owned until close or take_fd.
+/// Texture row zero is the lower edge, unlike Renderer.bytes().
+pub linear struct DmaBuf {
+    priv fd: i32
+    priv width: i32
+    priv height: i32
+    priv fourcc: u32
+    priv stride: i32
+    priv offset: i32
+    priv modifier: u64
+}
+
+pub fn DmaBuf.width(b: DmaBuf) -> i32 { b.width }
+pub fn DmaBuf.height(b: DmaBuf) -> i32 { b.height }
+pub fn DmaBuf.fourcc(b: DmaBuf) -> u32 { b.fourcc }
+pub fn DmaBuf.stride(b: DmaBuf) -> i32 { b.stride }
+pub fn DmaBuf.offset(b: DmaBuf) -> i32 { b.offset }
+pub fn DmaBuf.modifier(b: DmaBuf) -> u64 { b.modifier }
+pub fn DmaBuf.close(move b: DmaBuf) needs { Extensions } {
+    let DmaBuf { fd, .. } = move b
+    let _ = Extensions.close(fd)
+}
+pub fn DmaBuf.take_fd(move b: DmaBuf) -> std.os.Fd {
+    let DmaBuf { fd, .. } = move b
+    std.os.from_raw(fd)
+}
+
+priv fn texture() -> u32 needs { Extensions, Native } fails { Error } {
+    let ids: [u32; 1] = [0]
+    Extensions.textures(1,mut ids)
+    if ids[0] == 0 { fail .Unsupported }
+    errdefer Extensions.delete_textures(1,ids)
+    Extensions.bind_texture(TEXTURE,ids[0])
+    Extensions.parameter(TEXTURE,0x2801,0x2600)
+    Extensions.parameter(TEXTURE,0x2800,0x2600)
+    check_gl()?
+    ids[0]
+}
+
+/// Copy the current pbuffer into an EGLImage-compatible texture and wait for
+/// completion. No implicit synchronization with an external consumer.
+pub fn Renderer.export_dmabuf(r: Renderer) -> DmaBuf needs { Native, Extensions } fails { Error } {
+    snapshot(r,true)?
+}
+
+priv fn snapshot(r: Renderer, finish: bool) -> DmaBuf needs { Native, Extensions } fails { Error } {
+    if !r.rendered { fail .Unsupported }
+    let query = entry(r,"EGL_MESA_image_dma_buf_export",c"eglExportDMABUFImageQueryMESA")?
+    let export_fn = entry(r,"EGL_MESA_image_dma_buf_export",c"eglExportDMABUFImageMESA")?
+    let id = texture()?
+    defer Extensions.delete_textures(1,[id])
+    Extensions.snapshot(TEXTURE,0,0x1908,0,0,r.width,r.height,0)
+    if finish { Extensions.finish() }
+    check_gl()?
+    // EGL_GL_TEXTURE_2D with EGL_IMAGE_PRESERVED.
+    let image = Extensions.image(r.display,r.context,0x30b1,id.to_u64(),[0x30d2,1,0x3038])
+    if image == 0 { fail .Unsupported }
+    defer { let _ = Extensions.destroy(r.display,image) }
+    let formats: [u32; 1] = [0]
+    let planes: [i32; 1] = [0]
+    let modifiers: [u64; 4] = [0; 4]
+    if Extensions.query(query,r.display,image,mut formats,mut planes,mut modifiers) == 0 || planes[0] != 1 { fail .Unsupported }
+    let fds: [i32; 4] = [-1; 4]
+    let strides: [i32; 4] = [0; 4]
+    let offsets: [i32; 4] = [0; 4]
+    if Extensions.export_image(export_fn,r.display,image,mut fds,mut strides,mut offsets) == 0 { fail .Unsupported }
+    let fd = fds[0]
+    if fd < 0 { fail .Unsupported }
+    errdefer { let _ = Extensions.close(fd) }
+    if Extensions.fcntl(fd,2,1) != 0 || strides[0] < 1 || offsets[0] < 0 { fail .Unsupported }
+    DmaBuf { fd, width: r.width, height: r.height, fourcc: formats[0], modifier: modifiers[0],
+        stride: strides[0], offset: offsets[0] }
+}
+
+/// Import a snapshot from export_dmabuf, validate framebuffer completeness
+/// and read top-down BGRA. The caller keeps ownership of the original fd.
+pub fn Renderer.read_dmabuf(r: Renderer, b: DmaBuf) -> Vec<u8> needs { Native, Extensions } fails { Error } {
+    let bind = entry(r,"EGL_EXT_image_dma_buf_import",c"glEGLImageTargetTexture2DOES")?
+    let extensions = text(Native.string(0x1f03))
+    if !" $extensions ".contains(" GL_OES_EGL_image ") { fail .Unsupported }
+    let attrs: Vec<u64> = [
+        0x3057,b.width.to_u64(),0x3056,b.height.to_u64(),0x3271,b.fourcc.to_u64(),
+        0x3272,b.fd.to_u64(),0x3273,b.offset.to_u64(),0x3274,b.stride.to_u64()
+    ]
+    // DRM_FORMAT_MOD_INVALID denotes implicit layout selection.
+    if b.modifier != 0x00ffffffffffffff {
+        if !r.supports(MODIFIERS) { fail .Unsupported }
+        attrs.push(0x3443)
+        attrs.push(b.modifier & 4294967295)
+        attrs.push(0x3444)
+        attrs.push(b.modifier >> 32)
+    }
+    attrs.push(0x3038)
+    let image = Extensions.image(r.display,0,0x3270,0,attrs)
+    if image == 0 { fail .Unsupported }
+    defer { let _ = Extensions.destroy(r.display,image) }
+    let id = texture()?
+    defer Extensions.delete_textures(1,[id])
+    Extensions.texture_image(bind,TEXTURE,image)
+    check_gl()?
+    let ids: [u32; 1] = [0]
+    Extensions.framebuffers(1,mut ids)
+    if ids[0] == 0 { fail .Unsupported }
+    defer Extensions.delete_framebuffers(1,ids)
+    Extensions.bind_framebuffer(FBO,ids[0])
+    defer Extensions.bind_framebuffer(FBO,0)
+    Extensions.attach(FBO,0x8ce0,TEXTURE,id,0)
+    check_gl()?
+    if Extensions.status(FBO) != 0x8cd5 { fail .Unsupported }
+    let result = Vec.zeroed_u8(validate(b.width,b.height)?)
+    Native.pixels(0,0,b.width,b.height,0x1908,0x1401,mut result)
+    check_gl()?
+    bgra(mut result,b.width.to_u64(),b.height.to_u64())
+    move result
+}

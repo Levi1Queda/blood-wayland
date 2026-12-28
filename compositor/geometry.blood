@@ -1,0 +1,159 @@
+namespace wlcompositor
+
+// Bound all client-controlled coordinates before composing parent transforms.
+// Damage and input regions also accept INT_MAX extents, so intersect in i64.
+priv const LIMIT: i32 = 1048576
+priv const MAX_SIDE: i32 = 8192
+
+priv fn coord(value: i32) -> i32 { std.num.clamp(value,-LIMIT,LIMIT) }
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+}
+
+pub fn Rect.empty(r: Rect) -> bool { r.width <= 0 || r.height <= 0 }
+
+pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && y >= r.y && x.to_i64()-r.x.to_i64() < r.width.to_i64() && y.to_i64()-r.y.to_i64() < r.height.to_i64()
+}
+
+priv fn clipped(r: Rect, bounds: Rect) -> Rect {
+    let x = std.num.max(r.x,bounds.x)
+    let y = std.num.max(r.y,bounds.y)
+    let right = std.num.min(r.x.to_i64()+r.width.to_i64(),bounds.x.to_i64()+bounds.width.to_i64())
+    let bottom = std.num.min(r.y.to_i64()+r.height.to_i64(),bounds.y.to_i64()+bounds.height.to_i64())
+    if right <= x.to_i64() || bottom <= y.to_i64() { return Rect {} }
+    Rect { x, y, width: (right-x.to_i64()).to_i32(), height: (bottom-y.to_i64()).to_i32() }
+}
+
+// Only called on bounded rectangles in the same coordinate space.
+priv fn union_rect(a: Rect, b: Rect) -> Rect {
+    if a.empty() { return b }
+    if b.empty() { return a }
+    let x = std.num.min(a.x,b.x)
+    let y = std.num.min(a.y,b.y)
+    Rect { x, y, width: std.num.max(a.x+a.width,b.x+b.width)-x, height: std.num.max(a.y+a.height,b.y+b.height)-y }
+}
+
+@derive(Copy, Eq)
+priv struct Patch { area: Rect, add: bool }
+
+priv fn accepts(input: Option<Vec<Patch>>, x: i32, y: i32) -> bool {
+    let .Some(parts) = input else { return true }
+    let inside = false
+    for p in parts { if p.area.contains(x,y) { inside = p.add } }
+    inside
+}
+
+@derive(Copy, Eq)
+pub struct Output {
+    pub width: i32 = 1280
+    pub height: i32 = 720
+    pub scale: i32 = 1
+    pub transform: u32 = 0
+}
+
+priv fn output_valid(o: Output) -> bool {
+    o.width > 0 && o.width <= MAX_SIDE && o.height > 0 && o.height <= MAX_SIDE && o.scale > 0 && o.scale <= 8 && o.transform < 8
+}
+
+priv fn bounds(o: Output) -> Rect { Rect { width: o.width, height: o.height } }
+
+@derive(Copy, Eq)
+priv struct Layer {
+    level: u32 = 0
+    anchor: u32 = 0
+    width: i32 = 0
+    height: i32 = 0
+    left: i32 = 0
+    top: i32 = 0
+    right: i32 = 0
+    bottom: i32 = 0
+    zone: i32 = 0
+    keyboard: u32 = 0
+}
+
+priv fn anchored(start: i32, size: i32, first: bool, last: bool, before: i32, after: i32, extent: i32) -> i32 {
+    if first && !last { return start+before }
+    if last && !first { return start+size-after-extent }
+    start+(size-extent+(if first { before-after } else { 0i32 }))/2
+}
+
+priv fn layer_rect(l: Layer, bounds: Rect) -> Rect {
+    let w = if l.width > 0 { l.width } else { std.num.clamp(bounds.width-l.left-l.right,1i32,MAX_SIDE) }
+    let h = if l.height > 0 { l.height } else { std.num.clamp(bounds.height-l.top-l.bottom,1i32,MAX_SIDE) }
+    let x = anchored(bounds.x,bounds.width,(l.anchor & 4) != 0,(l.anchor & 8) != 0,l.left,l.right,w)
+    let y = anchored(bounds.y,bounds.height,(l.anchor & 1) != 0,(l.anchor & 2) != 0,l.top,l.bottom,h)
+    Rect { x, y, width: w, height: h }
+}
+
+priv fn reserve_zone(mut bounds: Rect, l: Layer) {
+    if l.zone <= 0 { return }
+    match l.anchor {
+        1 | 13 => {
+            let h = std.num.clamp(l.zone+l.top,0i32,bounds.height-1)
+            bounds.y += h
+            bounds.height -= h
+        }
+        2 | 14 => bounds.height -= std.num.clamp(l.zone+l.bottom,0i32,bounds.height-1)
+        4 | 7 => {
+            let w = std.num.clamp(l.zone+l.left,0i32,bounds.width-1)
+            bounds.x += w
+            bounds.width -= w
+        }
+        8 | 11 => bounds.width -= std.num.clamp(l.zone+l.right,0i32,bounds.width-1)
+        _ => ()
+    }
+}
+
+@derive(Copy)
+priv struct Position {
+    area: Rect = Rect {}
+    width: i32 = 0
+    height: i32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    anchor: u32 = 0
+    gravity: u32 = 0
+    adjust: u32 = 0
+}
+
+priv fn edge(value: u32, vertical: bool) -> i32 {
+    if vertical {
+        return match value { 1 | 5 | 7 => -1, 2 | 6 | 8 => 1, _ => 0 }
+    }
+    match value { 3 | 5 | 6 => -1, 4 | 7 | 8 => 1, _ => 0 }
+}
+
+// XDG constraint priority is flip, then slide, then resize.
+priv fn popup_axis(p: Position, vertical: bool, start: i32, length: i32) -> (i32,i32) {
+    let origin = if vertical { p.area.y+p.y } else { p.area.x+p.x }
+    let span = if vertical { p.area.height } else { p.area.width }
+    let size = if vertical { p.height } else { p.width }
+    let a = edge(p.anchor,vertical)
+    let g = edge(p.gravity,vertical)
+    let adj = if vertical { p.adjust >> 1 } else { p.adjust }
+    let at = origin+(1+a)*span/2-(1-g)*size/2
+    let end = start+length
+    if (adj & 4) != 0 && (at < start || at+size > end) {
+        let flipped = origin+(1-a)*span/2-(1+g)*size/2
+        if flipped >= start && flipped+size <= end { at = flipped }
+    }
+    if (adj & 1) != 0 { at = std.num.clamp(at,start,std.num.max(start,end-size)) }
+    if (adj & 16) != 0 {
+        let right = std.num.min(end,at+size)
+        at = std.num.clamp(at,start,end-1)
+        size = std.num.max(1i32,right-at)
+    }
+    (at,size)
+}
+
+priv fn popup_rect(p: Position, area: Rect) -> Rect {
+    let (x,width) = popup_axis(p,false,area.x,area.width)
+    let (y,height) = popup_axis(p,true,area.y,area.height)
+    Rect { x, y, width, height }
+}

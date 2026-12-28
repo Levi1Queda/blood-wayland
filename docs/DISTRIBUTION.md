@@ -89,3 +89,18 @@ Use the revisions from `REVISIONS.txt` in the consumer manifest above. Record th
 ## Continuous integration
 
 [GitHub Actions](../.github/workflows/ci.yml) uses a disposable Fedora 45 container on a GitHub-hosted x86-64 runner. It verifies the Blood 0.0.23 download against a pinned SHA-256 digest and checks the Wayland library and protocol versions. The workflow runs the [development and release suites](TESTING.md), including Weston headless, interoperability with pinned bwl, and the Git distribution test. The window tests use private sockets.
+
+## Optional local workspace
+
+The Git exporter retains the existing two-package layout. Use
+`scripts/sdk.sh NEW_DIR hello desktop` for an editable multi-package
+workspace. `--client-only` omits the server and compositor.
+`--server-only` omits the client and application layers. Copy the
+appropriate example manifests when adding a program. For standalone
+wlrender use the top-level Blood files from render/, excluding its
+optional subdirectories. For the XKB, native transport or GPU options
+see [applications](APPS.md), [native](NATIVE.md) and [GPU](EGL.md).
+
+The [bwl manifest](DEVTOOLS.md) records XML choices and hashes separately
+from Blood package.lock. A reproducible application build also needs the
+same SDK sources, compiler, system libraries, headers and XML files.

@@ -1,0 +1,87 @@
+namespace wiretest
+
+test "packed dispatch preserves ordering, text integrity, rollback and lifetimes" {
+    provide { Sys, wlnative.Native } {
+        let ends = sockets()
+        let c = wlnative.Connection.open_fd(std.os.from_raw(ends[0]),.Client)?
+        defer c.close()
+        let h = wlnative.Connection.open_fd(std.os.from_raw(ends[1]),.Server)?
+        defer h.close()
+        let display = c.display()
+        let reg = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+        let callback = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+        assert c.flush()?
+        let _ = greet(mut h)?
+        assert next(mut c)?.source == reg
+        assert next(mut c)?.source == callback
+        check_delete(mut c,callback)?
+        let obj = c.bind(reg,7,"demo_echo_v1",2)?
+        let op = wlnative.demo_echo_v1_request_echo_opcode
+        let destroy = wlnative.demo_echo_v1_request_destroy_opcode
+        let start = c.pending_bytes()
+        assert (try c.send_packed(obj,op,[1u32],[255u8])) is .Err(.Argument)
+        assert (try c.send_packed(obj,op,[1u32],"a\0b")) is .Err(.Argument)
+        assert (try c.send_packed(obj,destroy,[],"")) is .Err(.Unsupported)
+        assert (try c.send_args(obj,op,[.Uint(10),.Null])) is .Err(.Argument)
+        assert c.pending_bytes() == start
+        for i in 0..32u32 { c.send_packed(obj,op,[i],"ação")? }
+        c.send(obj,destroy,[])?
+        assert (try c.send_packed(obj,op,[1u32],"")) is .Err(.Closed)
+        assert c.flush()?
+        let target = created(next(mut h)?,3)?
+        let values: [u32; 1] = [0]
+        let payload = std.bytes.Bytes.new()
+        for i in 0..32u32 {
+            loop {
+                match try h.take_packed(target,op,mut values,mut payload) {
+                    .Ok(_) => break
+                    .Err(.WouldBlock) => assert h.refill(500)?
+                    .Err(reason) => fail reason
+                }
+            }
+            assert values[0] == i && payload.view_of().eq("ação")
+        }
+        assert (try h.take_packed(target,op,mut values,mut payload)) is .Err(.WouldBlock)
+        let args: Vec<wlnative.Value> = []
+        let .Some((source,opcode)) = h.dispatch_into(500,mut args)? else { fail wlnative.Error.Protocol }
+        assert source == target && opcode == destroy && !h.alive(target)
+    }
+}
+
+// Inject one malformed request after a valid bind. Test only private
+// socketpairs, retaining an independent copy of the last good output.
+priv fn malformed_packed(length: u32, data: u32) needs { Sys, wlnative.Native } fails { wlnative.Error } {
+    let ends = sockets()
+    let c = wlnative.Connection.open_fd(std.os.from_raw(ends[0]),.Client)?
+    defer c.close()
+    let h = wlnative.Connection.open_fd(std.os.from_raw(ends[1]),.Server)?
+    defer h.close()
+    let display = c.display()
+    let reg = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+    let _ = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    assert c.flush()?
+    let _ = greet(mut h)?
+    assert next(mut c)?.source == reg
+    let obj = c.bind(reg,7,"demo_echo_v1",2)?
+    assert c.flush()?
+    let target = created(next(mut h)?,3)?
+    raw(ends[0],[obj.id,20 << 16,9,length,data])
+    assert h.refill(500)?
+    let words: [u32; 1] = [33]
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("kept")
+    let result = try h.take_packed(target,wlnative.demo_echo_v1_request_echo_opcode,mut words,mut bytes)
+    assert result is .Err(.Protocol)
+    assert words[0] == 33 && bytes.view_of().eq("kept")
+    assert (try h.refill(0)) is .Err(.Closed)
+}
+
+test "packed malformed lengths, invalid UTF-8 and interior NUL leave outputs intact" {
+    provide { Sys, wlnative.Native } {
+        malformed_packed(0,0)?
+        malformed_packed(std.u32.MAX,0)?
+        malformed_packed(2,0x4141)?
+        malformed_packed(2,0xff)?
+        malformed_packed(4,0x410041)?
+    }
+}

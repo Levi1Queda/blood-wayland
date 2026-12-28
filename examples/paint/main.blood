@@ -1,0 +1,160 @@
+namespace paint
+
+priv const PAPER: u32 = 0xfff6e8ce
+
+@derive(Copy) priv struct Brush {
+    x: i32 = 0
+    y: i32 = 0
+    down: bool = false
+    color: u32 = 0xffe92c4f
+    radius: i32 = 5
+    saved: bool = false
+}
+
+priv fn color(i: i32) -> u32 {
+    match i {
+        0 => 0xffe92c4f
+        1 => 0xfffb8b39
+        2 => 0xfff5c848
+        3 => 0xff008e83
+        4 => 0xff31365d
+        5 => 0xff1a1922
+        _ => PAPER
+    }
+}
+
+priv fn tools(mut c: wlrender.Canvas, b: Brush) {
+    let w = c.width()
+    c.fill(0,0,w,54,0xff131117)
+    c.text(20,20,"PAINT",2,0xffff425a)
+    for i in 0..7i32 {
+        let x = 122+35*i
+        if color(i) == b.color { c.circle(x,27,15,0xffffffff); c.circle(x,27,13,0xff131117) }
+        c.circle(x,27,10,color(i))
+    }
+    if w > 490 { c.text(w-120,20,"BRUSH ${b.radius}",2,0xffeee9e0) }
+    c.fill(0,c.height()-32,w,32,0xff131117)
+    c.text(20,c.height()-20,if b.saved { "SAVED" } else { "SCROLL SIZE    RIGHT ERASE    C CLEAR    S SAVE" },if w < 640 { 1i32 } else { 2i32 },0xffc8c4ce)
+}
+
+// Editable starter drawing, made only with the same public brush primitives.
+priv fn start(mut c: wlrender.Canvas) {
+    let w = c.width()
+    let h = c.height()
+    c.clear(PAPER)
+    let x = w*3/5
+    let y = h*2/5
+    let size = std.num.min(w,h)/5
+    c.circle(x,y,size,0xffed3f4e)
+    for i in 0..12i32 {
+        let dy = i*size/12
+        c.fill(x-size,y+dy,size*2+1,1+i/3,PAPER)
+    }
+    for band in 0..4i32 {
+        let base = h*3/5+band*h/13
+        let k = band.to_f64()
+        let last = base
+        for px in 0..w {
+            let t = px.to_f64()/w.to_f64()
+            let wave = std.f64.sin(t*8.0+k*0.8)+0.5*std.f64.sin(t*17.0-k)
+            let next = base+(wave*h.to_f64()/18.0).to_i32()
+            let hue = match band { 0 => 0xfff18a42u32, 1 => 0xff087e79u32, 2 => 0xff31365du32, _ => 0xff181720u32 }
+            c.fill(px,next,1,h-next,hue)
+            c.stroke(px-1,last,px,next,1,hue)
+            last = next
+        }
+    }
+    for i in 0..3i32 {
+        let px = w/4+i*w/15
+        let py = h/3-(i%2)*23
+        c.stroke(px-10,py-4,px,py+2,1,0xff282339)
+        c.stroke(px,py+2,px+9,py-6,1,0xff282339)
+    }
+}
+
+priv fn save(c: wlrender.Canvas, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.Fs.open(name,.CreateNew)?
+    defer { let _ = try std.sys.Fs.close(move f) }
+    std.sys.Fs.write_all(f,c.ppm())?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    let filename = std.sys.Env.arg(1) ?? "paint.ppm"
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Blood Paint", width: 800, height: 520, buffers: 3 })?
+        let b = Brush {}
+        let canvas = wlrender.Canvas.new(1,1)?
+        let erasing = false
+        while !app.closed(id) {
+            for e in app.poll(1000)? {
+                match e {
+                    .Resize { .. } => b.down = false
+                    .Pointer { px, py, .. } => {
+                        let x = std.num.clamp(px,-65.0,8257.0).to_i32()
+                        let y = std.num.clamp(py,-65.0,8257.0).to_i32()
+                        if b.down {
+                            canvas.stroke(b.x,b.y,x,y,b.radius,if erasing { PAPER } else { b.color })
+                            b.saved = false
+                            if y < 54+b.radius || y >= canvas.height()-32-b.radius { tools(mut canvas,b) }
+                        }
+                        b.x = x
+                        b.y = y
+                    }
+                    .Button { button, down, .. } if button == 272 || button == 273 => {
+                        b.down = down && b.y >= 54 && b.y < canvas.height()-32
+                        erasing = button == 273
+                        if down && b.y < 54 && b.x >= 105 && b.x < 350 {
+                            b.color = color((b.x-105)/35)
+                            tools(mut canvas,b)
+                        } else if b.down {
+                            canvas.circle(b.x,b.y,b.radius,if erasing { PAPER } else { b.color })
+                            b.saved = false
+                            tools(mut canvas,b)
+                        }
+                    }
+                    .Scroll { value, .. } => {
+                        b.radius = std.num.clamp(b.radius+if value < 0.0 { 1i32 } else { -1i32 },1i32,30i32)
+                        tools(mut canvas,b)
+                    }
+                    .Key { key: 46, down: true, .. } => { canvas.clear(PAPER); b.saved = false; tools(mut canvas,b) }
+                    .Key { key: 31, down: true, .. } => {
+                        b.saved = (try save(canvas,filename)).is_ok()
+                        if !b.saved { std.sys.Stdio.eprintln("Could not create $filename. Existing files are preserved.") }
+                        tools(mut canvas,b)
+                    }
+                    .Frame { .. } if mode == "--once" || mode == "--capture" || mode == "--export" => {
+                        if mode == "--export" { save(canvas,filename)? }
+                        std.sys.Stdio.write_out("frame paint\n")?
+                        if mode == "--capture" {
+                            let ack = std.bytes.Bytes.new()
+                            let _ = std.sys.Stdio.read_in(mut ack)?
+                        }
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            if !app.ready(id) { continue }
+            let s = app.size(id)?
+            if canvas.width() != s.width || canvas.height() != s.height {
+                let resized = wlrender.Canvas.new(s.width,s.height)?
+                if canvas.width() == 1 { start(mut resized) }
+                else { resized.over(canvas,wlrender.Rect { x: 0, y: 0, width: s.width, height: s.height }) }
+                canvas = move resized
+                tools(mut canvas,b)
+            }
+            if canvas.damage() is .Some(rect) && app.present_damage(id,canvas.bytes(),rect)? { canvas.clean() }
+        }
+    }
+}
+
+test "a stroke marks its whole path, including both endpoints" {
+    let image = wlrender.Canvas.new(32,24)?
+    image.clean()
+    image.stroke(3,5,19,14,2,0xffff0000)
+    assert image.damage() == .Some(wlrender.Rect { x: 1, y: 3, width: 21, height: 14 })
+    assert image.bytes()[(14*32+19)*4+2] == 255
+}

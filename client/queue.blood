@@ -40,7 +40,7 @@ priv fn enqueue(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, a
     }
     let wire = WireArgs {}
     let count = read_arguments(msg.signature,args,mut wire)?
-    let node = reserve(mut queue,(NODE+2*count)*8)
+    let node = if queue.count >= queue.limit { 0u64 } else { reserve(mut queue,(NODE+2*count)*8) }
     if node == 0 {
         for i in 0..count {
             if wire.kinds[i].to_u64() == NEW_ID && wire.words[i] != 0 { Native.destroy(wire.words[i]) }
@@ -80,9 +80,9 @@ priv fn receive(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, a
     0
 }
 
-priv fn decode(mut c: Connection, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
+priv fn decode(mut c: Connection, node: u64, count: u64, mut batch: Batch) -> Vec<Value> needs { Native } fails { Error } {
     let pair: [u64; 2] = [0; 2]
-    let args: Vec<Value> = Vec.with_capacity(count)
+    let args = arguments(mut batch,count)
     for i in 0..count {
         let at = node+(NODE+2*i)*8
         read_words(mut pair,at)
@@ -106,4 +106,12 @@ priv fn decode(mut c: Connection, node: u64, count: u64) -> Vec<Value> needs { N
         } else { args.push(decode_scalar(kind,raw)?) }
     }
     args
+}
+
+/// Bound callback storage, including events held by a roundtrip barrier.
+/// Exceeding this budget is fatal for the connection.
+pub fn Connection.set_event_limit(mut c: Connection, limit: u32) needs { Native } fails { Error } {
+    idle(c)?
+    if limit == 0 { fail .Argument }
+    store_words(c.queue+72,[limit.to_u64()])
 }

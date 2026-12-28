@@ -1,0 +1,63 @@
+namespace latency
+
+// The first sixteen frames are warmup. Keep one submission outstanding,
+// so a feedback event can be paired with the time of its SHM upload.
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "Latency", presentation: true, buffers: 3 })?
+        let image = wlrender.Canvas.new(1,1)?
+        let n: u64 = 0
+        let start: u64 = 0
+        let frame: u64 = 0
+        let feedback: u64 = 0
+        let refresh: u32 = 0
+        let clock: Option<u32> = .None
+        let timestamps = ""
+        let has_feedback = app.connection.has_global("wp_presentation")
+        app.after(1,20000)?
+        loop {
+            for e in app.poll(1000)? {
+                match e {
+                    .Timer { .. } | .Close { .. } => fail wlgen.Error.Timeout
+                    .Other(raw) => {
+                        if wlgen.wp_presentation_decode_event(app.connection,raw)? is .Some(.ClockId { arg_clk_id }) {
+                            clock = .Some(arg_clk_id)
+                        }
+                    }
+                    .Frame { .. } => frame = std.perf.now_ns()-start
+                    .Presented { seconds, nsec, refresh: period, .. } => {
+                        if clock != .Some(1u32) || seconds > 18446744072 || nsec >= 1000000000 { fail wlgen.Error.Unsupported }
+                        let actual = seconds*1000000000+nsec.to_u64()
+                        if actual <= start { fail wlgen.Error.Protocol }
+                        feedback = actual-start
+                        refresh = period
+                    }
+                    .Discarded { .. } => fail wlgen.Error.Protocol
+                    _ => ()
+                }
+            }
+            if start != 0 {
+                if frame == 0 || (has_feedback && feedback == 0) { continue }
+                n += 1
+                if n > 16 { timestamps.push("${n-16}\t$frame\t$feedback\t$refresh\n") }
+                if n == 272 { break }
+                start = 0
+                feedback = 0
+                frame = 0
+            }
+            if !app.ready(id) { continue }
+            let size = app.size(id)?
+            if image.width() != size.width || image.height() != size.height {
+                image = wlrender.Canvas.new(size.width,size.height)?
+                image.clear(0xff101014)
+            }
+            image.fill(0,0,64,64,if n%2 == 0 { 0xffed2545u32 } else { 0xff222222u32 })
+            start = std.perf.now_ns()
+            if !app.present(id,image.bytes())? { fail wlgen.Error.Protocol }
+        }
+        std.sys.Stdio.eprintln("output ${image.width()}x${image.height()} feedback=$has_feedback")
+        std.sys.Stdio.write_out("frame\tcallback_ns\tpresentation_ns\trefresh_ns\n$timestamps")?
+    }
+}

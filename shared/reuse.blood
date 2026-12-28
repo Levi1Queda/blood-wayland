@@ -1,0 +1,24 @@
+namespace wlgen
+
+/// Caller-owned dispatch storage. Events remain valid until the next call
+/// with this batch. Received descriptors still belong to the connection.
+pub struct Batch {
+    priv rows: Vec<Event> = []
+    priv spare: Vec<Vec<Value>> = []
+}
+
+pub fn Batch.new() -> Batch { Batch {} }
+
+pub fn Batch.events(batch: Batch) -> [Event] { batch.rows.view_of() }
+
+priv fn recycle(mut batch: Batch, move args: Vec<Value>) {
+    if !args.is_empty() && batch.spare.len() < 1024 {
+        args.clear()
+        batch.spare.push(move args)
+    }
+}
+
+priv fn arguments(mut batch: Batch, count: u64) -> Vec<Value> {
+    if count == 0 { return [] }
+    batch.spare.pop() ?? Vec.with_capacity(count)
+}

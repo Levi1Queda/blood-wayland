@@ -1,0 +1,272 @@
+namespace wlwindow
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub width: i32, pub height: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum State { Maximized, Normal, Minimized, Fullscreen }
+
+@derive(Copy, Eq, Show)
+pub enum Decorations { Server, Client, None }
+
+pub struct Options {
+    pub title: str = "Blood"
+    pub app_id: str = "blood"
+    pub width: i32 = 640
+    pub height: i32 = 360
+    pub buffers: u32 = 2
+    pub scale: bool = true
+    pub transparent: bool = false
+    pub panel: bool = false
+    pub decorations: Decorations = .Server
+    pub presentation: bool = false
+}
+
+priv struct Window {
+    id: u64
+    surface: wlgen.Proxy
+    role: wlgen.Proxy
+    top: Option<wlgen.Proxy> = .None
+    popup: Option<wlgen.Proxy> = .None
+    parent: u64 = 0
+    entered: Vec<wlgen.Proxy> = []
+    decoration: Option<wlgen.Proxy> = .None
+    viewport: Option<wlgen.Proxy> = .None
+    fractional: Option<wlgen.Proxy> = .None
+    feedback: Option<wlgen.Proxy> = .None
+    frame: Option<wlgen.Proxy> = .None
+    chain: Option<wlgen.ShmSwapchain> = .None
+    logical: Size
+    pending: Size
+    scale: u32 = 120
+    options: Options
+    configured: bool = false
+    closing: bool = false
+    client_side: bool = false
+    maximized: bool = false
+    pending_maximized: bool = false
+}
+
+@derive(Copy) priv struct Timer { id: u64, deadline: u64 }
+
+pub linear struct App {
+    pub connection: wlgen.Connection
+    priv compositor: wlgen.Proxy
+    priv shm: wlgen.Proxy
+    priv wm: Option<wlgen.Proxy> = .None
+    priv layer: Option<wlgen.Proxy> = .None
+    priv decoration: Option<wlgen.Proxy> = .None
+    priv viewporter: Option<wlgen.Proxy> = .None
+    priv fractional: Option<wlgen.Proxy> = .None
+    priv presentation: Option<wlgen.Proxy> = .None
+    priv windows: Vec<Window> = []
+    priv outputs: Vec<Output> = []
+    priv revision: u64 = 0
+    priv next: u64 = 0
+    priv watches: Vec<wlgen.Watch> = []
+    priv timers: Vec<Timer> = []
+    priv devices: Devices = Devices {}
+    pub clipboard: wlinput.Clipboard = wlinput.Clipboard.new()
+    priv transfers: bool = false
+}
+
+pub fn App.open() -> App needs { wlgen.Native } fails { wlgen.Error } {
+    App.from_connection(wlgen.Connection.open()?)?
+}
+
+/// The app takes ownership of a fresh connection, including on failure.
+pub fn App.from_connection(move c: wlgen.Connection) -> App needs { wlgen.Native } fails { wlgen.Error } {
+    errdefer c.close()
+    let _ = c.roundtrip(3000)?
+    let compositor = wlgen.wl_compositor_bind(mut c,4,6)?
+    let shm = wlgen.wl_shm_bind(mut c,1,1)?
+    let wm: Option<wlgen.Proxy> = if c.has_global("xdg_wm_base") { .Some(wlgen.xdg_wm_base_bind(mut c,1,6)?) } else { Option<wlgen.Proxy>.None }
+    let layer: Option<wlgen.Proxy> = if c.has_global("zwlr_layer_shell_v1") { .Some(wlgen.zwlr_layer_shell_v1_bind(mut c,1,4)?) } else { Option<wlgen.Proxy>.None }
+    if wm.is_none() && layer.is_none() { fail .MissingGlobal }
+    let decoration: Option<wlgen.Proxy> = .None
+    let viewporter: Option<wlgen.Proxy> = .None
+    let fractional: Option<wlgen.Proxy> = .None
+    let presentation: Option<wlgen.Proxy> = .None
+    if c.has_global("zxdg_decoration_manager_v1") { decoration = .Some(wlgen.zxdg_decoration_manager_v1_bind(mut c,1,1)?) }
+    if c.has_global("wp_viewporter") && c.has_global("wp_fractional_scale_manager_v1") {
+        viewporter = .Some(wlgen.wp_viewporter_bind(mut c,1,1)?)
+        fractional = .Some(wlgen.wp_fractional_scale_manager_v1_bind(mut c,1,1)?)
+    }
+    if c.has_global("wp_presentation") { presentation = .Some(wlgen.wp_presentation_bind(mut c,1,1)?) }
+    let devices = Devices {}
+    let outputs: Vec<Output> = []
+    let revision = c.registry_revision()
+    if compositor.version < 6 && fractional.is_none() { sync_outputs(mut c,mut outputs)? }
+    discover(mut devices,mut c)?
+    App { connection: move c, outputs: move outputs, revision, compositor, shm, wm, layer, decoration, viewporter, fractional, presentation, devices: move devices }
+}
+
+pub fn App.close(move app: App) needs { wlgen.Native } {
+    let App { connection, windows, .. } = move app
+    for i in 0..windows.len() { if (try destroy(mut connection,windows[windows.len()-1-i])).is_err() { break } }
+    let _ = connection.flush() ?? false
+    connection.close()
+}
+
+priv fn validate(s: Size) fails { wlgen.Error } {
+    if s.width < 1 || s.height < 1 || s.width > 8192 || s.height > 8192
+        || s.width.to_u64()*s.height.to_u64() > 16777216 { fail .Argument }
+}
+
+priv fn physical(s: Size, scale: u32) -> Size fails { wlgen.Error } {
+    validate(s)?
+    if scale == 0 || scale > 960 { fail .Argument }
+    let result = Size { width: ((s.width.to_u32()*scale+60)/120).to_i32(), height: ((s.height.to_u32()*scale+60)/120).to_i32() }
+    validate(result)?
+    result
+}
+
+/// A panel requests the top layer, falling back to an xdg toplevel.
+pub fn App.window(mut app: App, move options: Options) -> u64 needs { wlgen.Native } fails { wlgen.Error } {
+    let logical = Size { width: options.width, height: options.height }
+    validate(logical)?
+    if options.buffers < 2 || options.buffers > 3 || app.windows.len() >= 64 || app.next == std.u64.MAX { fail .Argument }
+    if options.title.len() > 4000 || options.app_id.len() > 4000 || std.bytes.find_byte(options.title,0,options.title.len(),0) != options.title.len() || std.bytes.find_byte(options.app_id,0,options.app_id.len(),0) != options.app_id.len() { fail .Argument }
+    let panel = options.panel && app.layer.is_some()
+    if !panel && app.wm.is_none() { fail .MissingGlobal }
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut app.connection,app.compositor)?
+    errdefer { let _ = try wlgen.wl_surface_request_destroy_send(mut app.connection,surface) }
+    let top: Option<wlgen.Proxy> = .None
+    let decoration: Option<wlgen.Proxy> = .None
+    let role = if panel && app.layer is .Some(shell) {
+        let layer = wlgen.zwlr_layer_shell_v1_request_get_layer_surface_construct(mut app.connection,shell,surface,.None,.Entry_top,options.app_id.clone())?
+        wlgen.zwlr_layer_surface_v1_request_set_size_send(mut app.connection,layer,0,options.height.to_u32())?
+        wlgen.zwlr_layer_surface_v1_request_set_anchor_send(mut app.connection,layer,.Unknown(13))?
+        wlgen.zwlr_layer_surface_v1_request_set_exclusive_zone_send(mut app.connection,layer,options.height)?
+        layer
+    } else {
+        let .Some(wm) = app.wm else { fail wlgen.Error.MissingGlobal }
+        let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut app.connection,wm,surface)?
+        let handle = wlgen.xdg_surface_request_get_toplevel_construct(mut app.connection,role)?
+        top = .Some(handle)
+        wlgen.xdg_toplevel_request_set_title_send(mut app.connection,handle,options.title.clone())?
+        wlgen.xdg_toplevel_request_set_app_id_send(mut app.connection,handle,options.app_id.clone())?
+        if options.decorations != .None && app.decoration is .Some(manager) {
+            let d = wlgen.zxdg_decoration_manager_v1_request_get_toplevel_decoration_construct(mut app.connection,manager,handle)?
+            let mode: wlgen.zxdg_toplevel_decoration_v1_enum_mode_Type = if options.decorations == .Client { .Entry_client_side } else { .Entry_server_side }
+            wlgen.zxdg_toplevel_decoration_v1_request_set_mode_send(mut app.connection,d,mode)?
+            decoration = .Some(d)
+        }
+        role
+    }
+    let viewport: Option<wlgen.Proxy> = .None
+    let fractional: Option<wlgen.Proxy> = .None
+    if options.scale && app.fractional is .Some(manager) && app.viewporter is .Some(v) {
+        viewport = .Some(wlgen.wp_viewporter_request_get_viewport_construct(mut app.connection,v,surface)?)
+        fractional = .Some(wlgen.wp_fractional_scale_manager_v1_request_get_fractional_scale_construct(mut app.connection,manager,surface)?)
+    }
+    wlgen.wl_surface_request_commit_send(mut app.connection,surface)?
+    app.next += 1
+    let client_side = !panel && options.decorations != .None && decoration.is_none()
+    app.windows.push(Window { id: app.next, surface, role, top, decoration, viewport, fractional, logical, pending: logical, client_side, options: move options })
+    app.next
+}
+
+priv fn destroy(mut c: wlgen.Connection, w: Window) needs { wlgen.Native } fails { wlgen.Error } {
+    if w.decoration is .Some(p) { wlgen.zxdg_toplevel_decoration_v1_request_destroy_send(mut c,p)? }
+    if w.fractional is .Some(p) { wlgen.wp_fractional_scale_v1_request_destroy_send(mut c,p)? }
+    if w.viewport is .Some(p) { wlgen.wp_viewport_request_destroy_send(mut c,p)? }
+    if w.top is .Some(p) {
+        wlgen.xdg_toplevel_request_destroy_send(mut c,p)?
+        wlgen.xdg_surface_request_destroy_send(mut c,w.role)?
+    } else if w.popup is .Some(p) {
+        wlgen.xdg_popup_request_destroy_send(mut c,p)?
+        wlgen.xdg_surface_request_destroy_send(mut c,w.role)?
+    } else { wlgen.zwlr_layer_surface_v1_request_destroy_send(mut c,w.role)? }
+    wlgen.wl_surface_request_destroy_send(mut c,w.surface)?
+    if w.chain is .Some(chain) { c.destroy_shm_swapchain(chain)? }
+}
+
+priv fn slot(app: App, id: u64) -> u64 fails { wlgen.Error } {
+    for i in 0..app.windows.len() { if app.windows[i].id == id { return i } }
+    fail .Closed
+}
+
+pub fn App.dismiss(mut app: App, id: u64) needs { wlgen.Native } fails { wlgen.Error } {
+    let i = slot(app,id)?
+    if app.windows.any({ w => w.parent == id }) { fail .Argument }
+    if app.windows[i].popup.is_some() {
+        for j in i+1..app.windows.len() { if app.windows[j].popup.is_some() { fail .Argument } }
+    }
+    destroy(mut app.connection,app.windows[i])?
+    app.windows.retain { w => w.id != id }
+}
+
+pub fn App.surface(app: App, id: u64) -> wlgen.Proxy fails { wlgen.Error } { app.windows[slot(app,id)?].surface }
+pub fn App.is_panel(app: App, id: u64) -> bool fails { wlgen.Error } {
+    let w = app.windows[slot(app,id)?]
+    w.top.is_none() && w.popup.is_none()
+}
+pub fn App.client_side(app: App, id: u64) -> bool fails { wlgen.Error } { app.windows[slot(app,id)?].client_side }
+pub fn App.logical_size(app: App, id: u64) -> Size fails { wlgen.Error } { app.windows[slot(app,id)?].logical }
+pub fn App.size(app: App, id: u64) -> Size fails { wlgen.Error } {
+    let w = app.windows[slot(app,id)?]
+    physical(w.logical,w.scale)?
+}
+pub fn App.closed(app: App, id: u64) -> bool {
+    let .Ok(i) = try slot(app,id) else { return true }
+    app.windows[i].closing
+}
+
+pub fn App.state(mut app: App, id: u64, state: State) needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(top) = app.windows[slot(app,id)?].top else { fail .Unsupported }
+    match state {
+        .Maximized => wlgen.xdg_toplevel_request_set_maximized_send(mut app.connection,top)?
+        .Minimized => wlgen.xdg_toplevel_request_set_minimized_send(mut app.connection,top)?
+        .Fullscreen => wlgen.xdg_toplevel_request_set_fullscreen_send(mut app.connection,top,.None)?
+        .Normal => {
+            wlgen.xdg_toplevel_request_unset_fullscreen_send(mut app.connection,top)?
+            wlgen.xdg_toplevel_request_unset_maximized_send(mut app.connection,top)?
+        }
+    }
+}
+
+pub fn App.ready(app: App, id: u64) -> bool {
+    let .Ok(i) = try slot(app,id) else { return false }
+    let w = app.windows[i]
+    if w.closing || !w.configured || w.frame.is_some() { return false }
+    if w.chain is .Some(chain) { return app.connection.shm_ready(chain) ?? false }
+    true
+}
+
+pub fn App.present(mut app: App, id: u64, pixels: [u8]) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let size = app.size(id)?
+    app.present_damage(id,pixels,wlrender.Rect { x: 0, y: 0, width: size.width, height: size.height })?
+}
+
+pub fn App.present_damage(mut app: App, id: u64, pixels: [u8], damage: wlrender.Rect) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let i = slot(app,id)?
+    let size = app.size(id)?
+    if pixels.len() != (size.width*size.height*4).to_u64() { fail .Argument }
+    let .Some(r) = damage.clip(size.width,size.height) else { return false }
+    if !app.ready(id) { return false }
+    present(mut app.connection,app.shm,app.presentation,mut app.windows[i],size,pixels,r)?
+}
+
+priv fn present(mut c: wlgen.Connection, shm: wlgen.Proxy, clock: Option<wlgen.Proxy>, mut w: Window, size: Size, pixels: [u8], damage: wlrender.Rect) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let r = damage
+    if w.chain.is_none() {
+        let format: wlgen.wl_shm_enum_format_Type = if w.options.transparent { .Entry_argb8888 } else { .Entry_xrgb8888 }
+        w.chain = .Some(c.create_shm_swapchain(shm,size.width,size.height,size.width*4,format,w.options.buffers)?)
+        r = wlrender.Rect { x: 0, y: 0, width: size.width, height: size.height }
+    }
+    let .Some(chain) = w.chain else { fail .Protocol }
+    if w.viewport is .Some(v) { wlgen.wp_viewport_request_set_destination_send(mut c,v,w.logical.width,w.logical.height)? }
+    else if w.options.scale { wlgen.wl_surface_request_set_buffer_scale_send(mut c,w.surface,(w.scale/120).to_i32())? }
+    w.frame = .Some(wlgen.wl_surface_request_frame_construct(mut c,w.surface)?)
+    if w.options.presentation && clock is .Some(p) && w.feedback.is_none() {
+        w.feedback = .Some(wlgen.wp_presentation_request_feedback_construct(mut c,p,w.surface)?)
+    }
+    c.present_shm_damaged(chain,w.surface,pixels,r.x,r.y,r.width,r.height)?
+}
+
+test "pixel sizes round to nearest and reject oversized configurations" {
+    assert physical(Size { width: 401, height: 242 },150)? == Size { width: 501, height: 303 }
+    assert (try physical(Size { width: 8192, height: 8192 },120)) is .Err(.Argument)
+    assert (try physical(Size { width: 100, height: 10 },std.u32.MAX)) is .Err(.Argument)
+}

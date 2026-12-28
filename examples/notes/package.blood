@@ -1,0 +1,11 @@
+Package {
+    name: "notes"
+    entry: "notes.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlrender" }
+        Dep { name: "wlinput" }
+        Dep { name: "wlxkb", allow_ffi: true }
+    ]
+}

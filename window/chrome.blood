@@ -1,0 +1,31 @@
+namespace wlwindow
+
+/// Paint optional client-side controls into a canvas. Reserve the top 32
+/// physical pixels. No extra surface or backing buffer is created.
+pub fn App.titlebar(app: App, id: u64, mut canvas: wlrender.Canvas) fails { wlgen.Error } {
+    let w = app.windows[slot(app,id)?]
+    if !w.client_side { return }
+    let width = canvas.width()
+    canvas.fill(0,0,width,32,0xff211e25)
+    canvas.text(12,10,w.options.title,2,0xffe9e4eb)
+    canvas.fill(width-96,0,96,32,0xff211e25)
+    canvas.text(width-86,10,"-",2,0xffc8c4ca)
+    canvas.text(width-54,10,"+",2,0xffc8c4ca)
+    canvas.circle(width-16,16,10,0xffee2445)
+    canvas.text(width-21,9,"X",2,0xffffffff)
+}
+
+/// Call on primary button down with the last physical pointer coordinates.
+pub fn App.titlebar_click(mut app: App, id: u64, x: i32, y: i32, serial: u32) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let i = slot(app,id)?
+    if !app.windows[i].client_side || y < 0 || y >= 32 { return false }
+    let width = app.size(id)?.width
+    if x < 0 || x >= width { return false }
+    if x >= width-32 { app.windows[i].closing = true }
+    else if x >= width-64 { app.state(id,if app.windows[i].maximized { .Normal } else { .Maximized })? }
+    else if x >= width-96 { app.state(id,.Minimized)? }
+    else if app.seat() is .Some(seat) && app.windows[i].top is .Some(top) {
+        wlgen.xdg_toplevel_request_move_send(mut app.connection,top,seat,serial)?
+    }
+    true
+}

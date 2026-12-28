@@ -216,15 +216,35 @@ pub fn Server.destroy(mut s: Server, resource: Resource) needs { Native } fails 
 /// Dispatch pending lifecycle notifications first. An idle timeout returns
 /// an empty batch. Requests and new objects keep their wire order.
 pub fn Server.dispatch(mut s: Server, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error } {
+    pump_server(mut s,timeout_ms)?
+    errdefer s.failed = true
+    let batch = Batch { rows: Vec.with_capacity(load_word(s.queue+40)) }
+    fill(mut s,mut batch)?
+    batch.rows
+}
+
+/// Retain up to 1024 argument vectors across dispatches, with no hidden
+/// recycling of FD ownership or replacement of the ordinary dispatch API.
+pub fn Server.dispatch_into(mut s: Server, timeout_ms: u32, mut batch: Batch) needs { Native } fails { Error } {
+    pump_server(mut s,timeout_ms)?
+    errdefer s.failed = true
+    while !batch.rows.is_empty() {
+        let event = batch.rows.pop() catch { _ => { fail .Protocol } }
+        if event is .Request { args, .. } { recycle(mut batch,move args) }
+    }
+    fill(mut s,mut batch)?
+}
+
+priv fn pump_server(mut s: Server, timeout_ms: u32) needs { Native } fails { Error } {
     if s.failed { fail .Closed }
     if timeout_ms > 2147483647 { fail .Argument }
     errdefer { s.failed = true }
     Native.flush(s.display)
     if !s.has_pending() {
+        store_words(s.queue+80,[load_word(s.queue+80)+1])
         if Native.pump(Native.event_loop(s.display),timeout_ms.to_i32()) < 0 { fail .Transport }
     }
     if load_word(s.queue+16) != 0 { fail .Memory }
-    drain(mut s)?
 }
 
 priv fn wire_object(s: Server, client: u64, other: Resource, want: Option<u64>) -> u64 needs { Native } fails { Error } {
@@ -274,4 +294,12 @@ pub fn Server.spawn(mut s: Server, target: Resource, opcode: u32, args: Vec<Valu
 priv fn incoming_type(s: Server, source: Resource, name: str) -> bool fails { Error } {
     if source.client.owner != s.opened || source.schema >= s.types.schemas.len() { fail .Closed }
     name.is_empty() || s.types.schemas[source.schema].name == name
+}
+
+/// Maximum binds plus requests from one client per event loop dispatch.
+/// Lifecycle notifications and core libwayland requests are separate.
+pub fn Server.set_request_limit(mut s: Server, limit: u32) needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    if limit == 0 { fail .Argument }
+    store_words(s.queue+72,[limit.to_u64()])
 }

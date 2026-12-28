@@ -1,0 +1,225 @@
+namespace scan
+
+priv struct Document { items: Vec<Tag>, license: str }
+
+priv fn parse(xml: str) -> Document fails { Invalid } {
+    let names: Set<str> = Set.new()
+    parse_in(xml,mut names)?
+}
+
+priv fn parse_in(xml: str, mut names: Set<str>) -> Document fails { Invalid } {
+    let license = ""
+    let items = tags(xml,mut license)?
+    validate(items,mut names)?
+    Document { items, license }
+}
+
+priv fn boolean(t: Tag, key: str) fails { Invalid } {
+    if !t.attrs.contains(key) { return }
+    let value = attr(t,key)
+    if value != "true" && value != "false" { fail Invalid { offset: t.at, reason: "invalid $key" } }
+}
+
+// Apply the same checks to code generation, schema inspection and comparison.
+// Only catalog and validate require a closed set of external references.
+priv fn validate(items: [Tag], mut names: Set<str>) fails { Invalid } {
+    let iface = ""
+    let version: u64 = 0
+    let request_since: u64 = 1
+    let event_since: u64 = 1
+    let group_since: u64 = 1
+    let direction = ""
+    let creates = false
+    let fields: Set<str> = Set.new()
+    let group = ""
+    let requests: u64 = 0
+    let events: u64 = 0
+    for t in items {
+        let name = ident(t,"name")?
+        let since = number(t,"since",if t.name == "entry" { group_since } else { 1 })?
+        match t.name {
+            "interface" => {
+                if name.byte(0) >= 48 && name.byte(0) <= 57 {
+                    fail Invalid { offset: t.at, reason: "interface cannot start with digit" }
+                }
+                iface = name.clone()
+                version = number(t,"version",0)?
+                boolean(t,"frozen")?
+                request_since = 1
+                event_since = 1
+                requests = 0
+                events = 0
+                if names.contains(iface) { fail Invalid { offset: t.at, reason: "conflicting interface $iface" } }
+                let _ = names.insert(iface.clone())
+            }
+            "request" | "event" => {
+                let request = t.name == "request"
+                if since < (if request { request_since } else { event_since }) {
+                    fail Invalid { offset: t.at, reason: "decreasing since on ${t.name} $iface.$name" }
+                }
+                if request { request_since = since; requests += 1 } else { event_since = since; events += 1 }
+                if requests > 65536 || events > 65536 {
+                    fail Invalid { offset: t.at, reason: "opcode exceeds 16 bits in $iface" }
+                }
+                if t.attrs.contains("type") && attr(t,"type") != "destructor" {
+                    fail Invalid { offset: t.at, reason: "invalid message type on $iface.$name" }
+                }
+                reserve(mut names,"${iface}_${t.name}_$name",t.at)?
+                reserve(mut names,"$iface.${t.name}.${variant(name)}",t.at)?
+                direction = t.name.clone()
+                creates = false
+                fields = Set.new()
+            }
+            "arg" => {
+                reserve(mut fields,name,t.at)?
+                let c = code(t)?
+                boolean(t,"allow-null")?
+                if attr(t,"allow-null") == "true" && c != "s" && c != "o" && c != "a" {
+                    fail Invalid { offset: t.at, reason: "invalid allow-null on $name" }
+                }
+                if t.attrs.contains("interface") {
+                    let _ = ident(t,"interface")?
+                    if c != "o" && c != "n" { fail Invalid { offset: t.at, reason: "invalid interface on $name" } }
+                }
+                if c == "n" {
+                    if creates || (direction == "event" && !t.attrs.contains("interface")) {
+                        fail Invalid { offset: t.at, reason: "invalid new_id on $name" }
+                    }
+                    creates = true
+                }
+                if t.attrs.contains("enum") {
+                    let reference = attr(t,"enum")
+                    if reference.is_empty() || (c != "u" && c != "i") {
+                        fail Invalid { offset: t.at, reason: "invalid enum argument $name" }
+                    }
+                    for j in 0..reference.len() {
+                        if !word(reference.byte(j)) && reference.byte(j) != 46 {
+                            fail Invalid { offset: t.at, reason: "invalid enum reference on $name" }
+                        }
+                    }
+                    let _ = resolve_enum(iface,reference,t.at)?
+                }
+            }
+            "enum" => {
+                group = "${iface}_enum_$name"
+                reserve(mut names,group,t.at)?
+                for suffix in ["Type","from_wire","to_wire","from_i32","to_i32","is_bitfield"] {
+                    reserve(mut names,"${group}_$suffix",t.at)?
+                }
+                if attr(t,"bitfield") == "true" {
+                    for suffix in ["union","contains","without"] { reserve(mut names,"${group}_$suffix",t.at)? }
+                }
+                boolean(t,"bitfield")?
+                group_since = since
+            }
+            "entry" => {
+                reserve(mut names,"${group}_entry_$name",t.at)?
+                let _ = enum_value(t)?
+                if since < group_since { fail Invalid { offset: t.at, reason: "entry $name predates enum" } }
+            }
+            _ => continue
+        }
+        if since > version { fail Invalid { offset: t.at, reason: "since exceeds $iface version $version" } }
+        if t.attrs.contains("deprecated-since") {
+            let deprecated = number(t,"deprecated-since",0)?
+            if deprecated < since || deprecated > version {
+                fail Invalid { offset: t.at, reason: "invalid deprecated-since on $name" }
+            }
+        }
+    }
+    if iface.is_empty() { fail Invalid { offset: 0, reason: "no interface" } }
+}
+
+priv struct Reference { owner: str, symbol: str, at: u64, source: u64 }
+
+priv fn parse_all(files: Vec<str>, together: bool) -> Vec<Document> fails { Invalid } {
+    let docs: Vec<Document> = []
+    let names: Set<str> = Set.new()
+    for i in 0..files.len() {
+        if !together { names = Set.new() }
+        let doc = parse_in(files[i],mut names) catch { err => { fail Invalid { source: i, offset: err.offset, reason: err.reason.clone() } } }
+        docs.push(move doc)
+    }
+    docs
+}
+
+priv fn catalog(files: Vec<str>) -> str fails { Invalid } {
+    index(parse_all(files,true)?,[])?
+}
+
+priv fn index(docs: Vec<Document>, roots: Vec<str>) -> str fails { Invalid } {
+    let names: Set<str> = Set.new()
+    let refs: Vec<Reference> = []
+    let groups: Set<str> = Set.new()
+    for i in 0..docs.len() {
+        let iface = ""
+        let slots: u64 = 0
+        for t in docs[i].items {
+            let name = attr(t,"name")
+            if t.name == "interface" {
+                let _ = names.insert(name.clone())
+                iface = name.clone()
+            } else if t.name == "enum" {
+                let _ = groups.insert("$iface.$name")
+            } else if t.name == "arg" {
+                slots += if attr(t,"type") == "new_id" && !t.attrs.contains("interface") { 3 } else { 1 }
+                if slots > 20 { fail Invalid { source: i, offset: t.at, reason: "more than 20 wire arguments" } }
+                if t.attrs.contains("interface") {
+                    refs.push(Reference { owner: iface.clone(), symbol: attr(t,"interface"), at: t.at, source: i })
+                }
+                if t.attrs.contains("enum") {
+                    refs.push(Reference { owner: iface.clone(), symbol: resolve_enum(iface,attr(t,"enum"),t.at)?, at: t.at, source: i })
+                }
+            } else { slots = 0 }
+        }
+    }
+    for r in refs {
+        if !names.contains(r.symbol) && !groups.contains(r.symbol) {
+            let kind = if r.symbol.contains(".") { "enum" } else { "interface" }
+            fail Invalid { source: r.source, offset: r.at, reason: "unresolved $kind ${r.symbol} in ${r.owner}" }
+        }
+    }
+    let keep = selection(docs,roots)?
+    let calls = ""
+    for name in names.items_view() {
+        if keep.len() == 0 || keep.contains(name) { calls.push("        ${name}_interface(),\n") }
+    }
+    if calls.is_empty() { fail Invalid { offset: 0, reason: "empty catalog" } }
+    "namespace wlgen\n\npriv fn protocol_interfaces() -> Vec<Interface> {\n    [\n${calls}    ]\n}\n"
+}
+
+// A selected interface pulls in object, constructor and enum dependencies
+// declared in this input. Cycles terminate as soon as the set stops growing.
+priv fn selection(docs: Vec<Document>, roots: Vec<str>) -> Set<str> fails { Invalid } {
+    let keep: Set<str> = Set.new()
+    if roots.is_empty() { return keep }
+    let names: Set<str> = Set.new()
+    for doc in docs {
+        for t in doc.items {
+            if t.name == "interface" { let _ = names.insert(attr(t,"name")) }
+        }
+    }
+    for name in roots {
+        if !names.contains(name) { fail Invalid { offset: 0, reason: "unknown interface $name" } }
+        let _ = keep.insert(name.clone())
+    }
+    loop {
+        let count = keep.len()
+        for doc in docs {
+            let active = false
+            for t in doc.items {
+                if t.name == "interface" { active = keep.contains(attr(t,"name")) }
+                if active && t.name == "arg" {
+                    let target = attr(t,"interface")
+                    if names.contains(target) { let _ = keep.insert(target.clone()) }
+                    let reference = attr(t,"enum")
+                    if (try reference.find(".")) is .Ok(dot) {
+                        let owner = reference[..dot].clone()
+                        if names.contains(owner) { let _ = keep.insert(owner.clone()) }
+                    }
+                }
+            }
+        }
+        if count == keep.len() { return keep }
+    }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "compositor_test"
+    entry: "compositor_test.main"
+    deps: [
+        Dep { name: "wlcompositor" }
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlgen", allow_ffi: true }
+    ]
+}

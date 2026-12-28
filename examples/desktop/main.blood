@@ -1,0 +1,98 @@
+namespace desktop
+
+priv struct Options {
+    width: i32 = 1280
+    height: i32 = 720
+    socket: str = ""
+    capture: str = ""
+    after: u64 = 1
+    frames: u64 = 0
+    nested: bool = false
+    until_idle: bool = false
+}
+
+priv fn read_options(args: Vec<str>) -> Options fails { wlserver.Error } {
+    let options = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let option = args[i]
+        i += 1
+        if option == "--nested" { options.nested = true; continue }
+        if option == "--headless" { options.nested = false; continue }
+        if option == "--until-idle" { options.until_idle = true; continue }
+        if i == args.len() { fail .Argument }
+        let value = args[i]
+        i += 1
+        if option == "--socket" { options.socket = value.clone(); continue }
+        if option == "--capture" { options.capture = value.clone(); continue }
+        let n = std.num.parse_u64(value) catch { _ => { fail wlserver.Error.Argument } }
+        if n == 0 || n > 8192 { fail .Argument }
+        match option {
+            "--width" => options.width = n.to_i32()
+            "--height" => options.height = n.to_i32()
+            "--frames" => options.frames = n
+            "--after" => options.after = n
+            _ => fail .Argument
+        }
+    }
+    options
+}
+
+priv struct Backend {
+    desk: wlcompositor.Desktop
+    pixels: Vec<u8> = []
+    frames: u64 = 0
+    captured: bool = false
+    settings: Options
+}
+
+priv fn accept(mut b: Backend, mut host: wlserver.Server) -> bool needs { wlserver.Native, std.sys.Fs, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    b.desk.present(mut host)?
+    let count = b.desk.scene().len()
+    if count == 0 { return false }
+    b.frames += 1
+    if !b.captured && !b.settings.capture.is_empty() && count >= b.settings.after {
+        std.sys.Fs.write(b.settings.capture,b.pixels)?
+        b.captured = true
+        let size = b.desk.output()
+        std.sys.Stdio.write_out("captured ${size.width}x${size.height} BGRA ($count surfaces)\n")?
+    }
+    b.frames == b.settings.frames
+}
+
+priv fn idle(b: Backend) -> bool {
+    b.settings.until_idle && b.frames > 0 && b.desk.client_count() == 0
+}
+
+priv fn headless(mut b: Backend, mut host: wlserver.Server) needs { wlserver.Native, std.sys.Fs, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    while !idle(b) {
+        b.desk.dispatch(mut host,if b.desk.needs_frame() { 0u32 } else { 500u32 })?
+        if b.desk.needs_frame() {
+            let _ = b.desk.render(mut b.pixels)
+            if accept(mut b,mut host)? { break }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    let args = std.os.args()
+    if args.contains("--help") {
+        std.sys.Stdio.write_out("Blood Desktop [--headless|--nested] [--socket NAME] [--width W] [--height H] [--capture FILE] [--after SURFACES] [--frames N] [--until-idle]\n")?
+        return
+    }
+    let options = read_options(args)?
+    provide { wlserver.Native, wlgen.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let output = wlcompositor.Output { width: options.width, height: options.height }
+        let desk = wlcompositor.Desktop.open(mut host,output,wlcompositor.Policy { workspaces: true, foreign_toplevels: true, gestures: true })?
+        let socket = if options.socket.is_empty() { host.listen_auto()? } else {
+            host.listen_named(options.socket)?
+            options.socket.clone()
+        }
+        std.sys.Stdio.write_out("$socket\n")?
+        let b = Backend { desk: move desk, settings: move options }
+        if b.settings.nested { nested(mut b,mut host)? }
+        else { headless(mut b,mut host)? }
+    }
+}

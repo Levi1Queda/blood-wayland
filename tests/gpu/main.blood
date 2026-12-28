@@ -1,0 +1,116 @@
+namespace gpu
+
+// Isolated real FD transport. Verify the imported pixels without ever
+// reading the producer pbuffer back to the CPU.
+priv fn exercise(r: wlegl.Renderer) needs { wlgen.Native, wlserver.Native, wlegl.Native, wlegl.Extensions, std.sys.Stdio } fails { wlgen.Error, wlserver.Error, wlegl.Error, std.sys.IoError } {
+    let h = wlserver.Server.open()?
+    defer h.close()
+    let _ = h.publish(wlserver.wl_compositor_interface(),4)?
+    let _ = h.publish(wlserver.zwp_linux_dmabuf_v1_interface(),3)?
+    let _ = h.publish(wlserver.zwp_linux_explicit_synchronization_v1_interface(),2)?
+    let c = wlgen.Connection.open_named(h.listen_auto()?)?
+    defer c.close()
+    assert c.flush()?
+    let _ = h.dispatch(500)?
+    let _ = h.dispatch(500)?
+    h.flush()
+    let _ = c.dispatch(500)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let factory = wlgen.zwp_linux_dmabuf_v1_bind(mut c,3,3)?
+    let fences = wlgen.zwp_linux_explicit_synchronization_v1_bind(mut c,1,2)?
+    let sync = wlgen.zwp_linux_explicit_synchronization_v1_request_get_synchronization_construct(mut c,fences,surface)?
+    assert c.flush()?
+    let setup = h.dispatch(500)?
+    let .Bound { resource: global, .. } = setup[2] else { fail wlserver.Error.Protocol }
+    let (image,acquire) = r.export_fenced()?
+    let fence = c.adopt_fd(move acquire)
+    defer { let _ = try c.close_fd(fence) }
+    let format = wlgen.DmabufFormat { fourcc: image.fourcc(), modifier: image.modifier() }
+    let offset = image.offset().to_u32()
+    let stride = image.stride().to_u32()
+    let file = c.adopt_fd(image.take_fd())
+    defer { let _ = try c.close_fd(file) }
+    let (hi,lo) = format.parts()
+    wlserver.zwp_linux_dmabuf_v1_event_modifier_send(mut h,global,format.fourcc,hi,lo)?
+    h.flush()
+    let reply = c.dispatch(500)?
+    let .Some(.Modifier { arg_format, arg_modifier_hi, arg_modifier_lo }) = wlgen.zwp_linux_dmabuf_v1_decode_event(c,reply[0])? else { fail wlgen.Error.Protocol }
+    let advertised = wlgen.DmabufFormat.from_parts(arg_format,arg_modifier_hi,arg_modifier_lo)
+    let .Some(choice) = wldmabuf.negotiate([advertised],[format]) else { fail wlgen.Error.Unsupported }
+    let params = wldmabuf.create(mut c,factory,320,180,choice,[wldmabuf.Plane { file, offset, stride }],.Entry_y_invert)?
+    assert c.flush()?
+    let imports = h.dispatch(500)?
+    let .Some(.CreateParams { arg_params_id }) = wlserver.zwp_linux_dmabuf_v1_decode_request(h,imports[0])? else { fail wlserver.Error.Protocol }
+    let .Some(.Add { arg_fd, arg_plane_idx: 0, arg_offset, arg_stride, arg_modifier_hi: high, arg_modifier_lo: low }) = wlserver.zwp_linux_buffer_params_v1_decode_request(h,imports[1])? else { fail wlserver.Error.Protocol }
+    let .Some(.Create { arg_width, arg_height, arg_format: fourcc, arg_flags: .Entry_y_invert }) = wlserver.zwp_linux_buffer_params_v1_decode_request(h,imports[2])? else { fail wlserver.Error.Protocol }
+    let modifier = (high.to_u64() << 32) | low.to_u64()
+    assert fourcc == format.fourcc && modifier == format.modifier
+    let received = wlegl.DmaBuf.from_rgb(h.take_fd(arg_fd)?,arg_width,arg_height,fourcc,arg_stride,arg_offset,modifier)?
+    defer received.close()
+    let resource = wlserver.zwp_linux_buffer_params_v1_event_created_spawn(mut h,arg_params_id)?
+    h.flush()
+    let ready = c.dispatch(500)?
+    let .Some(.Created { arg_buffer }) = wlgen.zwp_linux_buffer_params_v1_decode_event(c,ready[0])? else { fail wlgen.Error.Protocol }
+    wlgen.zwp_linux_buffer_params_v1_request_destroy_send(mut c,params)?
+    let release = wldmabuf.commit(mut c,surface,sync,arg_buffer,fence,320,180)?
+    assert c.flush()?
+    let receiver: Option<wlserver.Resource> = .None
+    let waited = false
+    let attached = false
+    let committed = false
+    for e in h.dispatch(500)? {
+        if wlserver.zwp_linux_surface_synchronization_v1_decode_request(h,e)? is .Some(req) {
+            match req {
+                .SetAcquireFence { arg_fd: input } => waited = r.wait_fence(h.take_fd(input)?,2000)?
+                .GetRelease { arg_release } => receiver = .Some(arg_release)
+                _ => fail wlserver.Error.Protocol
+            }
+        }
+        match wlserver.wl_surface_decode_request(h,e)? {
+            .Some(.Attach { arg_buffer: .Some(id), .. }) => attached = resource == id
+            .Some(.Commit) => committed = attached && waited
+            _ => ()
+        }
+    }
+    assert committed
+    let pixels = r.read_dmabuf(received)?
+    assert pixels.len() == 230400
+    for i in 0..pixels.len()/4 {
+        let upper = i < 320*90
+        assert pixels[i*4] == (if upper { 255u8 } else { 0u8 })
+        assert pixels[i*4+1] == 0 && pixels[i*4+3] == 255
+        assert pixels[i*4+2] == (if upper { 0u8 } else { 255u8 })
+    }
+    let .Some(done) = receiver else { fail wlserver.Error.Protocol }
+    let completed = h.adopt_fd(r.fence()?)
+    wlserver.zwp_linux_buffer_release_v1_event_fenced_release_send(mut h,done,completed)?
+    h.close_fd(completed)?
+    wlserver.wl_buffer_event_release_send(mut h,resource)?
+    h.flush()
+    let batch = c.dispatch(500)?
+    assert batch.len() == 2 && batch[0].source == release
+    let .Some(.FencedRelease { arg_fence }) = wlgen.zwp_linux_buffer_release_v1_decode_event(c,batch[0])? else { fail wlgen.Error.Protocol }
+    assert r.wait_fence(c.take_fd(arg_fence)?,2000)?
+    assert batch[1].source == arg_buffer
+    wlgen.wl_buffer_request_destroy_send(mut c,arg_buffer)?
+    std.sys.Stdio.write_out("DMA-BUF through libwayland: ${r.device()}, fourcc=$fourcc modifier=$modifier, acquire/release sync_file, ${pixels.len()} bytes verified\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlserver.Error, wlegl.Error, std.sys.IoError } {
+    provide { wlgen.Native, wlserver.Native, wlegl.Native } {
+        let vertices: Vec<f32> = [
+            -1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+             3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+            -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0
+        ]
+        let vert = "attribute vec3 a_position; void main(){gl_Position=vec4(a_position,1.0);}"
+        let frag = "precision mediump float; void main(){gl_FragColor=gl_FragCoord.y<90.0?vec4(1,0,0,1):vec4(0,0,1,1);}"
+        let r = wlegl.Renderer.open(320,180,vert,frag,vertices)?
+        defer r.close()
+        r.draw_gpu(0.0)?
+        provide { std.Unsafe } {
+            provide { wlegl.Extensions } { exercise(r)? }
+        }
+    }
+}

@@ -3,7 +3,7 @@ namespace wlserver
 @c_fn("wlserver_connect")
 priv fn connected(listener: u64, peer: u64) needs { Native } {
     let q = listener-QUEUE_WORDS*8
-    let data = Native.calloc(2,8)
+    let data = Native.calloc(4,8)
     if data == 0 { Native.no_memory(peer); return }
     let id = token(q)
     store_words(data,[q,id])
@@ -17,6 +17,19 @@ priv fn disconnected(data: u64) needs { Native } {
     read_words(mut d,data)
     notify(d[0],DISCONNECT,d[1],0)
     Native.free(data)
+}
+
+// Per-client counter in user data. The event-loop epoch resets the budget
+// lazily so a busy peer cannot consume its neighbours' allowance.
+priv fn permitted(peer: u64) -> bool needs { Native } {
+    let data = Native.data(peer)
+    if data == 0 { return false }
+    let queue = load_word(data)
+    let epoch = load_word(queue+80)
+    let count = if load_word(data+16) == epoch { load_word(data+24) } else { 0u64 }
+    if count >= load_word(queue+72) { return false }
+    store_words(data+16,[epoch,count+1])
+    true
 }
 
 // Register before returning to libwayland. A pipelined client can reference
@@ -40,6 +53,7 @@ priv fn install(peer: u64, ty: u64, version: u32, id: u32) -> u64 needs { Native
 priv fn bound(peer: u64, context: u64, version: u32, id: u32) needs { Native } {
     let config: [u64; 3] = [0; 3]
     read_words(mut config,context)
+    if !permitted(peer) { Native.no_memory(peer); return }
     let result = try install(peer,config[1],version,id)
     if result is .Ok(r) { notify(config[0],BIND,config[2],Native.resource_data(r)) }
     else { Native.no_memory(peer) }
@@ -67,7 +81,7 @@ priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) ne
     let data = Native.resource_data(r)
     let version = load_word(data+32).to_u32()
     let meta = load_word(load_word(Native.resource_type(r)+48)+op.to_u64()*8)
-    if (meta >> 1) > version.to_u64() {
+    if (meta >> 1) > version.to_u64() || !permitted(Native.owner(r)) {
         for i in 0..count {
             if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
         }

@@ -1,0 +1,147 @@
+namespace wiretest
+
+// Run the repository's independent xdg-shell server against a client that
+// uses only wlnative. The renderer is shared with examples/window.
+priv fn bind_name(mut c: wlnative.Connection, registry: wlnative.Object, name: str, version: u32) -> wlnative.Object needs { wlnative.Native } fails { wlnative.Error } {
+    let globals = c.globals(registry)?
+    for g in globals {
+        if g.name == name { return c.bind(registry,g.id,name,version)? }
+    }
+    fail wlnative.Error.Protocol
+}
+
+priv fn present(mut c: wlnative.Connection, shm: wlnative.Object, surface: wlnative.Object, w: i32, h: i32) -> (wlnative.Object,wlnative.Object) needs { Sys, wlnative.Native } fails { wlnative.Error } {
+    assert w > 0 && w <= 4096 && h > 0 && h <= 4096
+    let fd = file(mut c,draw(w.to_u64(),h.to_u64()))?
+    let pool = c.construct(shm,wlnative.wl_shm_request_create_pool_opcode,[.Fd(fd),.Int(w*h*4)])?
+    c.close_fd(fd)?
+    let buffer = c.construct(pool,wlnative.wl_shm_pool_request_create_buffer_opcode,[
+        .Int(0),.Int(w),.Int(h),.Int(w*4),.Uint(wlnative.wl_shm_enum_format_entry_xrgb8888)
+    ])?
+    c.send(pool,wlnative.wl_shm_pool_request_destroy_opcode,[])?
+    let frame = c.construct(surface,wlnative.wl_surface_request_frame_opcode,[])?
+    c.send(surface,wlnative.wl_surface_request_attach_opcode,[.Object(buffer),.Int(0),.Int(0)])?
+    c.send(surface,wlnative.wl_surface_request_damage_opcode,[.Int(0),.Int(0),.Int(w),.Int(h)])?
+    c.send(surface,wlnative.wl_surface_request_commit_opcode,[])?
+    (buffer,frame)
+}
+
+priv fn window(fd: i32) needs { Sys, wlnative.Native } fails { wlnative.Error } {
+    let c = wlnative.Connection.open_fd(std.os.from_raw(fd),.Client)?
+    defer c.close()
+    let display = c.display()
+    let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+    let init = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    while c.alive(init) { let _ = next(mut c)? }
+    check_delete(mut c,init)?
+    let comp = bind_name(mut c,registry,"wl_compositor",4)?
+    let shm = bind_name(mut c,registry,"wl_shm",1)?
+    let wm = bind_name(mut c,registry,"xdg_wm_base",1)?
+    let surface = c.construct(comp,wlnative.wl_compositor_request_create_surface_opcode,[])?
+    let role = c.construct(wm,wlnative.xdg_wm_base_request_get_xdg_surface_opcode,[.Object(surface)])?
+    let top = c.construct(role,wlnative.xdg_surface_request_get_toplevel_opcode,[])?
+    c.send(top,wlnative.xdg_toplevel_request_set_title_opcode,[.Text("Native Wayland")])?
+    c.send(surface,wlnative.wl_surface_request_commit_opcode,[])?
+    let busy: Vec<wlnative.Object> = []
+    let callback: Option<wlnative.Object> = .None
+    let width: i32 = 0
+    let height: i32 = 0
+    let completed: u32 = 0
+    let closing = false
+    while !closing || !busy.is_empty() {
+        let event = next(mut c)?
+        if event.source == wm {
+            assert event.opcode == wlnative.xdg_wm_base_event_ping_opcode
+            c.send(wm,wlnative.xdg_wm_base_request_pong_opcode,event.args)?
+        } else if event.source == top && event.opcode == wlnative.xdg_toplevel_event_configure_opcode {
+            let .Int(w) = event.args[0] else { fail wlnative.Error.Protocol }
+            let .Int(h) = event.args[1] else { fail wlnative.Error.Protocol }
+            assert event.args[2] == wlnative.Value.Array([])
+            width = w
+            height = h
+        } else if event.source == role {
+            assert callback.is_none() && event.opcode == wlnative.xdg_surface_event_configure_opcode
+            c.send(role,wlnative.xdg_surface_request_ack_configure_opcode,event.args)?
+            let (buffer,frame) = present(mut c,shm,surface,width,height)?
+            busy.push(buffer)
+            callback = .Some(frame)
+        } else if callback == .Some(event.source) {
+            assert !c.alive(event.source)
+            completed += 1
+            callback = .None
+        } else if busy.contains(event.source) {
+            assert event.opcode == wlnative.wl_buffer_event_release_opcode
+            c.send(event.source,wlnative.wl_buffer_request_destroy_opcode,[])?
+            busy.retain { b => b != event.source }
+        } else if event.source == top && event.opcode == wlnative.xdg_toplevel_event_close_opcode {
+            assert completed == 2 && busy.len() == 1
+            c.send(surface,wlnative.wl_surface_request_attach_opcode,[.Null,.Int(0),.Int(0)])?
+            c.send(surface,wlnative.wl_surface_request_commit_opcode,[])?
+            c.send(top,wlnative.xdg_toplevel_request_destroy_opcode,[])?
+            c.send(role,wlnative.xdg_surface_request_destroy_opcode,[])?
+            c.send(surface,wlnative.wl_surface_request_destroy_opcode,[])?
+            closing = true
+        } else {
+            assert event.source == shm || (event.source == display && event.opcode == wlnative.wl_display_event_delete_id_opcode)
+        }
+    }
+    c.send(wm,wlnative.xdg_wm_base_request_destroy_opcode,[])?
+    let barrier = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    while c.alive(barrier) { let _ = next(mut c)? }
+    check_delete(mut c,barrier)?
+}
+
+/// Exercise real compositors with arbitrary extra globals and a retained
+/// final buffer. Detach before waiting for release.
+priv fn external(socket: str) needs { Sys, wlnative.Native, std.sys.Stdio } fails { wlnative.Error, std.sys.IoError } {
+    let c = wlnative.Connection.connect(socket)?
+    defer c.close()
+    let display = c.display()
+    let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+    let init = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    while c.alive(init) { let _ = next(mut c)? }
+    let comp = bind_name(mut c,registry,"wl_compositor",4)?
+    let shm = bind_name(mut c,registry,"wl_shm",1)?
+    let wm = bind_name(mut c,registry,"xdg_wm_base",1)?
+    let surface = c.construct(comp,wlnative.wl_compositor_request_create_surface_opcode,[])?
+    let role = c.construct(wm,wlnative.xdg_wm_base_request_get_xdg_surface_opcode,[.Object(surface)])?
+    let top = c.construct(role,wlnative.xdg_surface_request_get_toplevel_opcode,[])?
+    c.send(top,wlnative.xdg_toplevel_request_set_title_opcode,[.Text("Native Wayland")])?
+    c.send(surface,wlnative.wl_surface_request_commit_opcode,[])?
+    let w: i32 = 640
+    let h: i32 = 360
+    let busy: Option<wlnative.Object> = .None
+    let frame: Option<wlnative.Object> = .None
+    let shown = false
+    while !shown || busy.is_some() {
+        let e = next(mut c)?
+        if e.source == wm {
+            c.send(wm,wlnative.xdg_wm_base_request_pong_opcode,e.args)?
+        } else if e.source == top && e.opcode == wlnative.xdg_toplevel_event_configure_opcode {
+            if e.args[0] is .Int(x) && x > 0 { w = x }
+            if e.args[1] is .Int(y) && y > 0 { h = y }
+        } else if e.source == role && !shown {
+            c.send(role,wlnative.xdg_surface_request_ack_configure_opcode,e.args)?
+            if frame.is_none() {
+                let (b,f) = present(mut c,shm,surface,w,h)?
+                busy = .Some(b)
+                frame = .Some(f)
+            }
+        } else if frame == .Some(e.source) {
+            shown = true
+            c.send(surface,wlnative.wl_surface_request_attach_opcode,[.Null,.Int(0),.Int(0)])?
+            c.send(surface,wlnative.wl_surface_request_commit_opcode,[])?
+            c.send(top,wlnative.xdg_toplevel_request_destroy_opcode,[])?
+            c.send(role,wlnative.xdg_surface_request_destroy_opcode,[])?
+            c.send(surface,wlnative.wl_surface_request_destroy_opcode,[])?
+            std.sys.Stdio.write_out("frame ${w}x$h XRGB8888\n")?
+        } else if busy == .Some(e.source) {
+            c.send(e.source,wlnative.wl_buffer_request_destroy_opcode,[])?
+            busy = .None
+        }
+    }
+    c.send(wm,wlnative.xdg_wm_base_request_destroy_opcode,[])?
+    let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    while c.alive(sync) { let _ = next(mut c)? }
+    std.sys.Stdio.write_out("buffers released, window closed\n")?
+}

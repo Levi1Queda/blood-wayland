@@ -1,0 +1,30 @@
+blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)
+cc cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)
+cpu AMD Ryzen 5 PRO 4650U with Radeon Graphics
+blood-wayland 56b598d
+blood 0.0.23 (#304e45c1, store vintage #ce5d0f30)
+cc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)
+wayland-scanner 1.26.0
+wayland-client 1.26.0
+client: 22 direct imports, 63 exported wl_* functions
+wayland-server 1.26.0
+server: 42 direct imports, 124 exported wl_* functions
+ok: built scan.main -> /tmp/tmp.9CX0N9bPxx/wl-scan
+pkg: 0 verified dependencies
+ok: check
+ok: 0 lint findings
+ok: built bench.main -> ./client
+ok: built demo.main -> ./server
+elapsed_s	connections	checked_echoes	rss_kib	fds
+1	100	921600	4392	9
+15	1800	16588800	4400	9
+30	3500	32256000	4400	9
+45	5100	47001600	4400	9
+60	6800	62668800	4400	9
+75	8500	78336000	4400	9
+90	10200	94003200	4400	9
+105	12000	110592000	4400	9
+120	13700	126259200	4400	9
+135	15400	141926400	4400	9
+150	17100	157593600	4400	9
+connections=17100 echoes=157593600 rss_kib=4392..4400 final=4400 fds=9..9 final=9

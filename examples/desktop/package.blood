@@ -1,0 +1,10 @@
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    deps: [
+        Dep { name: "wlcompositor" }
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlgen", allow_ffi: true }
+    ]
+}

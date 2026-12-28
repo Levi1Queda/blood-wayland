@@ -1,0 +1,227 @@
+namespace wlegl
+
+@derive(Eq, Show)
+pub enum Error { Size, Mesh, Display, Config, Context, Surface, Current, Shader(str), Link(str), Graphics(u32), Unsupported }
+
+priv const END: i32 = 0x3038
+priv const ARRAY_BUFFER: u32 = 0x8892
+
+priv fn validate(w: i32, h: i32) -> u64 fails { Error } {
+    if w < 1 || h < 1 || w > 8192 || h > 8192 { fail .Size }
+    let pixels = w.to_u64()*h.to_u64()
+    if pixels > 16777216 { fail .Size }
+    pixels*4
+}
+
+priv fn check_gl() needs { Native } fails { Error } {
+    let code = Native.error()
+    if code != 0 { fail .Graphics(code) }
+}
+
+priv fn text(ptr: u64) -> str needs { Native } {
+    if ptr == 0 { return "" }
+    let len = Native.length(ptr)
+    if len == 0 || len > 65536 { return "" }
+    let bytes = Vec.zeroed_u8(len)
+    let _ = Native.copy(mut bytes,ptr,len)
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn log(id: u32, shader: bool) -> str needs { Native } {
+    let bytes: [u8; 1024] = [0; 1024]
+    let n: [i32; 1] = [0]
+    if shader { Native.shader_log(id,1024,mut n,mut bytes) }
+    else { Native.program_log(id,1024,mut n,mut bytes) }
+    std.text.from_utf8_slice(bytes[..std.num.clamp(n[0],0i32,1023i32).to_u64()]) ?? ""
+}
+
+priv fn compile(kind: u32, source: str) -> u32 needs { Native } fails { Error } {
+    if source.is_empty() || source.len() > 1048576 || source.contains("\0") { fail .Shader("invalid shader source") }
+    let id = Native.shader(kind)
+    if id == 0 { fail .Shader("glCreateShader failed") }
+    errdefer Native.delete_shader(id)
+    provide { std.mem.Arena } {
+        let code = std.ffi.CStr.from_str(source) catch { _ => { fail .Shader("invalid shader source") } }
+        Native.source(id,1,[code.as_ptr()],0)
+    }
+    Native.compile(id)
+    let ok: [i32; 1] = [0]
+    Native.shader_iv(id,0x8b81,mut ok) // GL_COMPILE_STATUS
+    if ok[0] == 0 { fail .Shader(log(id,true)) }
+    id
+}
+
+priv fn pipeline(vertex: str, fragment: str) -> u32 needs { Native } fails { Error } {
+    let vs = compile(0x8b31,vertex)?
+    defer Native.delete_shader(vs)
+    let fs = compile(0x8b30,fragment)?
+    defer Native.delete_shader(fs)
+    let id = Native.program()
+    if id == 0 { fail .Link("glCreateProgram failed") }
+    errdefer Native.delete_program(id)
+    Native.attach(id,vs)
+    Native.attach(id,fs)
+    Native.attribute(id,0,c"a_position")
+    Native.attribute(id,1,c"a_normal")
+    Native.attribute(id,2,c"a_uv")
+    Native.link(id)
+    let ok: [i32; 1] = [0]
+    Native.program_iv(id,0x8b82,mut ok) // GL_LINK_STATUS
+    if ok[0] == 0 { fail .Link(log(id,false)) }
+    Native.use_program(id)
+    id
+}
+
+priv fn upload(vertices: [f32]) -> u32 needs { Native } fails { Error } {
+    let id: [u32; 1] = [0]
+    Native.buffers(1,mut id)
+    if id[0] == 0 { fail .Mesh }
+    errdefer Native.delete_buffers(1,id)
+    Native.bind_buffer(ARRAY_BUFFER,id[0])
+    Native.upload(ARRAY_BUFFER,vertices.len()*4,vertices,0x88e4) // GL_STATIC_DRAW
+    for slot in 0..3 {
+        Native.enable_attr(slot.to_u32())
+        Native.pointer(slot.to_u32(),if slot == 2 { 2i32 } else { 3i32 },0x1406,0,32,slot*12)
+    }
+    Native.enable(0x0b71) // GL_DEPTH_TEST
+    check_gl()?
+    id[0]
+}
+
+priv fn make_surface(display: u64, config: u64, context: u64, width: i32, height: i32) -> u64 needs { Native } fails { Error } {
+    let surface = Native.pbuffer(display,config,[0x3057,width,0x3056,height,END])
+    if surface == 0 { fail .Surface }
+    errdefer { let _ = Native.destroy_surface(display,surface) }
+    if Native.current(display,surface,surface,context) == 0 { fail .Current }
+    surface
+}
+
+/// Owns one thread-current surfaceless EGL display, ES context and pbuffer.
+pub linear struct Renderer {
+    priv display: u64
+    priv config: u64
+    priv context: u64
+    priv surface: u64
+    priv program: u32
+    priv uniform: i32
+    priv buffer: u32
+    priv count: i32
+    priv width: i32
+    priv height: i32
+    priv pixels: Vec<u8>
+    priv name: str
+    priv extensions: str
+    priv rendered: bool = false
+}
+
+/// One static triangle list. Each vertex has position.xyz, normal.xyz, uv.xy.
+pub fn Renderer.open(width: i32, height: i32, vertex: str, fragment: str, vertices: [f32]) -> Renderer needs { Native } fails { Error } {
+    let size = validate(width,height)?
+    if vertices.is_empty() || vertices.len()%24 != 0 || vertices.len() > 8388608 { fail .Mesh }
+    if Native.active() != 0 { fail .Current }
+    let display = Native.display(0x31dd,0,0) // EGL_PLATFORM_SURFACELESS_MESA
+    if display == 0 || Native.initialize(display,0,0) == 0 { fail .Display }
+    errdefer { let _ = Native.terminate(display) }
+    if Native.api(0x30a0) == 0 { fail .Config }
+    // Pbuffer, ES2, RGBA8 and at least 16 depth bits.
+    let attrs: [i32; 15] = [0x3033,1,0x3040,4,0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,16,END]
+    let configs: [u64; 1] = [0]
+    let found: [i32; 1] = [0]
+    if Native.choose(display,attrs,mut configs,1,mut found) == 0 || found[0] != 1 { fail .Config }
+    let config = configs[0]
+    let context = Native.context(display,config,0,[0x3098,2,END])
+    if context == 0 { fail .Context }
+    errdefer { let _ = Native.destroy_context(display,context) }
+    let surface = make_surface(display,config,context,width,height)?
+    errdefer {
+        let _ = Native.current(display,0,0,0)
+        let _ = Native.destroy_surface(display,surface)
+    }
+    let program = pipeline(vertex,fragment)?
+    errdefer Native.delete_program(program)
+    let uniform = Native.location(program,c"u_frame")
+    let name = text(Native.string(0x1f01)) // GL_RENDERER
+    let extensions = text(Native.query(display,0x3055))
+    let buffer = upload(vertices)?
+    Renderer { display, config, context, surface, program, uniform, buffer, count: (vertices.len()/8).to_i32(),
+        width, height, pixels: Vec.zeroed_u8(size), name, extensions }
+}
+
+pub fn Renderer.close(move r: Renderer) needs { Native } {
+    let Renderer { display, context, surface, program, buffer, .. } = move r
+    if Native.active() == context {
+        Native.delete_buffers(1,[buffer])
+        Native.use_program(0)
+        Native.delete_program(program)
+        let _ = Native.current(display,0,0,0)
+    }
+    let _ = Native.destroy_surface(display,surface)
+    let _ = Native.destroy_context(display,context)
+    let _ = Native.terminate(display)
+}
+
+pub fn Renderer.device(r: Renderer) -> str { r.name.clone() }
+pub fn Renderer.width(r: Renderer) -> i32 { r.width }
+pub fn Renderer.height(r: Renderer) -> i32 { r.height }
+pub fn Renderer.bytes(r: Renderer) -> [u8] { r.pixels.view_of() }
+
+pub fn Renderer.supports(r: Renderer, extension: str) -> bool {
+    if extension.is_empty() || extension.contains(" ") { return false }
+    " ${r.extensions} ".contains(" $extension ")
+}
+
+/// Create and bind the replacement before retiring the old surface.
+pub fn Renderer.resize(mut r: Renderer, width: i32, height: i32) needs { Native } fails { Error } {
+    let size = validate(width,height)?
+    if width == r.width && height == r.height { return }
+    if Native.active() != r.context { fail .Current }
+    let replacement = make_surface(r.display,r.config,r.context,width,height)?
+    let _ = Native.destroy_surface(r.display,r.surface)
+    r.rendered = false
+    r.surface = replacement
+    r.width = width
+    r.height = height
+    r.pixels = Vec.zeroed_u8(size)
+}
+
+// GLES guarantees RGBA/UNSIGNED_BYTE readback. Flip and swizzle in place.
+priv fn bgra(mut data: [u8], w: u64, h: u64) {
+    for y in 0..(h+1)/2 {
+        for x in 0..w {
+            let a = (y*w+x)*4
+            let b = ((h-y-1)*w+x)*4
+            let red = data[a]
+            let green = data[a+1]
+            let blue = data[a+2]
+            let alpha = data[a+3]
+            data[a] = data[b+2]
+            data[a+1] = data[b+1]
+            data[a+2] = data[b]
+            data[a+3] = data[b+3]
+            data[b] = blue
+            data[b+1] = green
+            data[b+2] = red
+            data[b+3] = alpha
+        }
+    }
+}
+
+/// Set u_frame = (pixel width, pixel height, time, control), draw and read.
+pub fn Renderer.draw(mut r: Renderer, time: f32, control: f32 = 0.0) needs { Native } fails { Error } {
+    r.draw_gpu(time,control)?
+    Native.pixels(0,0,r.width,r.height,0x1908,0x1401,mut r.pixels)
+    check_gl()?
+    bgra(mut r.pixels,r.width.to_u64(),r.height.to_u64())
+}
+
+/// Submit only. bytes() stays unchanged until the next draw with readback.
+pub fn Renderer.draw_gpu(mut r: Renderer, time: f32, control: f32 = 0.0) needs { Native } fails { Error } {
+    if Native.active() != r.context { fail .Current }
+    r.rendered = false
+    Native.viewport(0,0,r.width,r.height)
+    Native.clear(0x4100) // GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT
+    Native.uniform(r.uniform,r.width.to_f32(),r.height.to_f32(),time,control)
+    Native.draw(4,0,r.count) // GL_TRIANGLES
+    check_gl()?
+    r.rendered = true
+}

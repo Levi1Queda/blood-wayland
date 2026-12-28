@@ -1,0 +1,66 @@
+namespace wlwindow
+
+@derive(Copy)
+pub struct Workspace {
+    pub handle: wlgen.Proxy
+    pub active: bool = false
+    pub can_activate: bool = false
+}
+
+/// A registry subscription with an atomic visible snapshot at manager.done.
+pub struct Workspaces {
+    priv manager: Option<wlgen.Proxy> = .None
+    priv pending: Vec<Workspace> = []
+    priv visible: Vec<Workspace> = []
+}
+
+pub fn Workspaces.open(mut c: wlgen.Connection) -> Workspaces needs { wlgen.Native } fails { wlgen.Error } {
+    let spaces = Workspaces {}
+    if c.has_global("ext_workspace_manager_v1") {
+        spaces.manager = .Some(wlgen.ext_workspace_manager_v1_bind(mut c,1,1)?)
+    }
+    spaces
+}
+
+pub fn Workspaces.items(s: Workspaces) -> [Workspace] { s.visible.view_of() }
+
+pub fn Workspaces.activate(s: Workspaces, mut c: wlgen.Connection, index: u64) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(m) = s.manager else { return false }
+    if index >= s.visible.len() { return false }
+    let id = s.visible[index].handle
+    if !s.pending.any({ w => w.handle == id && w.can_activate }) { return false }
+    wlgen.ext_workspace_handle_v1_request_activate_send(mut c,id)?
+    wlgen.ext_workspace_manager_v1_request_commit_send(mut c,m)?
+    true
+}
+
+/// Feed Other events in order. True indicates a new visible snapshot.
+pub fn Workspaces.handle(mut s: Workspaces, mut c: wlgen.Connection, e: wlgen.Event) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    if s.manager == .Some(e.source) {
+        match wlgen.ext_workspace_manager_v1_decode_event(c,e)? {
+            .Some(.Workspace { arg_workspace }) => {
+                if s.pending.len() >= 256 { fail .Memory }
+                s.pending.push(Workspace { handle: arg_workspace })
+            }
+            .Some(.Done) => { s.visible = s.pending.clone(); return true }
+            .Some(.Finished) => { s.manager = .None; s.visible.clear(); return true }
+            _ => ()
+        }
+    } else if s.pending.any({ w => w.handle == e.source }) {
+        let event = wlgen.ext_workspace_handle_v1_decode_event(c,e)?
+        if event is .Some(.Removed) {
+            s.pending.retain { w => w.handle != e.source }
+            wlgen.ext_workspace_handle_v1_request_destroy_send(mut c,e.source)?
+        } else {
+            for w in mut s.pending {
+                if w.handle != e.source { continue }
+                match event {
+                    .Some(.State { arg_state }) => w.active = wlgen.ext_workspace_handle_v1_enum_state_contains(arg_state,.Entry_active)
+                    .Some(.Capabilities { arg_capabilities }) => w.can_activate = wlgen.ext_workspace_handle_v1_enum_workspace_capabilities_contains(arg_capabilities,.Entry_activate)
+                    _ => ()
+                }
+            }
+        }
+    }
+    false
+}

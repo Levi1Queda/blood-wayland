@@ -1,0 +1,75 @@
+namespace multiwindow
+
+priv fn frame(s: wlwindow.Size, n: u64) -> wlrender.Canvas fails { wlrender.Error } {
+    let canvas = wlrender.Canvas.new(s.width,s.height)?
+    canvas.clear(if n == 0 { 0xff141218 } else { 0xff28141b })
+    let accent: u32 = if n == 0 { 0xffff3455 } else { 0xffef9658 }
+    let x = s.width/2
+    let y = s.height/2
+    for i in 1..=7i32 {
+        let r = s.height*(8-i)/22
+        canvas.circle(x,y,r,if i%2 == 0 { 0xff141218 } else { accent })
+    }
+    canvas.text(20,s.height-36,if n == 0 { "01  /  DOUBLE" } else { "02  /  TRIPLE" },2,0xfff4f1ed)
+    canvas
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let once = (std.sys.Env.arg(0) ?? "") == "--once"
+    provide { wlgen.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let a = app.window(wlwindow.Options { title: "Window 01", width: 440, height: 320 })?
+        let b = app.window(wlwindow.Options { title: "Window 02", width: 480, height: 400, buffers: 3 })?
+        let ids: [u64; 2] = [a,b]
+        let dirty: [bool; 2] = [true,true]
+        let shown: [bool; 2] = [false,false]
+        let closed: [bool; 2] = [false,false]
+        let x: i32 = 0
+        let y: i32 = 0
+        if once { app.after(7,5000)? }
+        loop {
+            for e in app.poll(1500)? {
+                match e {
+                    .Resize { id, .. } => dirty[if id == a { 0u64 } else { 1u64 }] = true
+                    .Pointer { px, py, .. } => { x = px.to_i32(); y = py.to_i32() }
+                    .Button { id, down: true, button: 272, serial } if id == a || id == b => { let _ = app.titlebar_click(id,x,y,serial)? }
+                    .Frame { id, .. } => shown[if id == a { 0u64 } else { 1u64 }] = true
+                    .Timer { token: 7 } => fail wlgen.Error.Timeout
+                    _ => ()
+                }
+            }
+            for i in 0..2u64 {
+                let id = ids[i]
+                if !closed[i] && app.closed(id) { app.dismiss(id)?; closed[i] = true }
+                if !closed[i] && dirty[i] && app.ready(id) {
+                    let image = frame(app.size(id)?,i)?
+                    app.titlebar(id,mut image)?
+                    dirty[i] = !app.present(id,image.bytes())?
+                }
+            }
+            if once && shown[0] && shown[1] {
+                let anchor = wlrender.Rect { x: 8, y: 8, width: 12, height: 12 }
+                let popup = app.popup(a,anchor,wlwindow.Size { width: 120, height: 64 })?
+                assert (try app.dismiss(a)) is .Err(.Argument)
+                let mapped = false
+                while !mapped {
+                    for event in app.poll(500)? {
+                        if event is .Timer { token: 7 } { fail wlgen.Error.Timeout }
+                        if event is .Frame { id, .. } && id == popup { mapped = true }
+                    }
+                    if !mapped && app.ready(popup) {
+                        let image = frame(app.size(popup)?,0)?
+                        assert app.present(popup,image.bytes())?
+                    }
+                }
+                app.dismiss(popup)?
+                app.dismiss(a)?
+                assert app.closed(a) && !app.closed(b)
+                std.sys.Stdio.write_out("two windows, independent close\n")?
+                return
+            }
+            if closed[0] && closed[1] { break }
+        }
+    }
+}

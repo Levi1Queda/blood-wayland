@@ -33,6 +33,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, wlge
         if globals.len() != 1 { fail wlgen.Error.MissingGlobal }
         let obj = c.bind(globals[0].id,wlgen.demo_echo_v1_interface(),2)?
         run(mut c,obj,batch,1024)?
+        if (std.sys.Env.arg(1) ?? "") == "--barrier" {
+            std.sys.Stdio.write_out("ready\n")?
+            let gate = std.bytes.Bytes.new()
+            if std.sys.Stdio.read_in(mut gate)? == 0 { fail wlgen.Error.Closed }
+        }
         let start = std.perf.now_ns()
         run(mut c,obj,batch,8192)?
         let elapsed = std.perf.now_ns()-start

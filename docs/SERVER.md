@@ -27,3 +27,14 @@ The tracker takes ownership of each `create_pool` descriptor and invalidates the
 For application-managed pools, retain the descriptor, construct layouts with `host.shm_buffer` and close the descriptor after the last dependent buffer. Choose one ownership model per pool.
 
 Both paths support XRGB8888, ARGB8888, XBGR8888, ABGR8888 and RGB565. `read_pixels` reads whole pixels in a single row. `read_rect(layout,x,y,width,height,mut bytes)` copies the original little-endian bytes, skipping stride padding. Allocate exactly `width * height * layout.bytes_per_pixel()` bytes using widened arithmetic. Check dimensions against your memory budget before allocating. A short file read fails with `.Transport`. Discard the output on failure. [Layout and lifetime tests](../tests/multi/shm.blood)
+
+## Optional compositor and quotas
+
+[wlcompositor](COMPOSITOR.md) handles protocol state and SHM tracking
+above Server. Do not feed the same event to both trackers.
+`set_request_limit(n)` sets a per-client budget for binds and SDK requests
+per event-loop dispatch, default 65,536. A violating peer is rejected.
+Core libwayland requests and destruction callbacks are outside this count.
+Use the compositor image, surface, client and resource limits as well.
+Use `wlserver.Batch.new()` with `dispatch_into` for reusable event storage.
+The same alive and descriptor rules apply.

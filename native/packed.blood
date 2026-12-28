@@ -1,0 +1,99 @@
+namespace wlnative
+
+// Stateless messages with a fixed prefix of unsigned, signed or fixed
+// words and at most one non-null string or array at the end. Keep core
+// lifecycle messages on the regular decoder, even if the shape matches.
+priv fn packed_shape(fields: [Field], destructor: bool) -> bool {
+    if destructor { return false }
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if f.nullable { return false }
+        if f.kind == 's' || f.kind == 'a' { return i+1 == fields.len() }
+        if f.kind != 'u' && f.kind != 'i' && f.kind != 'f' { return false }
+    }
+    true
+}
+
+priv fn trailing(fields: [Field]) -> u32 {
+    if fields.is_empty() { return 0 }
+    let k = fields[fields.len()-1].kind
+    if k == 's' || k == 'a' { k } else { 0 }
+}
+
+// ASCII is already UTF-8. Validate the full sequence only when a high
+// bit occurs. Interior NULs are invalid even in a multibyte payload.
+@inline(always)
+priv fn valid_text(data: [u8]) -> bool {
+    for b in data {
+        if b == 0 { return false }
+        if b >= 128 { return std.bytes.is_valid_utf8(data) && std.bytes.find_byte(data,0,data.len(),0) == data.len() }
+    }
+    true
+}
+
+/// Send wire-order numeric words and a trailing byte span. Text must
+/// contain valid UTF-8 and no terminator. The runtime adds NUL and padding.
+@inline(always)
+pub fn Connection.send_packed(mut c: Connection, target: Object, opcode: u32, words: [u32], data: [u8]) fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    checked(c.state,target)?
+    let schema = c.state.types.schemas[target.schema]
+    let messages = if c.state.role is .Client { schema.requests.view_of() } else { schema.events.view_of() }
+    if opcode.to_u64() >= messages.len() { fail .Argument }
+    let m = messages[opcode.to_u64()]
+    if !m.packed { fail .Unsupported }
+    if m.since > target.version { fail .Version }
+    let kind = trailing(m.fields)
+    let extra: u64 = if kind == 0 { 0 } else { 1 }
+    if words.len()+extra != m.fields.len() || (kind == 0 && !data.is_empty()) { fail .Argument }
+    if data.len() > MESSAGE_BYTES { fail .Limit }
+    let length = data.len()+(if kind == 's' { 1u64 } else { 0u64 })
+    let size = 8+m.fields.len()*4+aligned(length)
+    if size > MESSAGE_BYTES { fail .Limit }
+    if c.tx.len()+size > QUEUE_BYTES { fail .WouldBlock }
+    if kind == 's' && !valid_text(data) { fail .Argument }
+    c.tx.push_u32_le(target.id)
+    c.tx.push_u32_le(opcode | (size.to_u32() << 16))
+    for w in words { c.tx.push_u32_le(w) }
+    if kind != 0 {
+        c.tx.push_u32_le(length.to_u32())
+        c.tx.push_bytes(data)
+        for _ in data.len()..aligned(length) { c.tx.push_byte(0) }
+    }
+}
+
+/// Consume one matching buffered message, leaving unrelated or incomplete
+/// frames untouched. Use dispatch_into for the first frame after a wait.
+/// Payload storage is caller-owned and may be reused immediately.
+@inline(always)
+pub fn Connection.take_packed(mut c: Connection, target: Object, opcode: u32, mut words: [u32], mut payload: std.bytes.Bytes) needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    checked(c.state,target)?
+    let schema = c.state.types.schemas[target.schema]
+    let messages = if c.state.role is .Server { schema.requests.view_of() } else { schema.events.view_of() }
+    if opcode.to_u64() >= messages.len() { fail .Argument }
+    let m = messages[opcode.to_u64()]
+    if !m.packed { fail .Unsupported }
+    if m.since > target.version { fail .Version }
+    let kind = trailing(m.fields)
+    if words.len()+(if kind == 0 { 0u64 } else { 1u64 }) != m.fields.len() { fail .Argument }
+    let data = c.rx.view_range(c.consumed,c.rx.len())
+    if data.len() < 8 { fail .WouldBlock }
+    let header = std.bytes.load_u32_le(data,4)
+    if std.bytes.load_u32_le(data,0) != target.id || (header & 65535) != opcode { fail .WouldBlock }
+    let size = (header >> 16).to_u64()
+    let at = 8+4*m.fields.len()
+    if size < at || size > MESSAGE_BYTES || size%4 != 0 { fail broken(mut c,.Protocol) }
+    if data.len() < size { fail .WouldBlock }
+    let length = if kind == 0 { 0u64 } else { std.bytes.load_u32_le(data,at-4).to_u64() }
+    if at+aligned(length) != size { fail broken(mut c,.Protocol) }
+    if kind == 's' {
+        if length == 0 || data[at+length-1] != 0
+            || !valid_text(data[at..at+length-1]) { fail broken(mut c,.Protocol) }
+        length -= 1
+    }
+    for i in 0..words.len() { words[i] = std.bytes.load_u32_le(data,8+i*4) }
+    payload.clear()
+    payload.push_bytes(data[at..at+length])
+    c.consumed += size
+}

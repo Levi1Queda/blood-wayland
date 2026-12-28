@@ -1,0 +1,6 @@
+Package {
+    name: "wiretest"
+    entry: "wiretest.main"
+    deps: [Dep { name: "wlnative", allow_ffi: true }]
+    ffi: Ffi { symbols: ["memfd_create", "close", "pread", "pwrite", "fcntl", "setsockopt", "send", "socketpair", "poll", "calloc", "free", "memcpy", "sendmsg", "shutdown"] }
+}

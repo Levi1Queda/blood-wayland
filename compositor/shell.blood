@@ -1,0 +1,252 @@
+namespace wlcompositor
+
+priv fn position_index(d: Desktop, id: wlserver.Resource) -> u64 fails { wlserver.Error } {
+    for i in 0..d.positions.len() { if d.positions[i].id == id { return i } }
+    fail .Closed
+}
+
+priv fn position_request(mut p: Position, req: wlserver.xdg_positioner_Request) fails { wlserver.Error } {
+    match req {
+        .SetSize { arg_width, arg_height } => {
+            if arg_width < 1 || arg_height < 1 || arg_width > MAX_SIDE || arg_height > MAX_SIDE { fail .Protocol }
+            p.width = arg_width
+            p.height = arg_height
+        }
+        .SetAnchorRect { arg_x, arg_y, arg_width, arg_height } => {
+            if arg_width < 1 || arg_height < 1 { fail .Protocol }
+            p.area = Rect { x: coord(arg_x), y: coord(arg_y), width: coord(arg_width), height: coord(arg_height) }
+        }
+        .SetAnchor { arg_anchor } => p.anchor = wlserver.xdg_positioner_enum_anchor_to_wire(arg_anchor)
+        .SetGravity { arg_gravity } => p.gravity = wlserver.xdg_positioner_enum_gravity_to_wire(arg_gravity)
+        .SetConstraintAdjustment { arg_constraint_adjustment } => p.adjust = wlserver.xdg_positioner_enum_constraint_adjustment_to_wire(arg_constraint_adjustment)
+        .SetOffset { arg_x, arg_y } => { p.x = coord(arg_x); p.y = coord(arg_y) }
+        _ => ()
+    }
+    if p.anchor > 8 || p.gravity > 8 || p.adjust > 63 { fail .Protocol }
+}
+
+priv fn popup_layout(d: Desktop, i: u64) -> Rect fails { wlserver.Error } {
+    let p = d.surfaces[i].position
+    let .Some(parent) = d.surfaces[i].parent else { fail .Protocol }
+    if p.area.empty() || p.width < 1 || p.height < 1 { fail .Protocol }
+    let j = index_of(d,parent)?
+    let work = d.work_area()
+    for node in d.scene() {
+        if node.surface == parent {
+            work.x -= node.area.x+d.surfaces[j].state.geometry.x
+            work.y -= node.area.y+d.surfaces[j].state.geometry.y
+            return popup_rect(p,work)
+        }
+    }
+    fail .Protocol
+}
+
+priv fn configure(mut d: Desktop, mut host: wlserver.Server, i: u64) needs { wlserver.Native } fails { wlserver.Error } {
+    let .Some(role) = d.surfaces[i].object else { fail .Protocol }
+    if !host.alive(role) { return }
+    if d.surfaces[i].serials.len() >= 64 { fail .Memory }
+    let serial = host.next_serial()
+    if d.surfaces[i].role == .Layer {
+        let l = d.surfaces[i].state.layer
+        if (l.width == 0 && (l.anchor & 12) != 12) || (l.height == 0 && (l.anchor & 3) != 3) { fail .Protocol }
+        let area = layer_rect(l,if l.zone != 0 { bounds(d.config) } else { d.work_area() })
+        d.surfaces[i].layout = area
+        wlserver.zwlr_layer_surface_v1_event_configure_send(mut host,role,serial,area.width.to_u32(),area.height.to_u32())?
+    } else {
+        let .Some(xdg) = d.surfaces[i].xdg else { fail .Protocol }
+        if !host.alive(xdg) { return }
+        if d.surfaces[i].role == .Popup {
+            let area = popup_layout(d,i)?
+            d.surfaces[i].layout = area
+            wlserver.xdg_popup_event_configure_send(mut host,role,area.x,area.y,area.width,area.height)?
+        } else {
+            let box = d.surfaces[i].layout
+            let states = std.bytes.Bytes.new()
+            if d.surfaces[i].fullscreen {
+                states.push_u32_le(2)
+                box = bounds(d.config)
+            } else if d.surfaces[i].maximized {
+                states.push_u32_le(1)
+                box = d.work_area()
+            } else {
+                let s = d.surfaces[i]
+                box.width = std.num.max(s.min_w,box.width)
+                box.height = std.num.max(s.min_h,box.height)
+                if s.max_w > 0 { box.width = std.num.min(s.max_w,box.width) }
+                if s.max_h > 0 { box.height = std.num.min(s.max_h,box.height) }
+            }
+            if d.keyboard == .Some(d.surfaces[i].id) { states.push_u32_le(4) }
+            d.surfaces[i].layout = box
+            wlserver.xdg_toplevel_event_configure_send(mut host,role,box.width,box.height,states.into_vec())?
+        }
+        wlserver.xdg_surface_event_configure_send(mut host,xdg,serial)?
+    }
+    d.surfaces[i].initial = true
+    d.surfaces[i].serials.push(serial)
+}
+
+priv fn acknowledge(mut s: Surface, serial: u32) fails { wlserver.Error } {
+    for n in 0..s.serials.len() {
+        if s.serials[n] == serial {
+            s.serials = s.serials.slice(n+1,s.serials.len())
+            s.configured = true
+            return
+        }
+    }
+    fail .Protocol
+}
+
+priv fn new_role(mut d: Desktop, id: wlserver.Resource, role: Role, object: wlserver.Resource) fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    let s = d.surfaces[i]
+    if s.role != .None || s.image.width != 0 || s.pending.buffer.is_some() { fail .Protocol }
+    d.surfaces[i].role = role
+    if role == .Xdg { d.surfaces[i].xdg = .Some(object) }
+    else {
+        d.surfaces[i].object = .Some(object)
+        d.z.push(id)
+    }
+}
+
+priv fn xdg_request(mut d: Desktop, i: u64, req: wlserver.xdg_surface_Request) fails { wlserver.Error } {
+    match req {
+        .GetToplevel { arg_id } => {
+            if d.surfaces[i].role != .Xdg { fail .Protocol }
+            let ordinal: u64 = 0
+            for s in d.surfaces { if s.role == .Toplevel && s.workspace == d.active { ordinal += 1 } }
+            d.surfaces[i].role = .Toplevel
+            d.surfaces[i].object = .Some(arg_id)
+            d.surfaces[i].layout = d.policy.initial(d.work_area(),ordinal)
+            d.z.push(d.surfaces[i].id)
+        }
+        .GetPopup { arg_id, arg_parent, arg_positioner } => {
+            if d.surfaces[i].role != .Xdg { fail .Protocol }
+            if arg_parent is .Some(parent) {
+                let j = role_index(d,parent)?
+                let parent_id = d.surfaces[j].id
+                link_parent(mut d,i,parent_id)?
+            }
+            d.surfaces[i].position = d.positions[position_index(d,arg_positioner)?].value
+            d.surfaces[i].role = .Popup
+            d.surfaces[i].object = .Some(arg_id)
+        }
+        .SetWindowGeometry { arg_x, arg_y, arg_width, arg_height } => {
+            if arg_width <= 0 || arg_height <= 0 { fail .Protocol }
+            d.surfaces[i].pending.state.geometry = Rect { x: coord(arg_x), y: coord(arg_y), width: coord(arg_width), height: coord(arg_height) }
+        }
+        .AckConfigure { arg_serial } => acknowledge(mut d.surfaces[i],arg_serial)?
+        .Destroy => { if d.surfaces[i].object.is_some() { fail .Protocol } }
+    }
+}
+
+pub fn Desktop.resize_window(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, width: i32, height: i32) needs { wlserver.Native } fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    if d.surfaces[i].role != .Toplevel || width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE { fail .Argument }
+    d.surfaces[i].layout.width = width
+    d.surfaces[i].layout.height = height
+    configure(mut d,mut host,i)?
+}
+
+priv fn top_request(mut d: Desktop, mut host: wlserver.Server, i: u64, req: wlserver.xdg_toplevel_Request) needs { wlserver.Native } fails { wlserver.Error } {
+    let full = d.surfaces[i].fullscreen
+    let maxed = d.surfaces[i].maximized
+    let was_large = full || maxed
+    match req {
+        .SetParent { arg_parent } => {
+            d.surfaces[i].parent = .None
+            if arg_parent is .Some(parent) {
+                let j = role_index(d,parent)?
+                let surface = d.surfaces[j].id
+                link_parent(mut d,i,surface)?
+            }
+        }
+        .SetTitle { arg_title } => {
+            d.surfaces[i].title = arg_title.clone()
+            d.surfaces[i].metadata_changed = true
+        }
+        .SetAppId { arg_app_id } => {
+            d.surfaces[i].app_id = arg_app_id.clone()
+            d.surfaces[i].metadata_changed = true
+        }
+        .SetMinSize { arg_width, arg_height } => {
+            if arg_width < 0 || arg_height < 0 { fail .Protocol }
+            d.surfaces[i].min_w = std.num.min(MAX_SIDE,arg_width)
+            d.surfaces[i].min_h = std.num.min(MAX_SIDE,arg_height)
+        }
+        .SetMaxSize { arg_width, arg_height } => {
+            if arg_width < 0 || arg_height < 0 { fail .Protocol }
+            d.surfaces[i].max_w = arg_width
+            d.surfaces[i].max_h = arg_height
+        }
+        .SetFullscreen { .. } => full = true
+        .UnsetFullscreen => full = false
+        .SetMaximized => maxed = true
+        .UnsetMaximized => maxed = false
+        _ => return
+    }
+    if full == d.surfaces[i].fullscreen && maxed == d.surfaces[i].maximized { return }
+    if !was_large { d.surfaces[i].restore = d.surfaces[i].layout }
+    if !full && !maxed { d.surfaces[i].layout = d.surfaces[i].restore }
+    d.surfaces[i].fullscreen = full
+    d.surfaces[i].maximized = maxed
+    if d.surfaces[i].initial { configure(mut d,mut host,i)? }
+}
+
+priv fn layer_request(mut d: Desktop, i: u64, req: wlserver.zwlr_layer_surface_v1_Request) fails { wlserver.Error } {
+    let l = d.surfaces[i].pending.state.layer
+    match req {
+        .SetSize { arg_width, arg_height } => {
+            if arg_width > MAX_SIDE.to_u32() || arg_height > MAX_SIDE.to_u32() { fail .Protocol }
+            l.width = arg_width.to_i32()
+            l.height = arg_height.to_i32()
+        }
+        .SetAnchor { arg_anchor } => l.anchor = wlserver.zwlr_layer_surface_v1_enum_anchor_to_wire(arg_anchor)
+        .SetMargin { arg_top, arg_right, arg_bottom, arg_left } => {
+            l.top = coord(arg_top)
+            l.bottom = coord(arg_bottom)
+            l.right = coord(arg_right)
+            l.left = coord(arg_left)
+        }
+        .SetExclusiveZone { arg_zone } => l.zone = coord(arg_zone)
+        .SetLayer { arg_layer } => l.level = wlserver.zwlr_layer_shell_v1_enum_layer_to_wire(arg_layer)
+        .SetKeyboardInteractivity { arg_keyboard_interactivity } => l.keyboard = wlserver.zwlr_layer_surface_v1_enum_keyboard_interactivity_to_wire(arg_keyboard_interactivity)
+        .GetPopup { arg_popup } => {
+            let j = role_index(d,arg_popup)?
+            let parent = d.surfaces[i].id
+            link_parent(mut d,j,parent)?
+        }
+        .AckConfigure { arg_serial } => acknowledge(mut d.surfaces[i],arg_serial)?
+        .Destroy => return
+    }
+    if l.level > 3 || l.anchor > 15 || l.keyboard > 2 { fail .Protocol }
+    d.surfaces[i].pending.state.layer = l
+}
+
+priv fn shell_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.xdg_wm_base_decode_request(host,e)? is .Some(req) {
+        match req {
+            .CreatePositioner { arg_id } => d.positions.push(Rule { id: arg_id })
+            .GetXdgSurface { arg_id, arg_surface } => new_role(mut d,arg_surface,.Xdg,arg_id)?
+            _ => ()
+        }
+    } else if wlserver.xdg_positioner_decode_request(host,e)? is .Some(req) {
+        let i = position_index(d,id)?
+        position_request(mut d.positions[i].value,req)?
+    } else if wlserver.xdg_surface_decode_request(host,e)? is .Some(req) {
+        let i = role_index(d,id)?
+        xdg_request(mut d,i,req)?
+    } else if wlserver.xdg_toplevel_decode_request(host,e)? is .Some(req) {
+        let i = role_index(d,id)?
+        top_request(mut d,mut host,i,req)?
+    } else if wlserver.zwlr_layer_shell_v1_decode_request(host,e)? is .Some(.GetLayerSurface { arg_id, arg_surface, arg_layer, arg_namespace, .. }) {
+        let level = wlserver.zwlr_layer_shell_v1_enum_layer_to_wire(arg_layer)
+        if level > 3 { fail .Protocol }
+        new_role(mut d,arg_surface,.Layer,arg_id)?
+        let i = index_of(d,arg_surface)?
+        d.surfaces[i].app_id = arg_namespace.clone()
+        d.surfaces[i].pending.state.layer.level = level
+    } else if wlserver.zwlr_layer_surface_v1_decode_request(host,e)? is .Some(req) {
+        let i = role_index(d,id)?
+        layer_request(mut d,i,req)?
+    }
+}

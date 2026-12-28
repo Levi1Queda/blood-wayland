@@ -1,13 +1,13 @@
 # blood-wayland
 
-> Wayland SDK for Anomaly's Blood programming language on Linux x86-64. Generate typed client (wlgen) and server (wlserver) bindings from Wayland protocol XML. The runtime calls system libwayland through FFI. MIT, v0.1.3 developer preview.
+> Wayland SDK for Anomaly's Blood programming language on Linux x86-64. Generate typed client (wlgen) and server (wlserver) bindings from Wayland protocol XML. The runtime calls system libwayland through FFI. MIT, 0.1.4 Desktop Ready development preview, unreleased.
 
-The repository name is blood-wayland (sometimes searched as bloodwayland). Use the scanner for standard or custom protocols. The headless example runs a real xdg-shell client and a private server without a desktop or GPU. Building a general-purpose compositor still requires implementing the display policy and protocol semantics.
+The repository name is blood-wayland (sometimes searched as bloodwayland). Use the scanner for standard or custom protocols. The headless example runs a real xdg-shell client and a private server without a desktop or GPU. wlwindow handles application state. wlcompositor is experimental and owns a single software output. The standalone native wire backend is opt-in. Applications must provide management policy.
 
 ## Start here
 
-- [Quick start and source](https://github.com/Levi1Queda/blood-wayland/tree/v0.1.3#quick-start): Linux toolchain and ./examples/window.sh --blood.
-- [All SDK guides in one Markdown file](https://levi1queda.github.io/blood-wayland/llms-full.txt): v0.1.3 examples, reference and tests.
+- [Quick start and source](https://github.com/Levi1Queda/blood-wayland/tree/main#quick-start): Linux toolchain and ./examples/window.sh --blood.
+- [All SDK guides in one Markdown file](https://levi1queda.github.io/blood-wayland/llms-full.txt): Desktop Ready examples, reference and tests.
 - [Context7 library](https://context7.com/levi1queda/blood-wayland): Search examples indexed from main using library ID /levi1queda/blood-wayland.
 - [Agent skill](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/skills/blood-wayland/SKILL.md): Choose packages, pin generated revisions and diagnose failures.
 - [Wayland libraries for Blood](https://levi1queda.github.io/blood-wayland/wayland-libraries/): Compare blood-wayland, Bloodland and bwl with interoperable clients, servers and test commands.
@@ -15,22 +15,38 @@ The repository name is blood-wayland (sometimes searched as bloodwayland). Use t
 - [Wayland XML code generator](https://levi1queda.github.io/blood-wayland/xml-bindings/): Generate client requests and server events for the same custom protocol.
 - [Build a Wayland server in Blood](https://levi1queda.github.io/blood-wayland/wayland-server/): Publish globals, configure a window and inspect submitted pixels.
 
-## v0.1.3 reference
+## Desktop Ready reference
 
-- [Cookbook](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/COOKBOOK.md): Runnable client and private server recipes.
-- [Git dependencies](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/DISTRIBUTION.md): Generate an editable starter app, lock commits and set callback grants.
-- [Typed bindings](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/BINDINGS.md): Bind versions, decode messages, construct objects and trace connections.
-- [Echo protocol](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/ECHO.md): Send a request, check the reply and release resources.
-- [Client loop](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/LOOP.md): Integrate poll, event queues and reusable SHM buffers.
-- [Server loop](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/SERVER.md): Track SHM, manage private globals and inspect client credentials.
-- [DMA-BUF](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/DMABUF.md): Exchange format tables and interpret feedback.
-- [Compatibility tests](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/TESTING.md): Weston, Cage, bwl, C peers and coverage limits.
-- [Version policy](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/docs/VERSIONING.md): API changes during the preview.
+- [Trusted security context issuers](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/EXTENSIONS.md)
+- [Current and legacy ribelo interoperability](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/INTEROP.md)
+
+- [Public signatures for eleven SDK packages](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/API.md)
+
+- [Windows, input, XKB, timers and ten demonstrations](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/APPS.md)
+- [Nested and headless compositors, scene policy and client isolation](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/COMPOSITOR.md)
+- [bwl CLI, six templates and redacted traces](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/DEVTOOLS.md)
+- [XML validation, code generation, selection and comparison](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/SCANNER.md)
+- [Experimental native wire endpoints and limitations](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/NATIVE.md)
+- [Optional GLES, DMA-BUF and explicit synchronization](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/EGL.md)
+- [Design inputs and package boundaries](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/ARCHITECTURE.md)
+- [Migrate from 0.1.3 and regenerate dependencies](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/MIGRATION.md)
+- [Common failures and recovery](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/TROUBLESHOOTING.md)
+- [Tested protocol coverage and limitations](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/PROTOCOLS.md)
+- [Measured allocations, presentation, stress and comparisons](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/PERFORMANCE.md)
+- [Cookbook](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/COOKBOOK.md): Runnable client and private server recipes.
+- [Git dependencies](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/DISTRIBUTION.md): Generate an editable starter app, lock commits and set callback grants.
+- [Typed bindings](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/BINDINGS.md): Bind versions, decode messages, construct objects and trace connections.
+- [Echo protocol](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/ECHO.md): Send a request, check the reply and release resources.
+- [Client loop](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/LOOP.md): Integrate poll, event queues and reusable SHM buffers.
+- [Server loop](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/SERVER.md): Track SHM, manage private globals and inspect client credentials.
+- [DMA-BUF](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/DMABUF.md): Exchange format tables and interpret feedback.
+- [Compatibility tests](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/TESTING.md): Weston, Cage, bwl, C peers and coverage limits.
+- [Version policy](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/VERSIONING.md): API changes during the preview.
 
 ## Optional
 
-- [Client source](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/examples/window/main.blood): Native xdg-shell window and buffer release.
-- [Server source](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.3/examples/headless-server/main.blood): Private display and XRGB8888 pixel checks.
+- [Client source](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/examples/window/main.blood): Native xdg-shell window and buffer release.
+- [Server source](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/examples/headless-server/main.blood): Private display and XRGB8888 pixel checks.
 - [Wpet](https://github.com/Levi1Queda/Wpet): A desktop cat using layer-shell with an xdg-shell fallback.
-- [Benchmarks](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/docs/perf/2026-12-27.md): Measured workloads, reproduction commands and limitations.
+- [Raw benchmark series](https://github.com/Levi1Queda/blood-wayland/tree/main/docs/perf/desktop/)
 - [Release history](https://github.com/Levi1Queda/blood-wayland/releases): Check versions before applying examples to newer code.

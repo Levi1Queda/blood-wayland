@@ -75,9 +75,9 @@ priv fn snapshot(owner: u64, data: u64) -> Resource needs { Native } {
     }
 }
 
-priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { Native } fails { Error } {
+priv fn decode_args(mut s: Server, node: u64, count: u64, mut batch: Batch) -> Vec<Value> needs { Native } fails { Error } {
     let pair: [u64; 2] = [0; 2]
-    let args: Vec<Value> = Vec.with_capacity(count)
+    let args = arguments(mut batch,count)
     errdefer {
         // An earlier fd may have moved out of the node before a later
         // string failed UTF-8 validation.
@@ -102,8 +102,8 @@ priv fn decode_args(mut s: Server, node: u64, count: u64) -> Vec<Value> needs { 
     args
 }
 
-priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
-    let events: Vec<Event> = Vec.with_capacity(load_word(s.queue+40))
+priv fn fill(mut s: Server, mut batch: Batch) needs { Native } fails { Error } {
+
     let rejected: Vec<Client> = []
     let node = load_word(s.queue)
     while node != 0 {
@@ -113,25 +113,25 @@ priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
         let detail = h[2]
         if kind == READY {
             let source = Source { owner: s.opened, id: detail }
-            events.push(.Ready { source, mask: load_word(node+32).to_u32() })
+            batch.rows.push(.Ready { source, mask: load_word(node+32).to_u32() })
         } else if kind == CONNECT || kind == DISCONNECT || kind == REJECT {
             let client = Client { owner: s.opened, id: detail }
             if kind == CONNECT {
                 s.peers.insert(detail,load_word(node+32))
-                events.push(.Connected(client))
+                batch.rows.push(.Connected(client))
             } else if kind == DISCONNECT {
                 let _ = s.peers.remove(detail)
-                events.push(.Disconnected(client))
+                batch.rows.push(.Disconnected(client))
             } else { rejected.push(client) }
         } else {
             let target = snapshot(s.opened,node+32)
             if kind == BIND {
                 let global = Global { owner: s.opened, index: detail }
-                events.push(.Bound { global, resource: target })
-            } else if kind == RELEASE { events.push(.Released(target)) }
+                batch.rows.push(.Bound { global, resource: target })
+            } else if kind == RELEASE { batch.rows.push(.Released(target)) }
             else {
                 let valid = true
-                let args = decode_args(mut s,node,h[3]) catch {
+                let args = decode_args(mut s,node,h[3],mut batch) catch {
                     Error.Protocol => { valid = false; [] }
                     reason => { fail reason }
                 }
@@ -140,7 +140,7 @@ priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
                         let m = s.types.schemas[target.schema].requests[detail]
                         record(mut s.trace,.Request,target.schema,target.client.id,target.id,target.version,detail.to_u32(),m,args)
                     }
-                    events.push(.Request { target, opcode: detail.to_u32(), args: move args })
+                    batch.rows.push(.Request { target, opcode: detail.to_u32(), args: move args })
                 } else {
                     discard_fds(node)
                     rejected.push(target.client)
@@ -156,5 +156,4 @@ priv fn drain(mut s: Server) -> Vec<Event> needs { Native } fails { Error } {
     for client in rejected {
         s.disconnect(client) catch { Error.Closed => { continue }, reason => { fail reason } }
     }
-    events
 }

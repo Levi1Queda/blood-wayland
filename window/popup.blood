@@ -1,0 +1,34 @@
+namespace wlwindow
+
+/// Anchor a non-grabbing popup below a parent-local logical rectangle.
+/// Wait for the parent to map first. Dismiss popups in reverse order.
+pub fn App.popup(mut app: App, parent: u64, anchor: wlrender.Rect, size: Size) -> u64 needs { wlgen.Native } fails { wlgen.Error } {
+    validate(size)?
+    let i = slot(app,parent)?
+    let .Some(wm) = app.wm else { fail .MissingGlobal }
+    if app.closed(parent) || !app.windows[i].configured || app.is_panel(parent)? || app.next == std.u64.MAX || app.windows.len() >= 64 { fail .Argument }
+    let logical = app.windows[i].logical
+    if anchor.clip(logical.width,logical.height) != .Some(anchor) { fail .Argument }
+    let pos = wlgen.xdg_wm_base_request_create_positioner_construct(mut app.connection,wm)?
+    defer { let _ = try wlgen.xdg_positioner_request_destroy_send(mut app.connection,pos) }
+    wlgen.xdg_positioner_request_set_size_send(mut app.connection,pos,size.width,size.height)?
+    wlgen.xdg_positioner_request_set_anchor_rect_send(mut app.connection,pos,anchor.x,anchor.y,anchor.width,anchor.height)?
+    wlgen.xdg_positioner_request_set_anchor_send(mut app.connection,pos,.Entry_bottom_left)?
+    wlgen.xdg_positioner_request_set_gravity_send(mut app.connection,pos,.Entry_bottom_right)?
+    wlgen.xdg_positioner_request_set_constraint_adjustment_send(mut app.connection,pos,.Unknown(15))?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut app.connection,app.compositor)?
+    let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut app.connection,wm,surface)?
+    let popup = wlgen.xdg_surface_request_get_popup_construct(mut app.connection,role,.Some(app.windows[i].role),pos)?
+    wlgen.wl_surface_request_commit_send(mut app.connection,surface)?
+    app.next += 1
+    app.windows.push(Window { id: app.next, parent, surface, role, popup: .Some(popup), logical: size, pending: size, options: Options { transparent: true } })
+    app.next
+}
+
+/// Ask for an interactive resize using a seat event's serial.
+pub fn App.resize(mut app: App, id: u64, edge: wlgen.xdg_toplevel_enum_resize_edge_Type, serial: u32) needs { wlgen.Native } fails { wlgen.Error } {
+    let .Some(top) = app.windows[slot(app,id)?].top else { fail .Unsupported }
+    let .Some(seat) = app.seat() else { fail .MissingGlobal }
+    if edge is .Unknown(_) || edge is .Entry_none { fail .Argument }
+    wlgen.xdg_toplevel_request_resize_send(mut app.connection,top,seat,serial,edge)?
+}

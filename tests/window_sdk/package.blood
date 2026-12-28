@@ -1,0 +1,12 @@
+Package {
+    name: "window_sdk"
+    entry: "window_sdk.main"
+    ffi: Ffi { symbols: ["write","close"] }
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlinput" }
+        Dep { name: "wlrender" }
+    ]
+}

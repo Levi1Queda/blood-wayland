@@ -1,0 +1,28 @@
+namespace wlxkb
+
+test "Brazilian ABNT2, dead keys, Unicode, masks and US layout switch" {
+    let map = r#"xkb_keymap {
+        xkb_keycodes { include "evdev+aliases(qwerty)" };
+        xkb_types { include "complete" };
+        xkb_compatibility { include "complete" };
+        xkb_symbols { include "pc+br(abnt2)+us:2+inet(evdev)" };
+    };"#
+    provide { Xkb } {
+        let k = Keyboard.open(map)?
+        defer k.close()
+        assert k.press(39)? == "ç"
+        assert k.press(89)? == "/"
+        assert k.press(26)? == "" && k.press(18)? == "é"
+        assert k.press(40)? == "" && k.press(30)? == "ã"
+        k.modifiers(1,0,0,0)
+        assert k.press(39)? == "Ç"
+        k.modifiers(0,0,0,1)
+        assert k.press(39)? == ";" && k.press(26)? == "["
+        assert k.repeats(30) && !k.repeats(42)
+        assert (try k.replace_map([0u8])) is .Err(.Keymap)
+        assert k.press(39)? == ";"
+        k.replace_map(map)?
+        assert k.press(39)? == "ç"
+        assert (try k.press(std.u32.MAX)) is .Err(.Text)
+    }
+}

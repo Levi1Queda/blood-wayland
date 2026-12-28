@@ -151,3 +151,53 @@ priv fn pump(mut c: Connection, queue: u64, deadline: u64) needs { Native } fail
         if std.perf.now_ns() >= deadline { c.cancel_read()?; return }
     }
 }
+
+@derive(Copy, Eq, Show)
+pub struct Watch { pub fd: i32, pub mask: i16 = std.os.POLLIN }
+pub struct Wake { pub events: Vec<Event>, pub ready: Vec<Watch> = [] }
+
+/// Wait for the default display queue and up to fifteen borrowed fds.
+/// A prepared read is always resolved before returning to application code.
+pub fn Connection.wait(mut c: Connection, timeout_ms: u32, watches: [Watch]) -> Wake needs { Native } fails { Error } {
+    if watches.len() > 15 { fail .Argument }
+    let display = c.poll_fd()
+    let fds = std.os.poll_batch(display,std.os.POLLIN)
+    for i in 0..watches.len() {
+        let w = watches[i]
+        if w.fd < 0 || w.fd == display || w.mask == 0 || (w.mask & (std.os.POLLIN | std.os.POLLOUT)) != w.mask { fail .Argument }
+        fds.items[i+1] = std.os.PollFd { fd: w.fd, events: w.mask, revents: 0 }
+    }
+    let deadline = std.perf.now_ns()+timeout_ms.to_u64()*1000000
+    let prepared = c.prepare_read()?
+    let flushed = c.flush()?
+    loop {
+        fds.items[0].events = if flushed { std.os.POLLIN } else { std.os.POLLIN | std.os.POLLOUT }
+        let now = std.perf.now_ns()
+        let remaining = if !prepared || now >= deadline { 0u64 } else { (deadline-now+999999)/1000000 }
+        match try Native.poll(mut fds,watches.len()+1,std.num.min(remaining,2147483647u64).to_i32()) {
+            .Err(e) => {
+                if e.code == std.os.EINTR && std.perf.now_ns() < deadline { continue }
+                if prepared { c.cancel_read()? }
+                if e.code == std.os.EINTR { return Wake { events: c.dispatch_pending()? } }
+                fail .Transport
+            }
+            .Ok(n) => {
+                let mask = fds.items[0].revents
+                if (mask & std.os.POLLOUT) != 0 {
+                    flushed = c.flush()?
+                    if prepared && n == 1 && mask == std.os.POLLOUT && std.perf.now_ns() < deadline { continue }
+                }
+                if prepared {
+                    if (mask & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0 { c.read_events()? }
+                    else { c.cancel_read()? }
+                }
+                let wake = Wake { events: c.dispatch_pending()? }
+                for i in 0..watches.len() {
+                    let item = fds.items[i+1]
+                    if item.revents != 0 { wake.ready.push(Watch { fd: item.fd, mask: item.revents }) }
+                }
+                return wake
+            }
+        }
+    }
+}

@@ -1,0 +1,62 @@
+namespace wlinput
+
+/// text-input-v3 edits take effect together at done. Deletion lengths are
+/// UTF-8 bytes around the insertion point, before inserting committed text.
+pub struct Ime {
+    pub preedit: str = ""
+    priv pending: str = ""
+    priv commit: str = ""
+    priv before: u32 = 0
+    priv after: u32 = 0
+}
+
+pub fn Ime.new() -> Ime { Ime {} }
+
+/// Apply to a collapsed selection. An invalid range changes neither the
+/// document nor the caret. Drop the offending transaction.
+pub fn Ime.update(mut ime: Ime, event: wlgen.zwp_text_input_v3_Event, mut text: str, mut caret: u64, budget: u64) -> bool fails { wlgen.Error } {
+    match event {
+        .Leave { .. } | .Enter { .. } => { ime = Ime {}; return true }
+        .PreeditString { arg_text, .. } => ime.pending = (arg_text ?? "").clone()
+        .CommitString { arg_text } => ime.commit = (arg_text ?? "").clone()
+        .DeleteSurroundingText { arg_before_length, arg_after_length } => {
+            ime.before = arg_before_length
+            ime.after = arg_after_length
+        }
+        .Done { .. } => {
+            let before = ime.before.to_u64()
+            let after = ime.after.to_u64()
+            let commit = ime.commit.clone()
+            let preedit = ime.pending.clone()
+            ime = Ime {}
+            if caret > text.len() || before > caret || after > text.len()-caret || !text.is_char_boundary(caret)
+                || !text.is_char_boundary(caret-before) || !text.is_char_boundary(caret+after)
+                || text.len()-before-after+commit.len() > budget { fail .Argument }
+            let result = text[..caret-before].clone()
+            result.push(commit)
+            result.push(text[caret+after..text.len()])
+            text = move result
+            caret = caret-before+commit.len()
+            ime.preedit = move preedit
+            return true
+        }
+        _ => ()
+    }
+    false
+}
+
+test "IME commits on done and rejects split UTF-8 offsets without editing" {
+    let ime = Ime.new()
+    let doc = "açb"
+    let caret: u64 = 3
+    assert !ime.update(.PreeditString { arg_text: .Some("á"), arg_cursor_begin: 0, arg_cursor_end: 2 },mut doc,mut caret,80)?
+    assert ime.preedit == ""
+    assert ime.update(.Done { arg_serial: 1 },mut doc,mut caret,80)? && ime.preedit == "á"
+    assert !ime.update(.DeleteSurroundingText { arg_before_length: 1, arg_after_length: 0 },mut doc,mut caret,80)?
+    assert (try ime.update(.Done { arg_serial: 2 },mut doc,mut caret,80)) is .Err(.Argument)
+    assert doc == "açb" && caret == 3
+    assert !ime.update(.DeleteSurroundingText { arg_before_length: 2, arg_after_length: 1 },mut doc,mut caret,80)?
+    assert !ime.update(.CommitString { arg_text: .Some("ção") },mut doc,mut caret,80)?
+    assert ime.update(.Done { arg_serial: 3 },mut doc,mut caret,80)?
+    assert doc == "ação" && caret == doc.len()
+}

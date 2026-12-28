@@ -1,0 +1,32 @@
+namespace extensions_test
+
+priv fn run() needs { wlserver.Native, wlext.Native, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let broker = wlext.Broker.new(wlext.Limits { contexts: 2, peers: 1, field_bytes: 32 })
+    defer broker.close(mut host)
+    let shutdown = host.add_signal(10)?
+    host.listen_named("broker")?
+    std.sys.Stdio.write_out("ready\n")?
+    while true {
+        for event in host.dispatch(2000)? {
+            if broker.handle(mut host,event)? { continue }
+            if event is .Ready { source, .. } && source == shutdown { return }
+            if event is .Connected(client) {
+                if broker.identity(client) is .Some(info) {
+                    if info.sandbox_engine != .Some("org.test") || info.app_id != .Some("app") ||
+                        info.instance_id != .Some("instance") || info.issuer == client { fail .Protocol }
+                    if (try broker.grant(mut host,client)) is .Ok(_) { fail .Protocol }
+                    let _ = host.publish_for(client,wlserver.wl_output_interface(),1)?
+                } else {
+                    let _ = broker.grant(mut host,client)?
+                }
+            }
+            if event is .Disconnected(client) && broker.identity(client) is .Some(_) { fail .Protocol }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native, wlext.Native } { run()? }
+}

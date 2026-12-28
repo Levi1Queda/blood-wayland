@@ -1,0 +1,61 @@
+namespace wlwindow
+
+// wl_surface v4/v5 do not have preferred_buffer_scale. Use the largest
+// scale of entered outputs, and fall back to one after the last leave.
+@derive(Copy)
+priv struct Output { name: u32, proxy: wlgen.Proxy, scale: u32 = 120 }
+
+priv fn sync_outputs(mut c: wlgen.Connection, mut outputs: Vec<Output>) needs { wlgen.Native } fails { wlgen.Error } {
+    for o in outputs {
+        if !c.advertised(o.name) && o.proxy.version >= 3 { wlgen.wl_output_request_release_send(mut c,o.proxy)? }
+    }
+    outputs.retain { o => c.advertised(o.name) }
+    for g in c.globals() {
+        if g.name != "wl_output" || outputs.any({ o => o.name == g.id }) || outputs.len() == 32 { continue }
+        let proxy = c.bind(g.id,wlgen.wl_output_interface(),3)?
+        outputs.push(Output { name: g.id, proxy })
+    }
+}
+
+priv fn known(outputs: [Output], p: wlgen.Proxy) -> bool {
+    for o in outputs { if o.proxy == p { return true } }
+    false
+}
+
+priv fn update_scales(mut c: wlgen.Connection, outputs: [Output], mut windows: Vec<Window>, mut events: Vec<Event>) needs { wlgen.Native } fails { wlgen.Error } {
+    for w in mut windows {
+        if !w.options.scale { continue }
+        let scale: u32 = 120
+        w.entered.retain { p => known(outputs,p) }
+        for o in outputs {
+            if o.scale > scale && w.entered.contains(o.proxy) { scale = o.scale }
+        }
+        let logical = w.logical
+        if scale != w.scale { configure(mut c,mut w,logical,scale,mut events)? }
+    }
+}
+
+priv fn output_event(mut c: wlgen.Connection, mut outputs: Vec<Output>, mut windows: Vec<Window>, e: wlgen.Event, mut events: Vec<Event>) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let changed = false
+    for o in mut outputs {
+        if e.source != o.proxy { continue }
+        if wlgen.wl_output_decode_event(c,e)? is .Some(.Scale { arg_factor }) {
+            if arg_factor < 1 || arg_factor > 8 { fail .Protocol }
+            o.scale = arg_factor.to_u32()*120
+            changed = true
+        } else { return true }
+    }
+    for w in mut windows {
+        if w.surface != e.source { continue }
+        match wlgen.wl_surface_decode_event(c,e)? {
+            .Some(.Enter { arg_output }) => {
+                if !w.entered.contains(arg_output) { w.entered.push(arg_output) }
+                changed = true
+            }
+            .Some(.Leave { arg_output }) => { w.entered.retain { p => p != arg_output }; changed = true }
+            _ => ()
+        }
+    }
+    if changed { update_scales(mut c,outputs,mut windows,mut events)? }
+    changed
+}

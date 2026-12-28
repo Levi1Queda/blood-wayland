@@ -14,8 +14,10 @@ priv struct Queue {
     block: u64 = 0
     left: u64 = 0
     self_ptr: u64 = 0
+    limit: u64 = 0
+    epoch: u64 = 0
 }
-priv const QUEUE_WORDS: u64 = 9
+priv const QUEUE_WORDS: u64 = 11
 // Keep one page of callback storage with the queue. The three words between
 // the header and the page are reserved for the server's wl_listener.
 priv const INLINE_OFFSET: u64 = (QUEUE_WORDS+3)*8
@@ -24,7 +26,7 @@ priv const INLINE_BYTES: u64 = 4096
 priv fn new_queue_storage() -> u64 needs { Native } fails { Error } {
     let q = Native.calloc(1,INLINE_OFFSET+INLINE_BYTES)
     if q == 0 { fail .Memory }
-    store_words(q+56,[INLINE_BYTES,q])
+    store_words(q+56,[INLINE_BYTES,q,65536u64,1u64])
     q
 }
 

@@ -1,15 +1,38 @@
 #!/usr/bin/env bash
 # The two implementations run in separate processes over private sockets.
 set -euo pipefail
-if [[ $# != 1 ]]; then echo 'usage: tests/interop.sh PATH_TO_BWL_CHECKOUT | --fetch' >&2; exit 2; fi
-if [[ $1 == --fetch ]]; then peer=; else peer=$(realpath "$1"); fi
 revision=61fefe76a2be861da8c8dadbf5ef705277ae30a8
+current=0
+extra=()
+bench=0
+peer=
+usage() {
+    echo 'usage: tests/interop.sh [--current [--bench]] (--fetch | PATH_TO_BWL_CHECKOUT)' >&2
+    exit 2
+}
+for arg in "$@"; do
+    case $arg in
+        --current)
+            current=1
+            revision=8cb28ae2479d22597f7a5affc6ea8beaed7bc5a2
+            extra=(compositor_{outputs,seat_ext,security,surface_ext,toplevels,workspaces}.blood
+                   protocols_ext_types.blood world_types.blood)
+            ;;
+        --bench) bench=1 ;;
+        --fetch) [[ -z $peer ]] || usage; peer=--fetch ;;
+        -*) usage ;;
+        *) [[ -z $peer ]] || usage; peer=$(realpath -- "$arg") ;;
+    esac
+done
+[[ -n $peer ]] || usage
+if (( bench && ! current )); then usage; fi
+echo "ribelo/bwl $revision"
 cd "$(dirname "$0")/.."
 root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DBUS_SESSION_BUS_ADDRESS BLOOD_DB
-if [[ -z $peer ]]; then
+if [[ $peer == --fetch ]]; then
     peer="$tmp/upstream"
     git init -q --object-format=sha1 "$peer"
     git -C "$peer" fetch -q --no-tags --depth=1 https://github.com/ribelo/bwl.git "$revision"
@@ -20,7 +43,7 @@ mkdir "$tmp/bwl"
 git -C "$peer" archive "$revision" LICENSE package.blood c proto \
     client.blood client_types.blood compositor.blood compositor_types.blood \
     dmabuf.blood object_map.blood scm.blood seat.blood server.blood \
-    shm.blood surface.blood transport.blood wire.blood | tar -x -C "$tmp/bwl"
+    shm.blood surface.blood transport.blood wire.blood "${extra[@]}" | tar -x -C "$tmp/bwl"
 (
     cd "$tmp/bwl"
     sed -i '/^    deps: \[/,/^    \]/d; /^    test_deps: \[/,/^    \]/d' package.blood
@@ -28,24 +51,80 @@ git -C "$peer" archive "$revision" LICENSE package.blood c proto \
         cp "$root/tests/interop/$role.blood" main.blood
         blood build bwl.main --release -o "$tmp/bwl-$role"
     done
+    if (( bench )); then
+        cp "$root/tests/bwl-peer/echo.blood" main.blood
+        blood build bwl.main --release -o "$tmp/bwl-echo"
+    fi
 )
 (cd scan && blood build scan.main --release -o "$tmp/wl-scan")
 export WL_SCAN="$tmp/wl-scan"
 xdg="$(pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml"
-./assemble.sh "$tmp/wlgen" "$xdg"
-./assemble.sh --server "$tmp/wlserver" "$xdg"
+protocols=("$xdg")
+members='"wlgen","wlserver","window","headless"'
+if (( bench )); then
+    ./assemble.sh --native "$tmp/wlnative" tests/echo.xml
+    cp -r tests/native-bench "$tmp/wirebench"
+    members+=',"wlnative","wirebench"'
+    protocols+=(tests/echo.xml)
+    members+=',"bench","demo"'
+    cp -r examples/echo-server "$tmp/demo"
+    mkdir "$tmp/bench"
+    cp tests/bench/*.blood "$tmp/bench/"
+fi
+./assemble.sh "$tmp/wlgen" "${protocols[@]}"
+./assemble.sh --server "$tmp/wlserver" "${protocols[@]}"
 cp -r examples/window "$tmp/window"
 cp -r examples/headless-server "$tmp/headless"
 (
     cd "$tmp"
-    echo 'Workspace { members: ["wlgen","wlserver","window","headless"] }' > workspace.blood
+    echo "Workspace { members: [$members] }" > workspace.blood
     blood pkg lock
     blood build window.main --release -o ./client
     blood build headless.main --release -o ./server
+    if (( bench )); then
+        blood build wirebench.main --release -o ./native-echo
+        blood build bench.main --release -o ./echo-client
+        blood build demo.main --release -o ./echo-server
+    fi
 )
 timeout -k 2 15 tests/blood-pair.sh "$tmp/bwl-compositor" "$tmp/client" | tee "$tmp/frames"
+grep -qx 'frame 640x360 XRGB8888' "$tmp/frames"
+grep -qx 'buffers released, window closed' "$tmp/frames"
+grep -qx 'bwl captured 640x360' "$tmp/frames"
 grep -qx 'frame 321x181 XRGB8888' "$tmp/frames"
 grep -qx 'bwl captured 321x181' "$tmp/frames"
 timeout -k 2 15 tests/blood-pair.sh "$tmp/server" "$tmp/bwl-client" | tee "$tmp/reverse"
 grep -qx 'bwl: frame and close verified' "$tmp/reverse"
 grep -qx 'Blood compositor: 640x360, SHM pixels and close verified' "$tmp/reverse"
+
+if (( bench )); then
+    for role in client server; do
+        wayland-scanner -s "$role-header" < tests/echo.xml >"$tmp/echo-$role.h"
+    done
+    wayland-scanner -s private-code < tests/echo.xml >"$tmp/echo.c"
+    cc -std=c11 -O3 -Wall -Wextra -Werror -I"$tmp" tests/bench/peer.c "$tmp/echo.c" \
+        -o "$tmp/peer" $(pkg-config --cflags --libs wayland-client wayland-server)
+    cd "$tmp"
+    printf 'round\tclient\tserver\tbatch\techo_ns_8192\n'
+    measure() {
+        local ns
+        ns=$(timeout -k 1 12 ./peer "$1" "$2" "$batch")
+        [[ $ns =~ ^[1-9][0-9]*$ ]]
+        printf '%s\t%s\t%s\t%s\t%s\n' "$round" "$3" "$4" "$batch" "$ns"
+    }
+    rounds=${BENCH_ROUNDS:-9}
+    [[ $rounds =~ ^[1-9][0-9]*$ ]] && (( rounds % 2 )) || { echo 'Expected odd BENCH_ROUNDS' >&2; exit 2; }
+    labels=(C SDK Native bwl)
+    clients=(C ./echo-client ./native-echo ./bwl-echo)
+    servers=(C ./echo-server ./native-echo ./bwl-echo)
+    for ((round=1; round<=rounds; round++)); do
+        for ((offset=0; offset<16; offset++)); do
+            pair=$(( (round-1+offset)%16 ))
+            client=$((pair%4))
+            server=$((pair/4))
+            for batch in 1 32; do
+                measure "${clients[client]}" "${servers[server]}" "${labels[client]}" "${labels[server]}"
+            done
+        done
+    done
+fi

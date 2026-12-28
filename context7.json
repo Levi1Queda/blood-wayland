@@ -1,13 +1,30 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "blood-wayland",
-  "description": "Wayland SDK for Anomaly's Blood programming language. Generate typed wlgen client and wlserver server bindings from XML, open xdg-shell windows and test SHM frames on a private Wayland display in CI.",
-  "excludeFolders": ["site", "docs/perf", "scan", "tests", "client", "server", "shared"],
-  "excludeFiles": ["CHANGELOG.md"],
-  "includeExtensions": [".blood"],
+  "description": "Desktop Ready, blood-wayland 0.1.4 development SDK. wlwindow, wlinput, wlrender, wlgen, wlserver, wlcompositor, wlext security contexts, wl-scan, bwl, optional EGL and experimental native transport.",
+  "excludeFolders": [
+    "site",
+    "docs/perf",
+    "scan",
+    "tests",
+    "client",
+    "server",
+    "shared"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md"
+  ],
+  "includeExtensions": [
+    ".blood",
+    ".md"
+  ],
   "rules": [
     "For a private client and server without a desktop, run ./examples/window.sh --blood from the SDK root.",
     "Use the same SDK revision and protocol XML set for wlgen and wlserver. The assembler includes core Wayland automatically.",
-    "Pin the generated Git package commits from REVISIONS.txt and use the callback grants from the generated starter manifest."
+    "Pin the generated Git package commits from REVISIONS.txt and use the callback grants from the generated starter manifest.",
+    "Generate the wlwindow workspace with scripts/sdk.sh --client-only NEW_DIR hello. Keep EGL and XKB opt-in.",
+    "Use docs/PROTOCOLS.md and docs/NATIVE.md for verified scope. A generated binding does not guarantee compositor support.",
+    "Use bwl doctor for offline checks and --live only for an intentional registry query. Do not log application payloads.",
+    "Keep workspace control and foreign window enumeration off for untrusted clients. The optional wlext broker requires an authenticated issuer."
   ]
 }

@@ -133,7 +133,7 @@ build_consumer() (
         echo "    entry: \"$name.main\""
         if [[ $name == multi ]]; then echo '    ffi: Ffi { symbols: ["poll","raise","fcntl"] }'; fi
         echo "    deps: ["
-        if [[ $4 == client || $4 == both ]]; then
+        if [[ $4 == client || $4 == client-bench || $4 == both ]]; then
             cat <<END
         Dep { name: "wlgen", source: .Git { url: "file://$tmp/wlgen", rev: "$client_rev" }, allow_ffi: true, allow_callbacks: ["wlgen_dispatch"] }
 END
@@ -253,4 +253,27 @@ if (( live )); then
     timeout 5 "$tmp/inspect" >"$tmp/globals"
     grep -qx wl_compositor "$tmp/globals"
     echo "registry: $(wc -l < "$tmp/globals") globals"
+fi
+
+# Only isolated sockets. Optional EGL probes have their own explicit gate.
+export WL_SCAN="$tmp/wl-scan"
+if command -v python3 >/dev/null; then
+    tests/scanner.sh
+    tests/extensions.sh "$profile"
+else
+    echo 'SKIP scanner CLI JSON and security-context peer checks (Python 3 unavailable)'
+fi
+build_consumer bench tests/bench typed-bench client-bench
+SDK_SERVER="$tmp/blood-compositor" SDK_CLIENT="$tmp/typed-bench" NATIVE_CAGE="$headless" NATIVE_WESTON="$weston" tests/native.sh "$profile"
+tests/compositor.sh "$profile"
+if [[ $profile == --release ]]; then
+    tests/window-sdk.sh "$profile"
+    PROBE="$tmp/probe" SUNSET="$tmp/sunset" tests/sdk.sh "$profile"
+    if command -v python3 >/dev/null; then
+        opts=()
+        if (( headless )); then opts+=(--headless); fi
+        tests/devtools.sh "${opts[@]}"
+    else
+        echo 'SKIP bwl CLI smoke (Python 3 unavailable)'
+    fi
 fi

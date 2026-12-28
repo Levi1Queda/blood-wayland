@@ -1,0 +1,33 @@
+namespace wlrender
+
+test "premultiplied source-over, rotation and dirty bounds" {
+    let image = Canvas.new(2,1)?
+    image.fill(0,0,1,1,premultiply(0x80ff0000))
+    image.fill(1,0,1,1,0xff00ff00)
+    let dst = Canvas.new(3,3)?
+    dst.clear(0xff0000ff)
+    dst.clean()
+    dst.over(image,Rect { x: 1, y: 0, width: 1, height: 2 },.Right)
+    assert dst.damage() == .Some(Rect { x: 1, y: 0, width: 1, height: 2 })
+    assert dst.bytes()[4] == 127 && dst.bytes()[6] == 128 && dst.bytes()[7] == 255
+    assert dst.bytes()[17] == 255 && dst.bytes()[18] == 0
+    dst.fill(-2,2,3,3,0)
+    assert dst.damage() == .Some(Rect { x: 0, y: 0, width: 2, height: 3 })
+}
+
+test "extreme bounds, empty and offscreen damage" {
+    let dst = Canvas.new(4,6)?
+    dst.clean()
+    dst.fill(std.i32.MAX,0,5,1,0)
+    dst.circle(std.i32.MIN,0,1,0)
+    dst.fill(-2,0,-1,1,0)
+    assert dst.damage().is_none()
+    assert (try Canvas.new(8192,8192)) is .Err(.Size)
+    for x in -32..32i32 {
+        let rect = Rect { x, y: x, width: 17, height: 5 }
+        if rect.clip(4,6) is .Some(hit) {
+            assert hit.x >= 0 && hit.y >= 0 && hit.width > 0 && hit.height > 0
+            assert hit.x+hit.width <= 4 && hit.y+hit.height <= 6
+        }
+    }
+}

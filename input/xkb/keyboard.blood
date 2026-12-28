@@ -1,0 +1,105 @@
+namespace wlxkb
+
+pub extern service Xkb {
+    priv fn context(flags: u32) -> u64 = "xkb_context_new"
+    priv fn free_context(ctx: u64) = "xkb_context_unref"
+    priv fn keymap(ctx: u64, @ptr bytes: [u8], length: u64, format: u32, flags: u32) -> u64 = "xkb_keymap_new_from_buffer"
+    priv fn free_keymap(map: u64) = "xkb_keymap_unref"
+    priv fn state(map: u64) -> u64 = "xkb_state_new"
+    priv fn free_state(state: u64) = "xkb_state_unref"
+    priv fn mask(state: u64, depressed: u32, latched: u32, locked: u32, base: u32, latch: u32, group: u32) -> u32 = "xkb_state_update_mask"
+    priv fn sym(state: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    priv fn utf8(state: u64, key: u32, @ptr mut output: [u8], size: u64) -> i32 = "xkb_state_key_get_utf8"
+    priv fn repeats(map: u64, key: u32) -> i32 = "xkb_keymap_key_repeats"
+    priv fn table(ctx: u64, locale: std.ffi.CStr, flags: u32) -> u64 = "xkb_compose_table_new_from_locale"
+    priv fn free_table(table: u64) = "xkb_compose_table_unref"
+    priv fn compose(table: u64, flags: u32) -> u64 = "xkb_compose_state_new"
+    priv fn free_compose(compose: u64) = "xkb_compose_state_unref"
+    priv fn feed(compose: u64, sym: u32) -> u32 = "xkb_compose_state_feed"
+    priv fn status(compose: u64) -> u32 = "xkb_compose_state_get_status"
+    priv fn composed(compose: u64, @ptr mut output: [u8], size: u64) -> i32 = "xkb_compose_state_get_utf8"
+    priv fn reset(compose: u64) = "xkb_compose_state_reset"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { Keymap, Compose, Text }
+
+pub linear struct Keyboard {
+    priv context: u64
+    priv map: u64
+    priv state: u64
+    priv compose: u64
+}
+
+priv fn load(ctx: u64, bytes: [u8]) -> (u64,u64) needs { Xkb } fails { Error } {
+    if bytes.is_empty() || bytes.len() > 4194304 { fail .Keymap }
+    let n = if bytes[bytes.len()-1] == 0 { bytes.len()-1 } else { bytes.len() }
+    if n == 0 || std.bytes.find_byte(bytes,0,n,0) != n { fail .Keymap }
+    let map = Xkb.keymap(ctx,bytes,n,1,0)
+    if map == 0 { fail .Keymap }
+    let state = Xkb.state(map)
+    if state == 0 { Xkb.free_keymap(map); fail .Keymap }
+    (map,state)
+}
+
+pub fn Keyboard.open(bytes: [u8]) -> Keyboard needs { Xkb } fails { Error } {
+    let context = Xkb.context(0)
+    if context == 0 { fail .Keymap }
+    errdefer Xkb.free_context(context)
+    let table = Xkb.table(context,c"C.UTF-8",0)
+    if table == 0 { fail .Compose }
+    defer Xkb.free_table(table)
+    let compose = Xkb.compose(table,0)
+    if compose == 0 { fail .Compose }
+    errdefer Xkb.free_compose(compose)
+    let (map,state) = load(context,bytes)?
+    Keyboard { context, map, state, compose }
+}
+
+pub fn Keyboard.close(move k: Keyboard) needs { Xkb } {
+    let Keyboard { context, map, state, compose } = move k
+    Xkb.free_compose(compose)
+    Xkb.free_state(state)
+    Xkb.free_keymap(map)
+    Xkb.free_context(context)
+}
+
+/// Replace a keymap atomically. Invalid replacements preserve the old state.
+pub fn Keyboard.replace_map(mut k: Keyboard, bytes: [u8]) needs { Xkb } fails { Error } {
+    let (map,state) = load(k.context,bytes)?
+    Xkb.free_state(k.state)
+    Xkb.free_keymap(k.map)
+    Xkb.reset(k.compose)
+    k.map = map
+    k.state = state
+}
+
+pub fn Keyboard.modifiers(mut k: Keyboard, depressed: u32, latched: u32, locked: u32, group: u32) needs { Xkb } {
+    let _ = Xkb.mask(k.state,depressed,latched,locked,0,0,group)
+}
+
+pub fn Keyboard.repeats(k: Keyboard, evdev: u32) -> bool needs { Xkb } {
+    evdev <= 0xfffffff7 && Xkb.repeats(k.map,evdev+8) != 0
+}
+
+pub fn Keyboard.reset(mut k: Keyboard) needs { Xkb } { Xkb.reset(k.compose) }
+
+/// Pass the Wayland key code on press or repeat, never on release.
+pub fn Keyboard.press(mut k: Keyboard, evdev: u32) -> str needs { Xkb } fails { Error } {
+    if evdev > 0xfffffff7 { fail .Text }
+    let key = evdev+8
+    let buf: [u8; 128] = [0; 128]
+    let _ = Xkb.feed(k.compose,Xkb.sym(k.state,key))
+    let n = match Xkb.status(k.compose) {
+        1 => return ""
+        2 => {
+            let size = Xkb.composed(k.compose,mut buf,128)
+            Xkb.reset(k.compose)
+            size
+        }
+        3 => { Xkb.reset(k.compose); return "" }
+        _ => Xkb.utf8(k.state,key,mut buf,128)
+    }
+    if n < 0 || n >= 128 { fail .Text }
+    std.text.from_utf8_slice(buf[..n.to_u64()]) catch { _ => { fail .Text } }
+}

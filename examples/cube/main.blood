@@ -1,0 +1,147 @@
+namespace cube
+
+priv fn report(r: wlegl.Renderer) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("GLES ${r.device()}")
+    for extension in ["EGL_EXT_image_dma_buf_import","EGL_EXT_image_dma_buf_import_modifiers","EGL_MESA_image_dma_buf_export"] {
+        std.sys.Stdio.eprintln("$extension ${r.supports(extension)}")
+    }
+}
+
+priv fn probe(path: str) needs { wlegl.Native, std.sys.Stdio, std.sys.Fs } fails { wlegl.Error, wlgen.Error, std.sys.IoError } {
+    let r = wlegl.Renderer.open(720,480,VERTEX,FRAGMENT,mesh())?
+    defer r.close()
+    report(r)
+    r.draw(0.66,0.42)?
+    let pixels = r.bytes()
+    let at: u64 = 4*(240*720+360)
+    assert pixels[at+2] > 80 && pixels[at+3] == 255
+    assert pixels[at+2] > pixels[2]
+    let before = std.bytes.load_u32_le(pixels,at)
+    if !path.is_empty() {
+        if std.sys.Fs.exists(path)? { fail wlgen.Error.Argument }
+        let copy = Vec.with_capacity<u8>(pixels.len())
+        copy.push_bytes(pixels)
+        std.sys.Fs.write(path,copy)?
+    }
+    r.draw(1.30,0.50)?
+    assert std.bytes.load_u32_le(r.bytes(),at) != before
+    std.sys.Stdio.write_out("EGL two frames verified at 720x480\n")?
+}
+
+@derive(Copy)
+priv struct Pose {
+    angle: f32 = 0.66
+    pitch: f32 = 0.42
+    paused: bool = false
+    dirty: bool = true
+    last: u64 = 0
+    frames: u32 = 0
+    submitted: wlwindow.Size = wlwindow.Size { width: 0, height: 0 }
+}
+
+priv fn next_frame(mut app: wlwindow.App, id: u64, mode: str, mut pose: Pose) -> Option<wlwindow.Size> needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    while !app.closed(id) {
+        for event in app.poll(1000)? {
+            match event {
+                .Close { .. } | .Key { key: 1, down: true, .. } => return .None
+                .Resize { .. } => pose.dirty = true
+                .Key { key: 57, down: true, .. } | .Button { button: 272, down: true, .. } => {
+                    pose.paused = !pose.paused
+                    pose.dirty = true
+                }
+                .Scroll { value, .. } => {
+                    pose.pitch = std.num.clamp(pose.pitch+value.to_f32()*0.01,-1.1f32,1.1f32)
+                    pose.dirty = true
+                }
+                .Frame { .. } if mode == "--animate-test" => {
+                    pose.frames += 1
+                    if pose.frames == 4 {
+                        std.sys.Stdio.write_out("four frame callbacks received\n")?
+                        return .None
+                    }
+                }
+                .Frame { .. } if mode == "--capture" || mode == "--once" => {
+                    std.sys.Stdio.write_out("frame ${pose.submitted.width}x${pose.submitted.height} XRGB8888\n")?
+                    if mode == "--capture" {
+                        let bytes = std.bytes.Bytes.new()
+                        let _ = std.sys.Stdio.read_in(mut bytes)?
+                    }
+                    return .None
+                }
+                _ => ()
+            }
+        }
+        let now = std.perf.now_ns()
+        if !pose.paused && pose.last != 0 {
+            let dt = std.num.min(now-pose.last,100000000u64).to_f32()/1000000000.0
+            pose.angle = std.f32.rem_euclid(pose.angle+dt*0.72,std.f32.TAU)
+        }
+        pose.last = now
+        if (pose.dirty || !pose.paused) && app.ready(id) {
+            pose.submitted = app.size(id)?
+            return .Some(pose.submitted)
+        }
+    }
+    .None
+}
+
+priv fn render(mut r: wlegl.Renderer, pose: Pose) needs { wlegl.Native } fails { wlegl.Error } {
+    r.resize(pose.submitted.width,pose.submitted.height)?
+    r.draw(pose.angle,pose.pitch)?
+}
+
+priv fn run(mode: str, cpu: bool, strict: bool) needs { wlegl.Native, wlgen.Native, std.sys.Stdio } fails { wlegl.Error, wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let app = wlwindow.App.open()?
+    defer app.close()
+    let id = app.window(wlwindow.Options { title: "Blood Cube", app_id: "blood-cube", width: 720, height: 480, presentation: true })?
+    let pose = Pose {}
+    if !cpu {
+        let creation = try wlegl.Renderer.open(720,480,VERTEX,FRAGMENT,mesh())
+        match move creation {
+            .Ok(r) => {
+                defer r.close()
+                report(r)
+                loop {
+                    let .Some(_) = next_frame(mut app,id,mode,mut pose)? else { return }
+                    let result = try render(mut r,pose)
+                    if move result is .Err(reason) {
+                        if strict { fail reason }
+                        std.sys.Stdio.eprintln("GLES draw failed $reason")
+                        break
+                    }
+                    pose.dirty = !app.present(id,r.bytes())?
+                }
+            }
+            .Err(reason) => {
+                if strict { fail reason }
+                std.sys.Stdio.eprintln("GLES initialization failed $reason")
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("Using Blood software rasterizer")
+    pose.dirty = true
+    while next_frame(mut app,id,mode,mut pose)? is .Some(size) {
+        let canvas = software(size,pose)?
+        pose.dirty = !app.present(id,canvas.bytes())?
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { wlegl.Error, wlgen.Error, wlrender.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    provide { wlgen.Native, wlegl.Native } {
+        if mode == "--probe" { probe(std.sys.Env.arg(1) ?? "")?; return }
+        if mode == "--dmabuf" {
+            provide { std.Unsafe } {
+                provide { wlegl.Extensions } { dmabuf()? }
+            }
+            return
+        }
+        let cpu = (std.sys.Env.var("BLOOD_CUBE_SOFTWARE") ?? "") == "1"
+        let strict = (std.sys.Env.var("BLOOD_CUBE_REQUIRE_EGL") ?? "") == "1"
+        if cpu && strict { fail wlegl.Error.Unsupported }
+        run(mode,cpu,strict)?
+        if mode == "--once" || mode == "--capture" {
+            std.sys.Stdio.write_out("buffers released, window closed\n")?
+        }
+    }
+}

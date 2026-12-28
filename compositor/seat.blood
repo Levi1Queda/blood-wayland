@@ -1,0 +1,212 @@
+namespace wlcompositor
+
+priv fn now_ms() -> u32 { ((std.perf.now_ns()/1000000) & 4294967295u64).to_u32() }
+
+priv fn pointer_frame(mut host: wlserver.Server, pointer: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    if pointer.version >= 5 { wlserver.wl_pointer_event_frame_send(mut host,pointer)? }
+}
+
+priv fn node_for(nodes: Vec<Node>, id: wlserver.Resource) -> Option<Node> {
+    for node in nodes { if node.surface == id { return .Some(node.clone()) } }
+    .None
+}
+
+// XKB include names are resolved by the receiving client. The server uses
+// the fixed evdev US modifier indices and has no libxkbcommon dependency.
+priv const KEYMAP: str = r#"xkb_keymap {
+    xkb_keycodes { include "evdev+aliases(qwerty)" };
+    xkb_types { include "complete" };
+    xkb_compatibility { include "complete" };
+    xkb_symbols { include "pc+us+inet(evdev)" };
+};"#
+
+priv fn depressed(keys: Vec<u32>) -> u32 {
+    let mask: u32 = 0
+    for key in keys {
+        match key {
+            42 | 54 => mask = mask | 1
+            29 | 97 => mask = mask | 4
+            56 | 100 => mask = mask | 8
+            125 | 126 => mask = mask | 64
+            _ => ()
+        }
+    }
+    mask
+}
+
+priv fn keyboard_enter(mut clip: Clipboard, keys: Vec<u32>, locked: u32, mut host: wlserver.Server, k: wlserver.Resource, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    if k.client != id.client || !host.alive(k) || !host.alive(id) { return }
+    let serial = host.next_serial()
+    let held = std.bytes.Bytes.new()
+    for key in keys { held.push_u32_le(key) }
+    wlserver.wl_keyboard_event_enter_send(mut host,k,serial,id,held.into_vec())?
+    wlserver.wl_keyboard_event_modifiers_send(mut host,k,serial,depressed(keys),0,locked,0)?
+    remember(mut clip,k,serial)
+}
+
+priv fn focusable(d: Desktop, id: wlserver.Resource) -> bool {
+    let .Ok(i) = try index_of(d,id) else { return false }
+    let s = d.surfaces[i]
+    s.role == .Toplevel || s.role == .Popup || (s.role == .Layer && s.state.layer.keyboard != 0)
+}
+
+pub fn Desktop.focus(mut d: Desktop, mut host: wlserver.Server, target: Option<wlserver.Resource>) needs { wlserver.Native } fails { wlserver.Error } {
+    if target == d.keyboard { return }
+    if target is .Some(id) && (!focusable(d,id) || node_for(d.scene(),id).is_none()) { fail .Argument }
+    if d.keyboard is .Some(old) && host.alive(old) {
+        let serial = host.next_serial()
+        for k in d.keyboards {
+            if old.client == k.client && host.alive(k) { wlserver.wl_keyboard_event_leave_send(mut host,k,serial,old)? }
+        }
+    }
+    d.keyboard = target
+    d.clip.tickets.clear()
+    selection_changed(mut d,mut host)?
+    if target is .Some(id) {
+        for k in d.keyboards { keyboard_enter(mut d.clip,d.keys,d.locked,mut host,k,id)? }
+    }
+}
+
+priv fn local(value: i32, origin: i32) -> i32 { coord(value-origin)*256 }
+
+priv fn pointer_enter(d: Desktop, mut host: wlserver.Server, p: wlserver.Resource, node: Node) needs { wlserver.Native } fails { wlserver.Error } {
+    if p.client != node.surface.client || !host.alive(p) || !host.alive(node.surface) { return }
+    let serial = host.next_serial()
+    wlserver.wl_pointer_event_enter_send(mut host,p,serial,node.surface,local(d.x,node.area.x),local(d.y,node.area.y))?
+    pointer_frame(mut host,p)?
+}
+
+priv fn update_pointer(mut d: Desktop, mut host: wlserver.Server, motion: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    let target = if d.pointer is .Some(grab) && !d.buttons.is_empty() { node_for(d.scene(),grab) } else { d.hit(d.x,d.y) }
+    let id: Option<wlserver.Resource> = if target is .Some(hit) { .Some(hit.surface) } else { .None }
+    if d.pointer == id {
+        if motion && target is .Some(node) {
+            for p in d.pointers {
+                if p.client == node.surface.client && host.alive(p) {
+                    wlserver.wl_pointer_event_motion_send(mut host,p,now_ms(),local(d.x,node.area.x),local(d.y,node.area.y))?
+                    pointer_frame(mut host,p)?
+                }
+            }
+        }
+        return
+    }
+    d.gesture_end(mut host,true)?
+    if d.pointer is .Some(old) && host.alive(old) {
+        let serial = host.next_serial()
+        for p in d.pointers {
+            if p.client == old.client && host.alive(p) {
+                wlserver.wl_pointer_event_leave_send(mut host,p,serial,old)?
+                pointer_frame(mut host,p)?
+            }
+        }
+    }
+    d.pointer = id
+    d.buttons.clear()
+    if target is .Some(node) {
+        for p in d.pointers { pointer_enter(d,mut host,p,node)? }
+    }
+}
+
+pub fn Desktop.motion(mut d: Desktop, mut host: wlserver.Server, x: i32, y: i32) needs { wlserver.Native } fails { wlserver.Error } {
+    d.x = coord(x)
+    d.y = coord(y)
+    update_pointer(mut d,mut host,true)?
+}
+
+pub fn Desktop.button(mut d: Desktop, mut host: wlserver.Server, button: u32, down: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    update_pointer(mut d,mut host,false)?
+    let .Some(id) = d.pointer else { return }
+    if d.buttons.contains(button) == down { return }
+    if down {
+        if d.buttons.is_empty() && d.policy.raise_on_click {
+            if node_for(d.scene(),id) is .Some(node) {
+                d.raise(node.root)?
+                if focusable(d,node.root) { d.focus(mut host,.Some(node.root))? }
+            }
+        }
+        d.buttons.push(button)
+    } else { d.buttons.retain { b => b != button } }
+    let serial = host.next_serial()
+    for p in d.pointers {
+        if p.client == id.client && host.alive(p) {
+            if d.keyboard is .Some(focus) && focus.client == id.client { remember(mut d.clip,p,serial) }
+            wlserver.wl_pointer_event_button_send(mut host,p,serial,now_ms(),button,if down { .Entry_pressed } else { .Entry_released })?
+            pointer_frame(mut host,p)?
+        }
+    }
+    if d.buttons.is_empty() { update_pointer(mut d,mut host,false)? }
+}
+
+/// Wayland axis 0 is vertical, 1 horizontal. The value is signed 24.8 fixed.
+pub fn Desktop.axis(d: Desktop, mut host: wlserver.Server, axis: u32, value: i32) needs { wlserver.Native } fails { wlserver.Error } {
+    let .Some(id) = d.pointer else { return }
+    if axis > 1 { fail .Argument }
+    for p in d.pointers {
+        if p.client == id.client && host.alive(p) {
+            wlserver.wl_pointer_event_axis_send(mut host,p,now_ms(),wlserver.wl_pointer_enum_axis_from_wire(axis),value)?
+            pointer_frame(mut host,p)?
+        }
+    }
+}
+
+pub fn Desktop.key(mut d: Desktop, mut host: wlserver.Server, key: u32, down: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    if d.keys.contains(key) == down { return }
+    let previous = depressed(d.keys)
+    let locks = d.locked
+    if down {
+        if d.keys.len() >= 256 { fail .Argument }
+        d.keys.push(key)
+        if key == 58 { d.locked = d.locked ^ 2 }
+        if key == 69 { d.locked = d.locked ^ 16 }
+    } else { d.keys.retain { k => k != key } }
+    let mods = depressed(d.keys)
+    let .Some(id) = d.keyboard else { return }
+    let serial = host.next_serial()
+    for k in d.keyboards {
+        if k.client == id.client && host.alive(k) {
+            remember(mut d.clip,k,serial)
+            wlserver.wl_keyboard_event_key_send(mut host,k,serial,now_ms(),key,if down { .Entry_pressed } else { .Entry_released })?
+            if previous != mods || locks != d.locked {
+                wlserver.wl_keyboard_event_modifiers_send(mut host,k,serial,mods,0,d.locked,0)?
+            }
+        }
+    }
+}
+
+priv fn seat_request(mut d: Desktop, mut host: wlserver.Server, seat: wlserver.Resource, req: wlserver.wl_seat_Request) needs { wlserver.Native } fails { wlserver.Error } {
+    match req {
+        .GetPointer { arg_id } => {
+            d.clip.inputs.push(Device { id: arg_id, seat })
+            d.pointers.push(arg_id)
+            if d.pointer is .Some(id) && node_for(d.scene(),id) is .Some(node) { pointer_enter(d,mut host,arg_id,node)? }
+        }
+        .GetKeyboard { arg_id } => {
+            if !host.alive(arg_id) { return }
+            let map = std.bytes.of_str(KEYMAP)
+            map.push(0)
+            let fd = host.memory_file(map)?
+            defer { let _ = try host.close_fd(fd) }
+            wlserver.wl_keyboard_event_keymap_send(mut host,arg_id,.Entry_xkb_v1,fd,map.len().to_u32())?
+            if arg_id.version >= 4 { wlserver.wl_keyboard_event_repeat_info_send(mut host,arg_id,0,0)? }
+            d.clip.inputs.push(Device { id: arg_id, seat })
+            d.keyboards.push(arg_id)
+            if d.keyboard is .Some(id) { keyboard_enter(mut d.clip,d.keys,d.locked,mut host,arg_id,id)? }
+        }
+        .GetTouch { .. } => fail .Unsupported
+        .Release => ()
+    }
+}
+
+priv fn track_focus(mut d: Desktop, mut host: wlserver.Server, nodes: Vec<Node>) needs { wlserver.Native } fails { wlserver.Error } {
+    let restore = d.switched && d.keyboard.is_none()
+    d.switched = false
+    let lost = d.keyboard is .Some(id) && (node_for(nodes,id).is_none() || !focusable(d,id))
+    if restore || lost {
+        let next: Option<wlserver.Resource> = .None
+        if d.policy.focus_on_map {
+            for node in nodes { if node.role == .Toplevel { next = .Some(node.surface) } }
+        }
+        d.focus(mut host,next)?
+    }
+    update_pointer(mut d,mut host,false)?
+}

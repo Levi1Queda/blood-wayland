@@ -1,0 +1,188 @@
+namespace wlnative
+
+pub const SERVER_ID_START: u32 = 4278190080
+pub const ID_LIMIT: u32 = 4096
+pub const GLOBAL_LIMIT: u64 = 1024
+
+@derive(Eq, Show)
+pub struct Global { pub id: u32, pub name: str, pub version: u32 }
+
+priv struct Announcement { registry: Object, global: Global }
+
+priv struct Objects {
+    role: Role
+    display: Object
+    types: Protocol
+    recent: Option<Object> = .None
+    live: Map<u32,Object> = Map.new()
+    pending: Set<u32> = Set.new()
+    globals: Vec<Announcement> = []
+    // For server-side checks, track the last byte of each queued delete_id.
+    // Keys are bounded by the size of the client namespace.
+    release_at: Map<u32,u64> = Map.new()
+    sent: u64 = 0
+    generation: u64 = 2
+    next_client: u32 = 2
+    next_server: u32 = SERVER_ID_START
+    reusable: Vec<u32> = []
+}
+
+priv fn initialize(role: Role, owner: Owner) -> Objects fails { Error } {
+    let types = protocol()?
+    let schema = types.names.get("wl_display") catch { _ => { fail .Unsupported } }
+    let display = Object { id: 1, version: 1, owner, generation: 1, schema }
+    let state = Objects { role, display, types }
+    state.live.insert(1,display)
+    move state
+}
+
+pub fn Connection.display(c: Connection) -> Object { c.state.display }
+
+/// A snapshot remains identifiable even after destruction.
+pub fn Connection.interface_name(c: Connection, obj: Object) -> str fails { Error } {
+    if obj.owner != c.state.display.owner { fail .Closed }
+    c.state.types.schemas[obj.schema].name.clone()
+}
+
+@inline
+priv fn checked(state: Objects, obj: Object) fails { Error } {
+    if state.recent == .Some(obj) { return }
+    if state.live.lookup(obj.id) != .Some(obj) || state.pending.contains(obj.id) { fail .Closed }
+}
+
+pub fn Connection.alive(c: Connection, obj: Object) -> bool {
+    !c.failed && !c.terminal && (try checked(c.state,obj)).is_ok()
+}
+
+pub fn Connection.globals(c: Connection, registry: Object) -> Vec<Global> fails { Error } {
+    checked(c.state,registry)?
+    if c.state.types.schemas[registry.schema].name != "wl_registry" { fail .Argument }
+    let result: Vec<Global> = []
+    for a in c.state.globals {
+        if a.registry == registry { result.push(a.global.clone()) }
+    }
+    move result
+}
+
+priv fn announced(state: Objects, registry: Object, id: u32) -> Option<u64> {
+    for i in 0..state.globals.len() {
+        let a = state.globals[i]
+        if a.registry == registry && a.global.id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Select the highest version shared by the advertisement, XML and caller.
+pub fn Connection.bind(mut c: Connection, registry: Object, id: u32, name: str, ceiling: u32) -> Object needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    checked(c.state,registry)?
+    let .Some(i) = announced(c.state,registry,id) else { fail .Argument }
+    let g = c.state.globals[i].global
+    if g.name != name || !(c.state.role is .Client) { fail .Argument }
+    let schema = c.state.types.names.get(name) catch { _ => { fail .Unsupported } }
+    let version = std.num.min(ceiling,std.num.min(g.version,c.state.types.schemas[schema].version))
+    c.construct(registry,wl_registry_request_bind_opcode,[.Uint(id),.Text(name.clone()),.Uint(version)])?
+}
+
+priv fn candidate(state: Objects) -> u32 {
+    if !state.reusable.is_empty() { return state.reusable[state.reusable.len()-1] }
+    if state.role is .Client { state.next_client } else { state.next_server }
+}
+
+// Never allocate from an unchecked peer index. Both namespaces grow by one
+// or fill a hole. A client hole becomes reusable only after delete_id.
+priv fn child(state: Objects, parent: Object, field: Field, id: u32, args: [Value], request: bool) -> Object fails { Error } {
+    if state.live.contains(id) { fail .Argument }
+    if request {
+        if id < 2 || id > state.next_client { fail .Argument }
+        if id-2 >= ID_LIMIT { fail .Limit }
+        if state.role is .Server && (state.release_at.get(id) ?? 0u64) > state.sent { fail .Argument }
+    } else {
+        if id < SERVER_ID_START || id > state.next_server { fail .Argument }
+        if id-SERVER_ID_START >= ID_LIMIT { fail .Limit }
+    }
+    let version = parent.version
+    let schema = match field.target {
+        .Some(index) => index
+        .None => {
+            if args.len() != 3 { fail .Argument }
+            let .Uint(global_id) = args[0] else { fail .Argument }
+            let .Text(name) = args[1] else { fail .Argument }
+            let .Uint(v) = args[2] else { fail .Argument }
+            let .Some(i) = announced(state,parent,global_id) else { fail .Argument }
+            let global = state.globals[i].global
+            if global.name != name { fail .Argument }
+            let index = state.types.names.get(name) catch { _ => { fail .Unsupported } }
+            if v == 0 || v > global.version || v > state.types.schemas[index].version { fail .Version }
+            version = v
+            index
+        }
+    }
+    version = std.num.min(version,state.types.schemas[schema].version)
+    Object { id, schema, version, owner: parent.owner, generation: state.generation }
+}
+
+priv fn register(mut state: Objects, obj: Object, outgoing: bool) {
+    if obj.id == state.next_client { state.next_client += 1 }
+    else if obj.id == state.next_server { state.next_server += 1 }
+    else if outgoing { let _ = state.reusable.pop() ?? 0u32 }
+    state.generation += 1
+    state.live.insert(obj.id,obj)
+    state.recent = .Some(obj)
+}
+
+priv fn retire(mut state: Objects, target: Object, mut tx: std.bytes.Bytes, incoming: bool) {
+    if state.recent == .Some(target) { state.recent = .None }
+    if target.id < SERVER_ID_START && state.role is .Client {
+        // Events already in flight can refer to a locally destroyed object
+        // until delete_id. An incoming terminal event ends even that grace.
+        if incoming { let _ = state.live.remove(target.id) }
+        let _ = state.pending.insert(target.id)
+        return
+    }
+    let _ = state.live.remove(target.id)
+    if state.role is .Server {
+        if target.id >= SERVER_ID_START {
+            state.reusable.push(target.id)
+        } else {
+            tx.push_u32_le(1)
+            tx.push_u32_le((12u32 << 16) | wl_display_event_delete_id_opcode)
+            tx.push_u32_le(target.id)
+            state.release_at.insert(target.id,state.sent+tx.len())
+        }
+    }
+}
+
+// Common validation for the two directions. Publish changes only once a
+// complete message has been decoded or space and descriptor copies secured.
+priv fn core_event(mut state: Objects, target: Object, opcode: u32, args: [Value]) -> bool fails { Error } {
+    if target == state.display {
+        if opcode == wl_display_event_error_opcode { return true }
+        if state.role is .Server { fail .Argument }
+        let .Uint(id) = args[0] else { fail .Argument }
+        if !state.pending.contains(id) { fail .Argument }
+        let _ = state.pending.remove(id)
+        let _ = state.live.remove(id)
+        state.reusable.push(id)
+    } else if state.types.schemas[target.schema].name == "wl_registry" {
+        let .Uint(id) = args[0] else { fail .Argument }
+        let existing = announced(state,target,id)
+        if opcode == wl_registry_event_global_remove_opcode {
+            if existing.is_none() { fail .Argument }
+            state.globals.retain { a => a.registry != target || a.global.id != id }
+        } else {
+            if existing.is_some() || id == 0 { fail .Argument }
+            if state.globals.len() >= GLOBAL_LIMIT { fail .Limit }
+            let .Text(name) = args[1] else { fail .Argument }
+            let .Uint(version) = args[2] else { fail .Argument }
+            if version == 0 || name.is_empty() || name.len() > 255 { fail .Argument }
+            if state.role is .Server {
+                let index = state.types.names.get(name) catch { _ => { fail .Unsupported } }
+                if version > state.types.schemas[index].version { fail .Version }
+            }
+            let global = Global { id, name: name.clone(), version }
+            state.globals.push(Announcement { registry: target, global })
+        }
+    }
+    false
+}

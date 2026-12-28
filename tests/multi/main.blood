@@ -200,6 +200,8 @@ pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.s
         managed_pools()?
         swapchain()?
         trace_messages()?
+        budgets()?
+        stream_pressure()?
         viewport()?
         reconnect()?
         server_extensions()?

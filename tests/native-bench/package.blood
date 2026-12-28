@@ -1,0 +1,5 @@
+Package {
+    name: "wirebench"
+    entry: "wirebench.main"
+    deps: [Dep { name: "wlnative", allow_ffi: true }]
+}

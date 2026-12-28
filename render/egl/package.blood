@@ -1,0 +1,26 @@
+Package {
+    name: "wlegl"
+    version: "0.1.4"
+    ffi: Ffi {
+        symbols: [
+            "eglGetPlatformDisplay", "eglInitialize", "eglTerminate", "eglBindAPI",
+            "eglQueryString", "eglChooseConfig", "eglCreateContext", "eglDestroyContext",
+            "eglCreatePbufferSurface", "eglDestroySurface", "eglMakeCurrent",
+            "eglGetCurrentContext", "glGetString", "glGetError", "glCreateShader",
+            "glShaderSource", "glCompileShader", "glGetShaderiv", "glGetShaderInfoLog",
+            "glDeleteShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation",
+            "glLinkProgram", "glGetProgramiv", "glGetProgramInfoLog", "glDeleteProgram",
+            "glUseProgram", "glGetUniformLocation", "glUniform4f", "glGenBuffers",
+            "glBindBuffer", "glBufferData", "glDeleteBuffers", "glEnableVertexAttribArray",
+            "glVertexAttribPointer", "glEnable", "glViewport", "glClear", "glDrawArrays",
+            "glReadPixels", "strlen", "memcpy",
+            "eglGetProcAddress", "eglCreateImage", "eglDestroyImage", "glGenTextures",
+            "glDeleteTextures", "glBindTexture", "glTexParameteri", "glCopyTexImage2D",
+            "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer",
+            "glFramebufferTexture2D", "glCheckFramebufferStatus", "glFinish", "close",
+            "glFlush", "eglCreateSync", "eglDestroySync", "eglClientWaitSync",
+            "fcntl", "@indirect"
+        ]
+        linux: Link { libs: ["EGL", "GLESv2"] }
+    }
+}

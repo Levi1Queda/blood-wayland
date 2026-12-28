@@ -1,0 +1,64 @@
+namespace cube
+
+// A small software path for the same six rotating faces. Convex geometry
+// needs only back-face culling. Fill each visible quadrilateral by scanline.
+@derive(Copy)
+priv struct Point { x: f32, y: f32 }
+
+priv fn project(size: wlwindow.Size, angle: f32, pitch: f32, f: u64, u: f32, v: f32) -> Point {
+    let (x,y,z) = face(f,u,v)
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    let a = std.f32.cos(pitch)
+    let b = std.f32.sin(pitch)
+    let depth = z*c-x*s
+    let scale = std.num.min(size.width,size.height).to_f32()
+    let factor = scale*1.04/(5.65-depth*a-y*b)
+    Point { x: size.width.to_f32()*0.5+(x*c+z*s)*factor,
+        y: size.height.to_f32()*0.5-(y*a-depth*b)*factor-scale*(0.082+0.012*std.f32.sin(2.0*angle)) }
+}
+
+priv fn quad(mut image: wlrender.Canvas, points: [Point; 4], color: u32) {
+    let (a,b,c) = (points[0],points[1],points[2])
+    if (b.x-a.x)*(c.y-a.y) >= (b.y-a.y)*(c.x-a.x) { return }
+    for row in 0..image.height() {
+        let y = row.to_f32()+0.5
+        let left = image.width().to_f32()
+        let right: f32 = 0.0
+        for i in 0..4 {
+            let p = points[i]
+            let q = points[(i+1)%4]
+            if (p.y <= y) == (q.y <= y) { continue }
+            let x = p.x+(q.x-p.x)*(y-p.y)/(q.y-p.y)
+            left = std.num.min(left,x)
+            right = std.num.max(right,x)
+        }
+        if left < right { image.fill(left.to_i32(),row,(right-left).to_i32()+1,1,color) }
+    }
+}
+
+priv fn fill_face(mut canvas: wlrender.Canvas, size: wlwindow.Size, pose: Pose, f: u64, k: f32, color: u32) {
+    let corners: [Point; 4] = [
+        project(size,pose.angle,pose.pitch,f,-k,-k),project(size,pose.angle,pose.pitch,f,k,-k),
+        project(size,pose.angle,pose.pitch,f,k,k),project(size,pose.angle,pose.pitch,f,-k,k)
+    ]
+    quad(mut canvas,corners,color)
+}
+
+priv fn software(size: wlwindow.Size, pose: Pose) -> wlrender.Canvas fails { wlrender.Error } {
+    let canvas = wlrender.Canvas.new(size.width,size.height)?
+    canvas.clear(0xff110e1b)
+    let colors: [u32; 6] = [0xffb30e2c,0xfff2203e,0xff660920,0xff910723,0xfffe3c42,0xff4e0c18]
+    for f in 0..6 {
+        fill_face(mut canvas,size,pose,f,1.0,0xffff766d)
+        fill_face(mut canvas,size,pose,f,0.97,0xff380817)
+        fill_face(mut canvas,size,pose,f,0.91,colors[f])
+    }
+    move canvas
+}
+
+test "the software fallback covers the center and keeps a dark margin" {
+    let image = software(wlwindow.Size { width: 161, height: 133 },Pose {})?
+    assert std.bytes.load_u32_le(image.bytes(),0) == 0xff110e1b
+    assert std.bytes.load_u32_le(image.bytes(),(66*161+80)*4) != 0xff110e1b
+}

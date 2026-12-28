@@ -1,6 +1,6 @@
 namespace scan
 
-pub struct Invalid { pub offset: u64, pub reason: str }
+pub struct Invalid { pub offset: u64, pub reason: str, pub source: u64 = 0 }
 
 priv struct Tag {
     name: str
@@ -8,6 +8,8 @@ priv struct Tag {
     close: bool
     empty: bool
     attrs: Map<str,str>
+    description: str = ""
+    described: bool = false
 }
 
 priv fn space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
@@ -25,6 +27,20 @@ priv fn token(s: str, mut i: u64) -> str fails { Invalid } {
 }
 priv fn starts(s: str, i: u64, text: str) -> bool {
     i <= s.len() && s[i..s.len()].starts_with(text)
+}
+priv fn allowed(element: str, key: str) -> bool {
+    match key {
+        "name" => element != "description" && element != "copyright"
+        "version" | "frozen" => element == "interface"
+        "type" => element == "arg" || element == "request" || element == "event"
+        "since" => element == "enum" || element == "entry" || element == "request" || element == "event"
+        "deprecated-since" => element == "entry" || element == "request" || element == "event"
+        "bitfield" => element == "enum"
+        "value" => element == "entry"
+        "summary" => element == "description" || element == "entry" || element == "arg"
+        "interface" | "enum" | "allow-null" => element == "arg"
+        _ => false
+    }
 }
 priv fn tag(s: str, mut i: u64) -> Tag fails { Invalid } {
     let at = i
@@ -44,8 +60,11 @@ priv fn tag(s: str, mut i: u64) -> Tag fails { Invalid } {
             return Tag { name, at, close, empty, attrs }
         }
         if close || before == i { fail bad }
+        let key_at = i
         let key = token(s,mut i)?
-        if attrs.contains(key) { fail bad }
+        if attrs.contains(key) || !allowed(name,key) {
+            fail Invalid { offset: key_at, reason: "duplicate or unknown attribute $key on <$name>" }
+        }
         skip(s,mut i)
         if !starts(s,i,"=") { fail bad }
         i += 1
@@ -60,7 +79,9 @@ priv fn tag(s: str, mut i: u64) -> Tag fails { Invalid } {
             i += 1
         }
         if i == s.len() { fail bad }
-        attrs.insert(move key,s[a..i].clone())
+        let value = ""
+        decode_text(s[a..i].clone(),a,mut value)?
+        attrs.insert(move key,move value)
         i += 1
     }
 }
@@ -76,7 +97,11 @@ priv fn ident(t: Tag, key: str) -> str fails { Invalid } {
     v
 }
 priv fn number(t: Tag, key: str, fallback: u64) -> u64 fails { Invalid } {
-    let v = if t.attrs.contains(key) { std.num.parse_u64(attr(t,key)) ?? 0 } else { fallback }
+    let raw = attr(t,key)
+    for b in raw.chars() {
+        if b < 48 || b > 57 { fail Invalid { offset: t.at, reason: "invalid $key" } }
+    }
+    let v = if t.attrs.contains(key) { std.num.parse_u64(raw) ?? 0 } else { fallback }
     if v == 0 || v > 2147483647 { fail Invalid { offset: t.at, reason: "invalid $key" } }
     v
 }
@@ -94,13 +119,13 @@ priv fn child(p: str, n: str) -> bool {
 
 // Resolve character references once, before joining text and literal CDATA.
 // XML declarations and DTD-defined entities never supply replacements.
-priv fn notice_text(text: str, at: u64, mut out: str) fails { Invalid } {
+priv fn decode_text(text: str, at: u64, mut out: str) fails { Invalid } {
     let pos: u64 = 0
     while pos < text.len() {
         let i = text.find_from("&",pos) ?? text.len()
         if i == text.len() { break }
         out.push(text[pos..i])
-        let bad = Invalid { offset: at+i, reason: "invalid copyright character reference" }
+        let bad = Invalid { offset: at+i, reason: "invalid XML character reference" }
         let end = text.find_from(";",i+1) catch { _ => { fail bad } }
         let name = text[i+1..end].clone()
         match name {
@@ -131,12 +156,21 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
     let start_pos: u64 = if s.len() >= 3 && s.byte(0) == 239 && s.byte(1) == 187 && s.byte(2) == 191 { 3 } else { 0 }
     let i: u64 = start_pos
     let root = false
+    let notice = false
+    let description = ""
+    let owner: u64 = 0
+    for j in 0..s.len() {
+        let c = s.byte(j)
+        if c < 32 && !space(c) { fail Invalid { offset: j, reason: "invalid XML control character" } }
+    }
     while i < s.len() {
         let parent = if stack.is_empty() { "" } else { stack[stack.len()-1].clone() }
         if s.byte(i) != 60 {
             let start = i
             i = std.bytes.find_byte(s,start,s.len(),60)
-            if parent == "copyright" { notice_text(s[start..i].clone(),start,mut license)? }
+            if s[start..i].contains("]]>") { fail Invalid { offset: start, reason: "unexpected CDATA terminator" } }
+            if parent == "copyright" { decode_text(s[start..i].clone(),start,mut license)? }
+            else if parent == "description" { decode_text(s[start..i].clone(),start,mut description)? }
             else if parent != "description" && !s[start..i].trim().is_empty() {
                 fail Invalid { offset: start, reason: "unexpected text" }
             }
@@ -145,6 +179,7 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
         if (parent == "description" || parent == "copyright") && starts(s,i,"<![CDATA[") {
             let end = s.find_from("]]>",i+9) catch { _ => { fail Invalid { offset: i, reason: "unterminated CDATA" } } }
             if parent == "copyright" { license.push(s[i+9..end]) }
+            else { description.push(s[i+9..end]) }
             i = end+3
             continue
         }
@@ -153,12 +188,14 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
         if comment || declaration {
             let end = if comment { "-->" } else { "?>" }
             let pos = s.find_from(end,i+4) catch { _ => { fail Invalid { offset: i, reason: "unterminated XML block" } } }
+            if comment && s[i+4..pos].contains("--") { fail Invalid { offset: i, reason: "invalid XML comment" } }
             i = pos + end.len()
             continue
         }
         let t = tag(s,mut i)?
         if t.close {
             if parent != t.name { fail Invalid { offset: t.at, reason: "unmatched closing ${t.name}" } }
+            if t.name == "description" { out[owner].description = description.trim() }
             let _ = stack.pop() ?? ""
         } else {
             if !child(parent,t.name) || (parent == "" && root) {
@@ -166,9 +203,22 @@ priv fn tags(s: str, mut license: str) -> Vec<Tag> fails { Invalid } {
             }
             root = true
             if !t.empty { stack.push(t.name.clone()) }
-            // Validate descriptions on the stack but keep the argument and
-            // enum entry runs contiguous for the emitter.
-            if t.name != "description" { out.push(move t) }
+            // Keep descriptions on their owner so args and entries stay contiguous.
+            if t.name == "copyright" {
+                if notice || out.len() != 1 || out[0].described {
+                    fail Invalid { offset: t.at, reason: "misplaced copyright" }
+                }
+                notice = true
+            } else if t.name == "description" {
+                owner = out.len()-1
+                if out[owner].name != parent || out[owner].described {
+                    fail Invalid { offset: t.at, reason: "misplaced description" }
+                }
+                out[owner].described = true
+                description = attr(t,"summary").trim()
+                if t.empty { out[owner].description = description.clone() }
+                else if !description.is_empty() { description.push("\n") }
+            } else { out.push(move t) }
         }
     }
     if !root || !stack.is_empty() { fail Invalid { offset: i, reason: "missing or incomplete protocol" } }

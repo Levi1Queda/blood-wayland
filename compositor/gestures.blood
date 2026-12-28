@@ -1,0 +1,71 @@
+namespace wlcompositor
+
+@derive(Copy, Eq, Show)
+pub enum Gesture { Swipe, Pinch, Hold }
+
+priv struct Subscription {
+    pointer: wlserver.Resource
+    id: wlserver.Resource
+    kind: Gesture
+    active: bool = false
+}
+
+priv fn subscribe(mut d: Desktop, h: wlserver.Server, event: wlserver.Event) fails { wlserver.Error } {
+    let .Some(req) = wlserver.zwp_pointer_gestures_v1_decode_request(h,event)? else { fail .Protocol }
+    let (pointer,id,kind) = match req {
+        .GetSwipeGesture { arg_id, arg_pointer } => (arg_pointer,arg_id,Gesture.Swipe)
+        .GetHoldGesture { arg_id, arg_pointer } => (arg_pointer,arg_id,Gesture.Hold)
+        .GetPinchGesture { arg_id, arg_pointer } => (arg_pointer,arg_id,Gesture.Pinch)
+        .Release => return
+    }
+    if !d.pointers.contains(pointer) { fail .Protocol }
+    d.subscriptions.push(Subscription { pointer, id, kind })
+}
+
+/// Only objects present at begin receive the sequence. Losing pointer
+/// focus cancels it before leave. Each action uses a fresh local serial.
+pub fn Desktop.gesture_begin(mut d: Desktop, mut h: wlserver.Server, kind: Gesture, fingers: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    if fingers == 0 { fail .Argument }
+    d.gesture_end(mut h,true)?
+    let .Some(surface) = d.pointer else { return }
+    if !h.alive(surface) { return }
+    let serial = h.next_serial()
+    let time = now_ms()
+    for s in mut d.subscriptions {
+        if s.kind != kind || surface.client != s.id.client || !h.alive(s.id) || !h.alive(s.pointer) { continue }
+        match kind {
+            .Swipe => wlserver.zwp_pointer_gesture_swipe_v1_event_begin_send(mut h,s.id,serial,time,surface,fingers)?
+            .Pinch => wlserver.zwp_pointer_gesture_pinch_v1_event_begin_send(mut h,s.id,serial,time,surface,fingers)?
+            .Hold => wlserver.zwp_pointer_gesture_hold_v1_event_begin_send(mut h,s.id,serial,time,surface,fingers)?
+        }
+        s.active = true
+    }
+}
+
+/// Signed 24.8 movement, absolute scale and incremental rotation.
+pub fn Desktop.gesture_update(d: Desktop, mut h: wlserver.Server, kind: Gesture, dx: i32, dy: i32, scale: i32 = 256, rotation: i32 = 0) needs { wlserver.Native } fails { wlserver.Error } {
+    if kind == .Hold || scale <= 0 { fail .Argument }
+    let time = now_ms()
+    for s in d.subscriptions {
+        if !s.active || s.kind != kind || !h.alive(s.id) { continue }
+        if kind == .Swipe { wlserver.zwp_pointer_gesture_swipe_v1_event_update_send(mut h,s.id,time,dx,dy)? }
+        else { wlserver.zwp_pointer_gesture_pinch_v1_event_update_send(mut h,s.id,time,dx,dy,scale,rotation)? }
+    }
+}
+
+pub fn Desktop.gesture_end(mut d: Desktop, mut h: wlserver.Server, cancelled: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    if !d.subscriptions.any({ s => s.active }) { return }
+    let serial = h.next_serial()
+    let time = now_ms()
+    let flag: i32 = if cancelled { 1 } else { 0 }
+    for s in mut d.subscriptions {
+        if !s.active { continue }
+        s.active = false
+        if !h.alive(s.id) { continue }
+        match s.kind {
+            .Swipe => wlserver.zwp_pointer_gesture_swipe_v1_event_end_send(mut h,s.id,serial,time,flag)?
+            .Pinch => wlserver.zwp_pointer_gesture_pinch_v1_event_end_send(mut h,s.id,serial,time,flag)?
+            .Hold => wlserver.zwp_pointer_gesture_hold_v1_event_end_send(mut h,s.id,serial,time,flag)?
+        }
+    }
+}

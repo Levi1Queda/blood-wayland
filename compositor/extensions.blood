@@ -1,0 +1,128 @@
+namespace wlcompositor
+
+pub fn Desktop.tag(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error } {
+    d.surfaces[index_of(d,id)?].tag.clone()
+}
+
+pub fn Desktop.description(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error } {
+    d.surfaces[index_of(d,id)?].description.clone()
+}
+
+/// Unparented dialogs have no effect. Input filtering belongs to the client.
+pub fn Desktop.dialog_parent(d: Desktop, id: wlserver.Resource) -> Option<wlserver.Resource> fails { wlserver.Error } {
+    let s = d.surfaces[index_of(d,id)?]
+    if s.dialog.is_some() { s.parent } else { .None }
+}
+
+pub fn Desktop.modal(d: Desktop, id: wlserver.Resource) -> bool fails { wlserver.Error } {
+    d.dialog_parent(id)?.is_some() && d.surfaces[index_of(d,id)?].modal
+}
+
+priv fn desktop_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.xdg_toplevel_tag_manager_v1_decode_request(host,e)? is .Some(req) {
+        match req {
+            .SetToplevelTag { arg_toplevel, arg_tag } => {
+                let i = role_index(d,arg_toplevel)?
+                d.surfaces[i].tag = arg_tag.clone()
+            }
+            .SetToplevelDescription { arg_toplevel, arg_description } => {
+                let i = role_index(d,arg_toplevel)?
+                d.surfaces[i].description = arg_description.clone()
+            }
+            .Destroy => ()
+        }
+    } else if wlserver.xdg_wm_dialog_v1_decode_request(host,e)? is .Some(.GetXdgDialog { arg_id, arg_toplevel }) {
+        let i = role_index(d,arg_toplevel)?
+        if d.surfaces[i].dialog.is_some() {
+            if host.alive(id) { host.post_error(id,0,"xdg_toplevel already has a dialog")? }
+            fail .Protocol
+        }
+        d.surfaces[i].dialog = .Some(arg_id)
+    } else if wlserver.xdg_dialog_v1_decode_request(host,e)? is .Some(req) {
+        for s in mut d.surfaces {
+            if s.dialog == .Some(id) { s.modal = req is .SetModal }
+        }
+    } else if wlserver.ext_foreign_toplevel_list_v1_decode_request(host,e)? is .Some(.Stop) {
+        if host.alive(id) && d.lists.any({ l => l.id == id }) {
+            wlserver.ext_foreign_toplevel_list_v1_event_finished_send(mut host,id)?
+        }
+        d.lists.retain { l => l.id != id }
+    } else if wlserver.ext_workspace_handle_v1_decode_request(host,e)? is .Some(.Activate) {
+        for m in mut d.managers {
+            for w in m.spaces { if w.id == id { m.pending = .Some(w.number) } }
+        }
+    } else if wlserver.ext_workspace_manager_v1_decode_request(host,e)? is .Some(req) {
+        match req {
+            .Commit => {
+                let next: Option<u32> = .None
+                for m in mut d.managers {
+                    if m.id == id {
+                        next = m.pending
+                        m.pending = .None
+                    }
+                }
+                if next is .Some(number) { d.switch_to(number) }
+            }
+            .Stop => {
+                d.managers.retain { m => m.id != id }
+                if host.alive(id) { wlserver.ext_workspace_manager_v1_event_finished_send(mut host,id)? }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Space { id: wlserver.Resource, number: u32 }
+
+priv struct Manager {
+    id: wlserver.Resource
+    group: wlserver.Resource
+    active: u32
+    pending: Option<u32> = .None
+    spaces: Vec<Space> = []
+}
+
+priv fn workspace_state(mut host: wlserver.Server, id: wlserver.Resource, active: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    wlserver.ext_workspace_handle_v1_event_state_send(mut host,id,if active { .Entry_active } else { .Unknown(0) })?
+}
+
+priv fn bind_manager(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    charge(mut d,id.client)?
+    let group = wlserver.ext_workspace_manager_v1_event_workspace_group_spawn(mut host,id)?
+    let m = Manager { id, group, active: d.active }
+    wlserver.ext_workspace_group_handle_v1_event_capabilities_send(mut host,group,.Unknown(0))?
+    for output in d.outputs {
+        if output.client == id.client && host.alive(output) {
+            wlserver.ext_workspace_group_handle_v1_event_output_enter_send(mut host,group,output)?
+        }
+    }
+    for number in 0..4u32 {
+        charge(mut d,id.client)?
+        let w = wlserver.ext_workspace_manager_v1_event_workspace_spawn(mut host,id)?
+        m.spaces.push(Space { id: w, number })
+        wlserver.ext_workspace_handle_v1_event_id_send(mut host,w,"blood-$number")?
+        wlserver.ext_workspace_handle_v1_event_name_send(mut host,w,"${number+1}")?
+        let coords: Vec<u8> = []
+        coords.push_u32_le(number)
+        wlserver.ext_workspace_handle_v1_event_coordinates_send(mut host,w,move coords)?
+        wlserver.ext_workspace_handle_v1_event_capabilities_send(mut host,w,.Entry_activate)?
+        workspace_state(mut host,w,number == d.active)?
+        wlserver.ext_workspace_group_handle_v1_event_workspace_enter_send(mut host,group,w)?
+    }
+    wlserver.ext_workspace_manager_v1_event_done_send(mut host,id)?
+    d.managers.push(move m)
+}
+
+priv fn sync_workspaces(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    let active = d.active
+    for m in mut d.managers {
+        if active == m.active || !host.alive(m.id) { continue }
+        for w in m.spaces {
+            if (w.number == active || w.number == m.active) && host.alive(w.id) {
+                workspace_state(mut host,w.id,w.number == active)?
+            }
+        }
+        m.active = active
+        wlserver.ext_workspace_manager_v1_event_done_send(mut host,m.id)?
+    }
+}

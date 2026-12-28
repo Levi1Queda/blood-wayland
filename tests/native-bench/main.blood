@@ -1,0 +1,121 @@
+namespace wirebench
+
+// Drain buffered requests before another poll or flush. This coalesces
+// replies without assuming how many requests the other endpoint issued.
+priv fn server() needs { wlnative.Native } fails { wlnative.Error } {
+    let s = wlnative.Connection.open_fd(std.os.from_raw(3),.Server)?
+    defer s.close()
+    let display = s.display()
+    let echo: Option<wlnative.Object> = .None
+    let registry: Option<wlnative.Object> = .None
+    let args: Vec<wlnative.Value> = []
+    let words: [u32; 1] = [0]
+    let text = std.bytes.Bytes.new()
+    let n: u32 = 0
+    loop {
+        if echo is .Some(target) {
+            match try s.take_packed(target,wlnative.demo_echo_v1_request_echo_opcode,mut words,mut text) {
+                .Ok(_) => {
+                    s.send_packed(target,wlnative.demo_echo_v1_event_reply_opcode,words,text)?
+                    n += 1
+                    continue
+                }
+                .Err(.WouldBlock) => ()
+                .Err(err) => fail err
+            }
+        }
+        let .Some((source,opcode)) = s.pending_into(mut args)? else {
+            if !s.refill(2000)? { fail .Transport }
+            continue
+        }
+        if echo == .Some(source) {
+            if opcode == wlnative.demo_echo_v1_request_destroy_opcode {
+                assert n == 9216
+                echo = .None
+            } else {
+                assert opcode == wlnative.demo_echo_v1_request_echo_opcode
+                s.send(source,wlnative.demo_echo_v1_event_reply_opcode,args)?
+                n += 1
+            }
+        } else if source == display {
+            let .New(id) = args[0] else { fail .Protocol }
+            if opcode == wlnative.wl_display_request_get_registry_opcode {
+                registry = .Some(id)
+                s.send(id,wlnative.wl_registry_event_global_opcode,[.Uint(1),.Text("demo_echo_v1"),.Uint(2)])?
+            } else {
+                assert opcode == wlnative.wl_display_request_sync_opcode
+                s.send(id,wlnative.wl_callback_event_done_opcode,[.Uint(1)])?
+                if n == 9216 && echo.is_none() { assert s.flush()?; return }
+            }
+        } else {
+            assert registry == .Some(source)
+            let .New(id) = args[3] else { fail .Protocol }
+            assert id.version == 2 && s.interface_name(id)? == "demo_echo_v1"
+            echo = .Some(id)
+        }
+    }
+}
+
+priv fn run(mut c: wlnative.Connection, proxy: wlnative.Object, batch: u32, count: u32, mut args: Vec<wlnative.Value>) needs { wlnative.Native } fails { wlnative.Error } {
+    let sent: u32 = 0
+    let received: u32 = 0
+    let words: [u32; 1] = [0]
+    let text = std.bytes.Bytes.new()
+    while sent < count {
+        for _ in 0..batch {
+            sent += 1
+            c.send_packed(proxy,wlnative.demo_echo_v1_request_echo_opcode,[sent],"wayland")?
+        }
+        while received < sent {
+            match try c.take_packed(proxy,wlnative.demo_echo_v1_event_reply_opcode,mut words,mut text) {
+                .Ok(_) => {
+                    received += 1
+                    assert words[0] == received && text.view_of().eq("wayland")
+                    continue
+                }
+                .Err(.WouldBlock) => ()
+                .Err(err) => fail err
+            }
+            let .Some((source,opcode)) = c.pending_into(mut args)? else {
+                if !c.refill(2000)? { fail .Transport }
+                continue
+            }
+            if source == c.display() && opcode == wlnative.wl_display_event_delete_id_opcode { continue }
+            received += 1
+            assert source == proxy && opcode == wlnative.demo_echo_v1_event_reply_opcode
+            assert args[0] == wlnative.Value.Uint(received) && args[1] == wlnative.Value.Text("wayland")
+        }
+    }
+}
+
+priv fn barrier(mut c: wlnative.Connection) needs { wlnative.Native } fails { wlnative.Error } {
+    let display = c.display()
+    let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    while c.alive(sync) { if c.dispatch(2000)?.is_none() { fail .Transport } }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, wlnative.Error } {
+    provide { wlnative.Native } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if mode == "--fd3" { server()?; return }
+        let batch = if mode == "32" { 32u32 } else { 1u32 }
+        let fd = std.num.parse_u64(std.sys.Env.var("WAYLAND_SOCKET") ?? "") ?? 0
+        assert fd >= 3
+        let c = wlnative.Connection.open_fd(std.os.from_raw(fd.to_i32()),.Client)?
+        defer c.close()
+        let display = c.display()
+        let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+        barrier(mut c)?
+        let globals = c.globals(registry)?
+        assert globals.len() == 1
+        let proxy = c.bind(registry,globals[0].id,"demo_echo_v1",2)?
+        let args: Vec<wlnative.Value> = []
+        run(mut c,proxy,batch,1024,mut args)?
+        let start = std.perf.now_ns()
+        run(mut c,proxy,batch,8192,mut args)?
+        let elapsed = std.perf.now_ns()-start
+        c.send(proxy,wlnative.demo_echo_v1_request_destroy_opcode,[])?
+        barrier(mut c)?
+        std.sys.Stdio.write_out("$elapsed\n")?
+    }
+}

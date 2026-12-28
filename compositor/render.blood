@@ -1,0 +1,74 @@
+namespace wlcompositor
+
+// Surface -> pre-transformed buffer. Apply the horizontal flip before rotation.
+priv fn sample(image: Image, scale: i32, transform: u32, x: i32, y: i32) -> u64 {
+    let w = image.width
+    let h = image.height
+    let sx = if transform >= 4 { (if transform%2 == 0 { w } else { h })-1-x*scale } else { x*scale }
+    let sy = y*scale
+    let (u,v) = match transform%4 {
+        0 => (sx,sy)
+        1 => (sy,h-1-sx)
+        2 => (w-1-sx,h-1-sy)
+        _ => (w-1-sy,sx)
+    }
+    (v.to_u64()*w.to_u64()+u.to_u64())*4
+}
+
+priv fn blend(src: u8, dst: u8, alpha: u8) -> u8 {
+    let combined = src.to_u32()+(dst.to_u32()*(255-alpha.to_u32())+127)/255
+    std.num.min(combined,255u32).to_u8()
+}
+
+priv fn paint(image: Image, state: State, area: Rect, damage: Rect, stride: u64, mut dst: [u8]) {
+    let clip = clipped(area,damage)
+    if clip.empty() { return }
+    for y in clip.y..clip.y+clip.height {
+        let offset = y.to_u64()*stride+clip.x.to_u64()*4
+        for x in clip.x..clip.x+clip.width {
+            let k = sample(image,state.scale,state.transform,x-area.x,y-area.y)
+            let a = image.pixels[k+3]
+            if image.opaque || a == 255 {
+                dst[offset] = image.pixels[k]
+                dst[offset+1] = image.pixels[k+1]
+                dst[offset+2] = image.pixels[k+2]
+            } else if a != 0 {
+                dst[offset] = blend(image.pixels[k],dst[offset],a)
+                dst[offset+1] = blend(image.pixels[k+1],dst[offset+1],a)
+                dst[offset+2] = blend(image.pixels[k+2],dst[offset+2],a)
+            }
+            offset += 4
+        }
+    }
+}
+
+/// Reuse the same packed BGRA vector between frames. Invalidate after replacing it.
+pub fn Desktop.render(mut d: Desktop, mut pixels: Vec<u8>) -> Rect {
+    let stride = d.config.width.to_u64()*4
+    let size = stride*d.config.height.to_u64()
+    if pixels.len() != size {
+        pixels = Vec.zeroed_u8(size)
+        d.invalidate()
+    }
+    let nodes = d.scene()
+    let dirty = changes(d,nodes)
+    let color = d.policy.background
+    for y in dirty.y..dirty.y+dirty.height {
+        let offset = y.to_u64()*stride+dirty.x.to_u64()*4
+        for _ in 0..dirty.width {
+            pixels[offset] = (color & 255).to_u8()
+            pixels[offset+1] = ((color >> 8) & 255).to_u8()
+            pixels[offset+2] = ((color >> 16) & 255).to_u8()
+            pixels[offset+3] = 255
+            offset += 4
+        }
+    }
+    for node in nodes {
+        let .Ok(i) = try index_of(d,node.surface) else { continue }
+        paint(d.surfaces[i].image,d.surfaces[i].state,node.area,dirty,stride,mut pixels)
+        d.surfaces[i].damage = Rect {}
+    }
+    d.last = move nodes
+    d.dirty = Rect {}
+    dirty
+}

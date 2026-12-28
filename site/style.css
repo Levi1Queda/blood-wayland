@@ -63,3 +63,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .echo thead{color:var(--ink-2);background:var(--surface)}
 .echo th:first-child{text-align:left}
 .echo tbody tr:hover{background:var(--surface-hi)}
+
+.stage{margin:1.6rem 0 0;border:1px solid var(--rule);background:var(--surface)}
+.stage img,.gallery{display:block;width:100%;height:auto}
+.gallery{margin:0 0 1rem;border:1px solid var(--rule)}
+.stage figcaption{display:flex;gap:.6rem;flex-wrap:wrap;justify-content:space-between;padding:.65rem 1rem;font-size:.8rem;color:var(--ink-2)}
+h1{font-size:clamp(2rem,6vw,3.2rem);letter-spacing:-.05em;line-height:1.1;margin:1.2rem 0}
+body{overflow-wrap:anywhere}
+.card{min-width:0}
+@media(max-width:520px){.actions .btn{flex:1 0 auto;text-align:center}.stage figcaption{padding:.6rem}.lead{font-size:.95rem}}

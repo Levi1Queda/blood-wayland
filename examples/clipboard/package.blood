@@ -1,0 +1,10 @@
+Package {
+    name: "clipboard"
+    entry: "clipboard.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlrender" }
+        Dep { name: "wlinput" }
+    ]
+}

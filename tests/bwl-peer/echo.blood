@@ -1,0 +1,178 @@
+namespace bwl
+
+// Single trusted socketpair from tests/bench/peer.c. Only the echo and
+// destroy requests from tests/echo.xml are needed for this workload.
+@derive(Copy)
+priv struct EchoSession {
+    registry: u32 = 0
+    proxy: u32 = 0
+    replies: u32 = 0
+    destroyed: bool = false
+}
+
+priv fn EchoSession.dispatch(mut s: EchoSession, data: [u8], mut w: WireWriter) fails { WireError } {
+    let r = WireReader.begin(data, 0, 0)?
+    let id = r.header.object_id
+    let op = r.header.opcode
+    if id == 1 {
+        match bwl.proto.wayland.decode_wl_display_request(op, mut r, data, [])? {
+            .Some(.GetRegistry { registry }) => {
+                assert s.registry == 0
+                s.registry = registry
+                bwl.proto.wayland.encode_wl_registry_global(mut w, registry, 1, "demo_echo_v1", 2)?
+            }
+            .Some(.Sync { callback }) => {
+                bwl.proto.wayland.encode_wl_callback_done(mut w, callback, 0)?
+                bwl.proto.wayland.encode_wl_display_delete_id(mut w, 1, callback)?
+            }
+            .None => fail .UnexpectedEof
+        }
+    } else if id == s.registry {
+        let .Some(.Bind { name, id: obj }) = bwl.proto.wayland.decode_wl_registry_request(op, mut r, data, [])? else {
+            fail .UnexpectedEof
+        }
+        assert name == 1 && obj.interface == "demo_echo_v1" && obj.version == 2 && s.proxy == 0
+        s.proxy = obj.id
+    } else {
+        assert id == s.proxy && id != 0 && !s.destroyed
+        if op == 0 {
+            let serial = r.read_u32(data)?
+            let value = r.read_str(data)?
+            r.finish()?
+            w.begin_msg(id, 0)
+            w.put_u32(serial)
+            w.put_str(value)?
+            w.finish_msg()?
+            s.replies += 1
+        } else {
+            assert op == 1 && s.replies == 1024 + 8192
+            r.finish()?
+            s.destroyed = true
+            bwl.proto.wayland.encode_wl_display_delete_id(mut w, 1, id)?
+        }
+    }
+}
+
+// The launcher supplies blocking sockets and enforces a process deadline.
+priv fn receive_echo(mut conn: ConnBuf, fd: i32) -> bool needs { SocketIo } fails { std.sys.IoError } {
+    let buf: [u8; 4096] = [0; 4096]
+    let fds: [i32; 64] = [-1; 64]
+    match SocketIo.recv_scm(fd, mut buf, mut fds)? {
+        .Data { bytes, fds: count } => {
+            assert count == 0
+            conn.push_rx(buf[..bytes], [])
+            true
+        }
+        .Eof => false
+        .WouldBlock => fail std.sys.io_of(std.os.EAGAIN, "")
+    }
+}
+
+priv fn send_echo(mut conn: ConnBuf, fd: i32, mut w: WireWriter) needs { SocketIo } fails { std.sys.IoError } {
+    conn.queue_writer(mut w)
+    conn.flush(fd)?
+    assert !conn.has_pending_tx()
+}
+
+priv fn serve_echo() needs { SocketIo } fails { std.sys.IoError, WireError } {
+    let s = EchoSession {}
+    let conn = ConnBuf.new()
+    while receive_echo(mut conn, 3)? {
+        let w = WireWriter.new()
+        while conn.peek_frame()? is .Some(header) {
+            s.dispatch(conn.rx_bytes_view(), mut w)?
+            conn.consume_rx(header.size.to_u64(), 0)
+        }
+        if !w.bytes.is_empty() { send_echo(mut conn, 3, mut w)? }
+    }
+    assert s.destroyed && conn.rx_bytes_view().is_empty()
+}
+
+// This client uses display 1, registry 2, sync callbacks 3 and 5, echo 4.
+priv fn sync_echo(mut conn: ConnBuf, fd: i32, mut w: WireWriter, callback: u32) -> u32
+    needs { SocketIo } fails { std.sys.IoError, WireError } {
+    bwl.proto.wayland.encode_wl_display_sync(mut w, 1, callback)?
+    send_echo(mut conn, fd, mut w)?
+    let name: u32 = 0
+    let done = false
+    while receive_echo(mut conn, fd)? {
+        while conn.peek_frame()? is .Some(h) {
+            let data = conn.rx_bytes_view()
+            let r = WireReader.begin(data, 0, 0)?
+            let finished = false
+            if h.object_id == 2 {
+                let .Some(.Global { name: n, interface, version }) = bwl.proto.wayland.decode_wl_registry_event(h.opcode, mut r, data, [])? else { fail .UnexpectedEof }
+                assert name == 0 && interface == "demo_echo_v1" && version == 2
+                name = n
+            } else if h.object_id == callback {
+                let .Some(.Done { .. }) = bwl.proto.wayland.decode_wl_callback_event(h.opcode, mut r, data, [])? else { fail .UnexpectedEof }
+                done = true
+            } else {
+                assert h.object_id == 1
+                let .Some(.DeleteId { id }) = bwl.proto.wayland.decode_wl_display_event(h.opcode, mut r, data, [])? else { fail .UnexpectedEof }
+                assert id == callback || (callback == 5 && id == 4)
+                finished = id == callback
+            }
+            conn.consume_rx(h.size.to_u64(), 0)
+            if finished { assert done; return name }
+        }
+    }
+    fail .UnexpectedEof
+}
+
+priv fn run_echo(mut conn: ConnBuf, fd: i32, batch: u32, count: u32)
+    needs { SocketIo } fails { std.sys.IoError, WireError } {
+    let sent: u32 = 0
+    let received: u32 = 0
+    while sent < count {
+        let w = WireWriter.new()
+        for _ in 0..batch {
+            sent += 1
+            w.begin_msg(4, 0)
+            w.put_u32(sent)
+            w.put_str("wayland")?
+            w.finish_msg()?
+        }
+        send_echo(mut conn, fd, mut w)?
+        while received < sent {
+            if !receive_echo(mut conn, fd)? { fail .UnexpectedEof }
+            while conn.peek_frame()? is .Some(h) {
+                let data = conn.rx_bytes_view()
+                let r = WireReader.begin(data, 0, 0)?
+                received += 1
+                assert received <= sent && h.object_id == 4 && h.opcode == 0
+                let serial = r.read_u32(data)?
+                let value = r.read_str(data)?
+                r.finish()?
+                assert serial == received && value == "wayland"
+                conn.consume_rx(h.size.to_u64(), 0)
+            }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, WireError } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.os.Libc, ScmSys, SocketIo.Live } {
+        let mode = std.sys.Env.arg(0) ?? ""
+        if mode == "--fd3" { serve_echo()?; return }
+        assert mode == "1" || mode == "32"
+        let batch = if mode == "32" { 32u32 } else { 1u32 }
+        let fd = (std.num.parse_u64(std.sys.Env.var("WAYLAND_SOCKET") ?? "") ?? 0).to_i32()
+        assert fd >= 3
+        let conn = ConnBuf.new()
+        let w = WireWriter.new()
+        bwl.proto.wayland.encode_wl_display_get_registry(mut w, 1, 2)?
+        let name = sync_echo(mut conn, fd, mut w, 3)?
+        assert name != 0
+        bwl.proto.wayland.encode_wl_registry_bind(mut w, 2, name, UntypedNewId { interface: "demo_echo_v1", version: 2, id: 4 })?
+        send_echo(mut conn, fd, mut w)?
+        run_echo(mut conn, fd, batch, 1024)?
+        let start = std.perf.now_ns()
+        run_echo(mut conn, fd, batch, 8192)?
+        let elapsed = std.perf.now_ns()-start
+        w.begin_msg(4, 1)
+        w.finish_msg()?
+        let _ = sync_echo(mut conn, fd, mut w, 5)?
+        std.sys.Stdio.write_out("$elapsed\n")?
+    }
+}

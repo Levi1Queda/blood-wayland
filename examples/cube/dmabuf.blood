@@ -1,0 +1,21 @@
+namespace cube
+
+priv fn dmabuf() needs { wlegl.Native, wlegl.Extensions, std.sys.Stdio } fails { wlegl.Error, std.sys.IoError } {
+    let r = wlegl.Renderer.open(320,180,VERTEX,FRAGMENT,mesh())?
+    defer r.close()
+    report(r)
+    let formats = r.formats()?
+    std.sys.Stdio.write_out("EGL reports ${formats.len()} DMA-BUF formats\n")?
+    r.draw(0.66,0.42)?
+    let b = r.export_dmabuf()?
+    defer b.close()
+    let modifiers = r.modifiers(b.fourcc())?
+    std.sys.Stdio.write_out("DMA-BUF fourcc=${b.fourcc()} modifier=${b.modifier()} stride=${b.stride()} offset=${b.offset()} supported_modifiers=${modifiers.len()}\n")?
+    let bytes = r.read_dmabuf(b)?
+    assert bytes.len() == r.bytes().len()
+    for i in 0..bytes.len() { assert bytes[i] == r.bytes()[i] }
+    r.draw(1.30,0.42)?
+    let again = r.read_dmabuf(b)?
+    assert bytes == again
+    std.sys.Stdio.write_out("DMA-BUF export and import verified ${bytes.len()} bytes twice\n")?
+}

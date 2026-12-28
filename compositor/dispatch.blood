@@ -1,0 +1,258 @@
+namespace wlcompositor
+
+priv fn output_events(mut host: wlserver.Server, id: wlserver.Resource, o: Output) needs { wlserver.Native } fails { wlserver.Error } {
+    if !host.alive(id) { return }
+    let w = if o.transform%2 == 0 { o.width } else { o.height }
+    let h = if o.transform%2 == 0 { o.height } else { o.width }
+    wlserver.wl_output_event_geometry_send(mut host,id,0,0,0,0,.Entry_unknown,"Blood","Virtual",wlserver.wl_output_enum_transform_from_wire(o.transform))?
+    wlserver.wl_output_event_mode_send(mut host,id,.Entry_current,w*o.scale,h*o.scale,60000)?
+    if id.version >= 2 {
+        wlserver.wl_output_event_scale_send(mut host,id,o.scale)?
+        wlserver.wl_output_event_done_send(mut host,id)?
+    }
+}
+
+pub fn Desktop.resize(mut d: Desktop, mut host: wlserver.Server, output: Output) needs { wlserver.Native } fails { wlserver.Error } {
+    if !output_valid(output) { fail .Argument }
+    if d.config == output { return }
+    d.config = output
+    d.invalidate()
+    for id in d.outputs { output_events(mut host,id,output)? }
+    for i in 0..d.surfaces.len() {
+        if d.surfaces[i].initial && (d.surfaces[i].role == .Layer || d.surfaces[i].fullscreen || d.surfaces[i].maximized) {
+            if (try configure(mut d,mut host,i)) is .Err(reason) {
+                if reason != wlserver.Error.Memory && reason != wlserver.Error.Protocol { fail reason }
+                let client = d.surfaces[i].id.client
+                reject(mut d,mut host,client)
+            }
+        }
+    }
+}
+
+priv fn bound(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    if !host.alive(id) { return }
+    match host.interface_name(id)? {
+        "ext_workspace_manager_v1" => bind_manager(mut d,mut host,id)?
+        "ext_foreign_toplevel_list_v1" => d.lists.push(Watcher { id })
+        "wl_output" => {
+            for m in d.managers {
+                if m.id.client == id.client && host.alive(m.group) && host.alive(m.id) {
+                    wlserver.ext_workspace_group_handle_v1_event_output_enter_send(mut host,m.group,id)?
+                    wlserver.ext_workspace_manager_v1_event_done_send(mut host,m.id)?
+                }
+            }
+            output_events(mut host,id,d.config)?
+            d.outputs.push(id)
+            for s in d.surfaces {
+                if s.entered && id.client == s.id.client && host.alive(s.id) {
+                    wlserver.wl_surface_event_enter_send(mut host,s.id,id)?
+                }
+            }
+        }
+        "wl_shm" => {
+            wlserver.wl_shm_event_format_send(mut host,id,.Entry_argb8888)?
+            wlserver.wl_shm_event_format_send(mut host,id,.Entry_xrgb8888)?
+        }
+        "wl_seat" => {
+            if id.version >= 2 { wlserver.wl_seat_event_name_send(mut host,id,"blood")? }
+            wlserver.wl_seat_event_capabilities_send(mut host,id,.Unknown(3))?
+        }
+        _ => ()
+    }
+}
+
+priv fn released(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    for peer in mut d.clients {
+        if peer.id == id.client && peer.resources > 0 { peer.resources -= 1 }
+    }
+    drop_clipboard_resource(mut d,mut host,id)?
+    d.lists.retain { l => l.id != id }
+    d.handles.retain { h => h.id != id }
+    d.managers.retain { m => m.id != id }
+    for m in mut d.managers { m.spaces.retain { w => w.id != id } }
+    d.regions.retain { r => r.id != id }
+    d.positions.retain { r => r.id != id }
+    d.outputs.retain { r => r != id }
+    d.keyboards.retain { r => r != id }
+    d.subscriptions.retain { s => s.id != id && s.pointer != id }
+    d.pointers.retain { r => r != id }
+    d.z.retain { r => r != id }
+    let unlink = id
+    for s in mut d.surfaces {
+        if s.id == id {
+            for frame in s.frames { if host.alive(frame) { host.destroy(frame)? } }
+            for frame in s.pending.frames { if host.alive(frame) { host.destroy(frame)? } }
+            for frame in s.cache.frames { if host.alive(frame) { host.destroy(frame)? } }
+        }
+        if s.dialog == .Some(id) || s.object == .Some(id) {
+            s.dialog = .None
+            s.modal = false
+        }
+        if s.object == .Some(id) {
+            s.mapping = 0
+            s.tag = ""
+            s.description = ""
+            if s.role == .Toplevel { unlink = s.id }
+            s.object = .None
+            s.image = Image {}
+            s.initial = false
+            if s.role == .Subsurface {
+                unlink = s.id
+                for frame in s.cache.frames { if host.alive(frame) { host.destroy(frame)? } }
+                s.cache = Cache {}
+                s.role = .None
+                s.parent = .None
+                s.sync = true
+                s.next_x = 0
+                s.next_y = 0
+            }
+        }
+        if s.xdg == .Some(id) { s.xdg = .None }
+        if s.parent == .Some(id) { s.parent = .None }
+    }
+    d.surfaces.retain { s => s.id != id }
+    for s in mut d.surfaces {
+        if s.id != unlink && s.id.client == id.client {
+            if s.parent == .Some(unlink) && s.role == .Toplevel { s.parent = .None }
+            s.order.retain { r => r != unlink }
+            s.next_order.retain { r => r != unlink }
+            s.cache.stack.retain { item => item.id != unlink }
+        }
+    }
+}
+
+priv fn charge(mut d: Desktop, client: wlserver.Client) fails { wlserver.Error } {
+    let cap = d.limits.resources
+    for p in mut d.clients {
+        if p.id == client {
+            if p.resources >= cap { fail .Memory }
+            p.resources += 1
+            return
+        }
+    }
+    fail .Closed
+}
+
+// Constructors in the advertised versions all have exactly one new_id.
+priv fn creates(name: str, op: u32) -> bool {
+    match name {
+        "zwp_pointer_gestures_v1" => op != wlserver.zwp_pointer_gestures_v1_request_release_opcode
+        "xdg_wm_dialog_v1" => op == wlserver.xdg_wm_dialog_v1_request_get_xdg_dialog_opcode
+        "wl_compositor" | "wl_data_device_manager" => op <= 1
+        "wl_shm" | "wl_shm_pool" | "zwlr_layer_shell_v1" => op == 0
+        "wl_surface" => op == wlserver.wl_surface_request_frame_opcode
+        "wl_seat" => op <= 2
+        "wl_subcompositor" => op == wlserver.wl_subcompositor_request_get_subsurface_opcode
+        "xdg_wm_base" | "xdg_surface" => op == 1 || op == 2
+        _ => false
+    }
+}
+
+priv fn request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, op: u32, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    let name = host.interface_name(id)?
+    if creates(name,op) { charge(mut d,id.client)? }
+    if name == "zwp_pointer_gestures_v1" { subscribe(mut d,host,e)?; return }
+    if name.starts_with("ext_") || name == "xdg_toplevel_tag_manager_v1" || name == "xdg_wm_dialog_v1" || name == "xdg_dialog_v1" {
+        desktop_request(mut d,mut host,id,e)?
+        return
+    }
+    if name.starts_with("wl_data_") { data_request(mut d,mut host,id,e)?; return }
+    if name == "wl_shm" || name == "wl_shm_pool" || name == "wl_buffer" { return }
+    if wlserver.wl_compositor_decode_request(host,e)? is .Some(req) {
+        match req {
+            .CreateSurface { arg_id } => new_surface(mut d,arg_id)?
+            .CreateRegion { arg_id } => d.regions.push(Area { id: arg_id })
+            _ => ()
+        }
+    } else if wlserver.wl_surface_decode_request(host,e)? is .Some(req) {
+        surface_request(mut d,mut host,id,req)?
+    } else if wlserver.wl_region_decode_request(host,e)? is .Some(req) {
+        region_request(mut d,id,req)?
+    } else if wlserver.wl_subcompositor_decode_request(host,e)? is .Some(.GetSubsurface { arg_id, arg_surface, arg_parent }) {
+        new_subsurface(mut d,arg_id,arg_surface,arg_parent)?
+    } else if wlserver.wl_subsurface_decode_request(host,e)? is .Some(req) {
+        sub_request(mut d,id,req)?
+    } else if wlserver.wl_seat_decode_request(host,e)? is .Some(req) {
+        seat_request(mut d,mut host,id,req)?
+    } else if wlserver.wl_pointer_decode_request(host,e)? is .Some(.SetCursor { arg_surface: .Some(cursor), .. }) {
+        let i = index_of(d,cursor)?
+        if d.surfaces[i].role != .None && d.surfaces[i].role != .Cursor { fail .Protocol }
+        d.surfaces[i].role = .Cursor
+    } else { shell_request(mut d,mut host,id,e)? }
+}
+
+priv fn reject(mut d: Desktop, mut host: wlserver.Server, client: wlserver.Client) needs { wlserver.Native } {
+    if (try host.disconnect(client)).is_ok() { d.rejected += 1 }
+    d.clients.retain { p => p.id != client }
+}
+
+// A bad commit or short SHM read drops its owner. Continue processing later
+// lifecycle notifications, including those queued by the disconnect itself.
+pub fn Desktop.handle(mut d: Desktop, mut host: wlserver.Server, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if (try host.track_shm(e)) is .Err(reason) {
+        if e is .Request { target, .. } {
+            reject(mut d,mut host,target.client)
+            return
+        }
+        fail reason
+    }
+    match e {
+        .Connected(client) => {
+            if d.clients.len() >= d.limits.clients { reject(mut d,mut host,client) }
+            else { d.clients.push(Peer { id: client }) }
+        }
+        .Disconnected(client) => d.clients.retain { p => p.id != client }
+        .Bound { resource, .. } => {
+            if (try charge(mut d,resource.client)).is_err() || (try bound(mut d,mut host,resource)).is_err() {
+                reject(mut d,mut host,resource.client)
+            }
+        }
+        .Request { target, opcode, args } => {
+            if d.clients.any({ p => p.id == target.client }) && (try request(mut d,mut host,target,opcode,e)).is_err() {
+                reject(mut d,mut host,target.client)
+            }
+            if opcode == wlserver.wl_data_offer_request_receive_opcode && host.interface_name(target)? == "wl_data_offer" {
+                for arg in args { if arg is .Fd(fd) { host.close_fd(fd)? } }
+            }
+        }
+        .Released(resource) => released(mut d,mut host,resource)?
+        .Ready { .. } => ()
+    }
+}
+
+/// Reconcile output membership and seat focus after a batch or policy change.
+pub fn Desktop.refresh(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    sync_workspaces(mut d,mut host)?
+    sync_foreign(mut d,mut host)?
+    let nodes = d.scene()
+    let screen = bounds(d.config)
+    for s in mut d.surfaces {
+        let visible = node_for(nodes,s.id) is .Some(node) && !clipped(node.area,screen).empty()
+        if visible == s.entered || !host.alive(s.id) { continue }
+        s.entered = visible
+        for id in d.outputs {
+            if id.client != s.id.client || !host.alive(id) { continue }
+            if visible { wlserver.wl_surface_event_enter_send(mut host,s.id,id)? }
+            else { wlserver.wl_surface_event_leave_send(mut host,s.id,id)? }
+        }
+    }
+    track_focus(mut d,mut host,nodes)?
+    host.flush()
+}
+
+pub fn Desktop.dispatch(mut d: Desktop, mut host: wlserver.Server, timeout_ms: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    for e in host.dispatch(timeout_ms)? { d.handle(mut host,e)? }
+    d.refresh(mut host)?
+}
+
+/// Complete callbacks only after the backend accepts this frame.
+pub fn Desktop.present(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    let time = now_ms()
+    for s in mut d.surfaces {
+        for frame in s.frames {
+            if host.alive(frame) { wlserver.wl_callback_event_done_send(mut host,frame,time)? }
+        }
+        s.frames.clear()
+    }
+    host.flush()
+}

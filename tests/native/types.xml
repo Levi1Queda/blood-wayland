@@ -1,0 +1,17 @@
+<protocol name="wire_types">
+  <interface name="wire_types_v1" version="2">
+    <request name="sample" since="2">
+      <arg name="serial" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="fixed"/>
+      <arg name="label" type="string"/>
+      <arg name="optional" type="string" allow-null="true"/>
+      <arg name="bytes" type="array"/>
+      <arg name="empty" type="array" allow-null="true"/>
+      <arg name="peer" type="object" interface="demo_echo_v1"/>
+      <arg name="other" type="object" interface="demo_echo_v1" allow-null="true"/>
+      <arg name="first" type="fd"/>
+      <arg name="second" type="fd"/>
+    </request>
+  </interface>
+</protocol>

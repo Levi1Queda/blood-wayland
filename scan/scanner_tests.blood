@@ -182,3 +182,71 @@ test "wire slot limit includes new_id and dynamic bind expansion" {
         assert invalid is .Err(_)
     }
 }
+
+test "emit XML documentation including attributes, CR and CDATA safely" {
+    let xml = sample("<description summary='A &amp; B'>hello&#13;pub fn x() {}<![CDATA[ &amp;]]></description><event name='now' since='2'><description summary='a &lt; b'/><arg name='n' type='uint' summary='value'/></event>")
+    let out = emit(xml,.Client)?
+    assert out.contains("/// A & B\n/// hello\n/// pub fn x() {} &amp;\npub const probe_version")
+    assert out.contains("/// a < b\n/// Since v2.\n/// n: value")
+    assert !out.contains("\npub fn x(")
+}
+
+test "preserve enum aliases, negative int values and flag helpers" {
+    let xml = sample("<enum name='bits' bitfield='true'><entry name='a' value='0x1'/><entry name='alias' value='1'/><entry name='all' value='-1'/></enum>")
+    let out = emit(xml,.Server)?
+    assert out.contains("probe_enum_bits_entry_all: u32 = 4294967295u32")
+    assert out.contains("probe_enum_bits_union")
+    assert out.contains("probe_enum_bits_contains")
+    assert out.contains("probe_enum_bits_without")
+    assert !out.contains("1u32 => .Entry_alias")
+}
+
+test "semantic failures precede rendering, validation and comparison" {
+    for body in ["<request name='x' since='2'/><request name='y'/>", "<event name='x' deprecated-since='3'/>",
+        "<event name='x' since='2' deprecated-since='1'/>", "<event name='x' snice='2'/>",
+        "<enum name='e' since='2'><entry name='x' since='1' value='0'/></enum>",
+        "<enum name='e'><entry name='x' value='-2147483649'/></enum>",
+        "<request name='x'><arg name='a' type='uint' enum='.b'/></request>",
+        "<event name='x'><arg name='a' type='new_id' interface='a'/><arg name='b' type='new_id' interface='b'/></event>",
+        "<description>&bogus;</description>", "<description/><description/>", "<description summary='&unknown;'/>"] {
+        let result = try catalog([sample(body)])
+        assert result is .Err(_)
+    }
+}
+
+test "cross-file diagnostic keeps the argument location, Unicode and CRLF" {
+    let a = sample("<request name='x'/>")
+    let b = "<protocol name='b'>\r\n<interface name='i' version='1'><event name='x'>\r\n  <!--©--><arg name='n' type='object' interface='missing'/></event></interface></protocol>"
+    let .Err(err) = try catalog([a,b.clone()]) else { fail NotFound {} }
+    assert err.source == 1
+    assert diagnostic("proto.xml",b,err).starts_with("proto.xml:3:11: unresolved interface missing")
+}
+
+test "interface selection follows enum and object cycles" {
+    let xml = "<protocol name='p'><interface name='first' version='1'><request name='set'><arg name='n' type='uint' enum='other.mode'/></request></interface><interface name='skip' version='1'/><interface name='other' version='1'><enum name='mode'/><event name='parent'><arg name='p' type='object' interface='first'/></event></interface></protocol>"
+    for action in ["--client","--catalog","--describe"] {
+        let out = execute([xml.clone()],action,["first"])?.text
+        assert out.contains("first") && out.contains("other") && !out.contains("skip")
+    }
+    let bad = try execute([xml],"--server",["missing"])
+    assert bad is .Err(_)
+}
+
+test "compare versioning, argument additions, ordering and enum wire values" {
+    let v1 = parse("<protocol name='v'><interface name='probe' version='1'><request name='ok'/><enum name='e'><entry name='a' value='0'/></enum></interface></protocol>")?
+    let v2 = parse(sample("<request name='ok'/><enum name='e'><entry name='a' value='0x0'/></enum><request name='new' since='2'/>"))?
+    let forward = compare(v1,v2)?
+    assert !forward.breaking && forward.text.contains("added probe.request.new")
+    assert compare(v2,v1)?.breaking
+    let v3 = parse(sample("<request name='old'/><request name='ok'><arg name='i' type='uint'/></request><enum name='e'><entry name='a' value='1'/></enum>"))?
+    let diff = compare(v1,v3)?
+    assert diff.breaking && diff.text.contains("opcode=1") && diff.text.contains("value=1")
+    assert diff.text.contains("BREAKING added probe.request.ok.arg.i")
+}
+
+test "cross-file symbols collide even when source interface names differ" {
+    let one = sample("<request name='run_request_now'/>")
+    let two = "<protocol name='p'><interface name='probe_request_run' version='1'><request name='now'/></interface></protocol>"
+    let .Err(error) = try catalog([one,two]) else { fail NotFound {} }
+    assert error.source == 1 && error.reason.contains("probe_request_run_request_now")
+}

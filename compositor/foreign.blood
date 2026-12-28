@@ -1,0 +1,49 @@
+namespace wlcompositor
+
+// Only a new mapping can advance the cursor. Destroying a handle never
+// causes it to be re-created, even if the window changes its properties.
+@derive(Copy)
+priv struct Watcher { id: wlserver.Resource, seen: u64 = 0 }
+@derive(Copy)
+priv struct Foreign { id: wlserver.Resource, mapping: u64 }
+
+priv fn properties(mut host: wlserver.Server, id: wlserver.Resource, s: Surface) needs { wlserver.Native } fails { wlserver.Error } {
+    wlserver.ext_foreign_toplevel_handle_v1_event_title_send(mut host,id,s.title.clone())?
+    wlserver.ext_foreign_toplevel_handle_v1_event_app_id_send(mut host,id,s.app_id.clone())?
+    wlserver.ext_foreign_toplevel_handle_v1_event_done_send(mut host,id)?
+}
+
+priv fn announce_windows(mut d: Desktop, mut host: wlserver.Server, list: Watcher) needs { wlserver.Native } fails { wlserver.Error } {
+    for i in 0..d.surfaces.len() {
+        let mapping = d.surfaces[i].mapping
+        if mapping <= list.seen || !host.alive(d.surfaces[i].id) { continue }
+        charge(mut d,list.id.client)?
+        let id = wlserver.ext_foreign_toplevel_list_v1_event_toplevel_spawn(mut host,list.id)?
+        wlserver.ext_foreign_toplevel_handle_v1_event_identifier_send(mut host,id,"blood-$mapping")?
+        properties(mut host,id,d.surfaces[i])?
+        d.handles.push(Foreign { id, mapping })
+    }
+}
+
+priv fn sync_foreign(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    let handles = std.mem.take(mut d.handles)
+    for h in handles {
+        if !host.alive(h.id) { continue }
+        let found = for s in d.surfaces {
+            if s.mapping != h.mapping { continue }
+            if s.metadata_changed { properties(mut host,h.id,s)? }
+            break true
+        } else { false }
+        if found { d.handles.push(h) }
+        else { wlserver.ext_foreign_toplevel_handle_v1_event_closed_send(mut host,h.id)? }
+    }
+    for s in mut d.surfaces { s.metadata_changed = false }
+    for i in 0..d.lists.len() {
+        let list = d.lists[i]
+        if list.seen == d.generation || !host.alive(list.id) { continue }
+        // Exhaustion belongs to the observer, never the mapping client.
+        if (try announce_windows(mut d,mut host,list)).is_err() {
+            reject(mut d,mut host,list.id.client)
+        } else { d.lists[i].seen = d.generation }
+    }
+}

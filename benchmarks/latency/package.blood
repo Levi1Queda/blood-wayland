@@ -1,0 +1,9 @@
+Package {
+    name: "latency"
+    entry: "latency.main"
+    deps: [
+        Dep { name: "wlwindow" }
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlrender" }
+    ]
+}

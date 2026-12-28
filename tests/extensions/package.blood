@@ -1,0 +1,8 @@
+Package {
+    name: "extensions_test"
+    entry: "extensions_test.main"
+    deps: [
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlext", allow_ffi: true }
+    ]
+}

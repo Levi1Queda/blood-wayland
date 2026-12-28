@@ -1,0 +1,179 @@
+# Desktop Ready measurements
+
+Development snapshots on 2026-12-27, based on 56b598d plus the local
+0.1.4 changes. Linux x86-64, Fedora 45, AMD Ryzen 5 PRO 4650U, Blood
+0.0.23 (304e45c1), Clang 23.1.8, GCC 16.2.1, libwayland 1.26.0,
+wayland-protocols 1.50. Release builds without runtime scrubbing.
+The machine was shared, including concurrent compiler processes.
+These are observations from one machine. Timing is sensitive to power
+state and other work. No statistical significance is claimed.
+
+Run `python3 benchmarks/report.py` for medians and nearest-rank percentiles
+of the [raw samples](perf/desktop/). All runs use private sockets.
+The experiments target different paths. Do not mix their denominators.
+
+## Native transport comparison, 2026-12-28
+
+A later [four-way run](perf/desktop/native.tsv) compared the experimental
+native backend, the default SDK, C libwayland and Bloodland accc40d on
+the same host. Release mode, Blood 0.0.23, CPU 8, libwayland 1.26.0.
+Nine rounds rotated 16 client/server pairs at two batch sizes. Each
+of the 288 process pairs checked 1,024 warmup replies and 8,192 timed
+replies. The response was the serial and the string `wayland`.
+
+| Matched pair | 1 outstanding (µs) | 32 outstanding (µs) |
+| --- | ---: | ---: |
+| SDK via libwayland | 16.400 | 1.412 |
+| SDK via wlnative | 12.727 | 0.486 |
+| Bloodland | 12.591 | 0.490 |
+| C via libwayland | 15.032 | 1.186 |
+
+The [native adapter](../tests/native-bench/main.blood) uses checked
+packed messages for the numeric prefix and text, and general dispatch
+for registry, sync and lifecycle. It drains before reading again.
+The default SDK still returns owned batches. The native pair took about
+66% less time per checked reply at batch 32 than the default SDK in
+this run. This compares two APIs and transports. It does not establish
+a speedup for the default library. Native's range was 0.464–0.510 µs
+against Bloodland's 0.467–0.515 µs. Bloodland had the lower median at
+batch 1. Neither series establishes a consistent winner. The native
+path is opt-in and does not replace wlwindow's libwayland connection.
+
+```sh
+BENCH_NATIVE=1 BENCH_ROUNDS=9 BENCH_TSV=native.tsv taskset -c 8 tests/compare.sh --bloodland /path/to/bloodland
+```
+
+[Independent bwl transport and window checks](INTEROP.md) use a separate
+series. The ribelo/bwl adapter led both matched-pair medians in that run. Compare rows only within a series.
+
+## Dispatch
+
+One thread drives client and server, same XML, 32 in flight, 1,024 warmup,
+8,192 checked replies per measurement. [0.1.3](perf/desktop/v013.tsv)
+is a separate seven-round run from `git archive v0.1.3` using
+`BENCH_CPU=8 tests/bench.sh scale alloc`. The tag predates post-release
+SHM and runtime changes. [0.1.4](perf/desktop/dispatch.tsv) alternates
+storage modes over nine rounds on CPU 8. The new path keeps the caller's
+fixed argument array and two Batch values alive through warmup and timing.
+
+| Clients / proxies | Owned ms | Reused ms | Owned allocations | Reused allocations |
+| --- | ---: | ---: | ---: | ---: |
+| 1 / 1 | 9.538 | 9.393 | 25,088 | 0 |
+| 100 / 1 | 10.044 | 9.738 | 25,088 | 0 |
+| 1 / 10,000 | 9.716 | 9.410 | 25,088 | 0 |
+
+The tag's 1/1 median was 15.282 ms and 25,088 Blood heap allocations
+(5,705,728 bytes). The default API still allocates exactly that many.
+The opt-in path reached the 50% reduction target and zero Blood heap
+allocations in all 27 samples. Both modes measured zero Blood buffer
+copies. These counters exclude native allocations, FFI copies, kernel
+buffers and GPU memory. In particular the callback arena may allocate
+overflow blocks via calloc. Longer strings, arrays, new objects, larger
+batches, tracing and descriptor churn can allocate. There is no general
+allocation-free guarantee.
+
+The tag profile attributed 9,216 allocations each including warmup to
+the caller's Vec literal, client decode and server decode. Reuse preserves
+the indexed proxy lookup, checked encoders and owned values. Batch retains
+at most 1,024 spare argument vectors plus its event capacity. Each event is
+still decoded and each string crosses the callback boundary. Median RSS
+at 10,000 proxies was 7,500 KiB owned and 7,504 KiB reused. Destroying
+10,000 proxies took 9.951 and 10.086 ms respectively. The small timing
+differences overlap, including slower individual reuse samples. There was
+no isolated FFI microbenchmark or hardware cache study.
+
+## Active clients and idle CPU
+
+[Concurrent run](perf/desktop/concurrent.tsv) launches 100 independent
+Blood clients. Each checks 1,024 echoes and blocks on stdin. The server's
+open FD count rose from 9 to 209. During 5.007 s idle, RSS held at
+3,116 KiB and the server accumulated zero user + system ticks at 100 Hz.
+Sub-tick usage is unresolved. After a barrier release, 819,200 checked
+echoes completed in 1.173 s (698,460 echoes/s), including process teardown.
+The server consumed 112 ticks, approximately 95.5% of one core. Client
+times for the entire 8,192-reply workload were p50 1,158.768 ms, p95
+1,165.827 ms and p99 1,167.400 ms. Final RSS was 3,500 KiB and FDs
+returned to 9. CPU affinity was unrestricted.
+
+[Reconnect stress log](perf/desktop/stress.log) uses a different server
+run and groups of 100 processes. After the first warmup group, 17,100
+connections verified 157,593,600 request/reply pairs in 150 seconds,
+including each connection's warmup. Samples between groups showed 9 FDs
+and RSS 4,392–4,400 KiB. This exceeded 10 million messages. The samples
+do not measure peak memory during each group or rule out long-term leaks.
+
+## Typed echo comparisons
+
+The [launcher](../tests/compare.sh) rotates all nine client/server pairs
+over nine rounds per study, 1,024 warmups and 8,192 measured replies,
+separate processes on CPU 8. C uses wayland-scanner and -O3. The Blood SDK
+uses typed calls and owned dispatch. The other peers use their own
+generators and adapters. Medians in microseconds per reply for same-library
+pairs follow. Raw files include cross-pairs.
+
+| Series | One in flight | 32 in flight |
+| --- | ---: | ---: |
+| [Bloodland series](perf/desktop/bloodland.tsv) · SDK | 19.451 | 1.714 |
+| C | 18.779 | 1.516 |
+| Bloodland accc40d | 14.669 | 0.545 |
+| [Port series](perf/desktop/port.tsv) · SDK | 17.509 | 1.546 |
+| C | 15.574 | 1.296 |
+| libwayland-blood 62082a1 | 16.844 | 1.713 |
+
+Bloodland led both batch sizes in its series. C beat the SDK in both.
+The SDK beat the port at batch 32 and lost at batch 1. Compared to the
+[earlier port study](perf/2026-12-27.md), the SDK's 32-in-flight time rose
+from 1.351 to 1.546 µs. C also rose from 1.190 to 1.296 µs. Different
+load and sample counts prevent attributing that change to a specific
+commit. These comparisons do not use dispatch_into.
+
+## Pixels and presentation
+
+[Frame delivery](perf/desktop/frames.tsv) on CPU 8 times a prefilled image
+through upload, attachment, full damage, commit, server read, pixel checks
+and release. Two warmups followed by 16 frames at 1080p or four at 4K,
+nine rotations. Median milliseconds per frame follow.
+
+| Size and format | Fresh + rows | Fresh + rectangle | Mapped reuse |
+| --- | ---: | ---: | ---: |
+| 1920×1080 XRGB | 9.788 | 9.350 | 4.736 |
+| 1920×1080 ARGB | 9.707 | 9.199 | 4.594 |
+| 3840×2160 XRGB | 38.623 | 37.426 | 18.196 |
+| 3840×2160 ARGB | 39.268 | 37.885 | 18.299 |
+
+Mapped reuse still copies the complete image, even with partial damage.
+The 4K result exceeds a 16.67 ms frame budget before rasterization.
+[GPU verification](EGL.md) is separate. An FD transfer or a matching
+image does not demonstrate zero-copy.
+
+[Pacing samples](perf/desktop/pacing.tsv) use a private Cage headless
+1280×720 Pixman output, 16 warmup frames and 256 measured frames.
+One submission outstanding in a triple swapchain. Measure from immediately
+before App.present to the compositor's CLOCK_MONOTONIC presentation stamp
+and to dispatch of the frame callback. The compositor reported zero for
+the refresh period. Presentation p50/p95/p99 were 15.936/16.004/16.062 ms.
+Callback delivery was 16.032/16.162/16.967 ms. No physical refresh,
+scanout, input-to-photon latency or end-user GPU performance was measured.
+
+## Reproduce
+
+Choose an allowed CPU on your host. The comparative runs require local
+checkouts of the [pinned peer revisions](TESTING.md#benchmark).
+The barrier test and stress test launch 100 local processes.
+
+```sh
+taskset -c 8 benchmarks/dispatch.sh >dispatch.tsv
+python3 benchmarks/concurrent.py >concurrent.tsv
+STRESS_SECONDS=150 STRESS_CLIENTS=100 tests/bench.sh stress
+BENCH_CPU=8 tests/bench.sh shm
+benchmarks/pacing.sh >pacing.tsv
+BENCH_ROUNDS=9 BENCH_TSV=port.tsv taskset -c 8 tests/compare.sh --libwayland-blood /path/to/libwayland-blood
+BENCH_ROUNDS=9 BENCH_TSV=bloodland.tsv taskset -c 8 tests/compare.sh --bloodland /path/to/bloodland
+python3 benchmarks/report.py
+```
+
+The scale and SHM scripts print environment metadata before their TSV
+headers. Store the rows from the header onward. The stress log's Git ID
+identifies the base revision, since this development build was uncommitted.
+Measurements were collected during implementation and are not a benchmark
+of a published artifact.

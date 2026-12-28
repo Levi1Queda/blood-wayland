@@ -1,0 +1,9 @@
+Package {
+    name: "paint"
+    entry: "paint.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlrender" }
+    ]
+}

@@ -64,6 +64,11 @@ Blood compositor: 640x360, SHM pixels and close verified</code></pre>
 <p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/interop.sh">test harness</a> exercises resizing, SHM buffers and shutdown. It leaves keyboard input, multiple windows and GPU rendering outside its scope.</p>
 </section>
 <section id="echo">
+<h2>Desktop Ready transport measurements</h2>
+<p>The 0.1.4 development build adds a separate native transport. In nine rounds with 32 requests in flight, matched peers took 0.486 µs per checked reply for wlnative, 0.490 µs for Bloodland, 1.186 µs for C and 1.412 µs for the default SDK. The native and Bloodland ranges overlapped. Bloodland led with one request in flight. In a separate run with concurrent builds, the ribelo/bwl adapter led both batch sizes. These comparisons measure messaging only.</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/PERFORMANCE.md">All 288 samples and methodology</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/INTEROP.md">Window interoperability with bwl 8cb28ae247</a></p>
+</section>
+<section>
 <h2>Can Bloodland and blood-wayland share a custom protocol?</h2>
 <p>Yes. We used the same <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.3/tests/echo.xml">echo XML</a> with three implementations and paired each client with every server. Each client checked the object, serial and text of every reply. All nine pairs completed the test.</p>
 <p>This separate experiment used the <strong>0.1.2 candidate</strong>, Bloodland <code>accc40d</code> and C with libwayland 1.26.0. The rows select the client and the columns select the server.</p>

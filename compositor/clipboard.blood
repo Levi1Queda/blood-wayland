@@ -1,0 +1,159 @@
+namespace wlcompositor
+
+// One logical seat. A capability and the data device must be children of
+// the same binding, including its generation, to authorize a write.
+priv struct DataSource {
+    id: wlserver.Resource
+    types: Vec<str> = []
+    used: bool = false
+}
+
+priv struct Device {
+    id: wlserver.Resource
+    seat: wlserver.Resource
+}
+
+@derive(Copy, Eq)
+priv struct Ticket { seat: wlserver.Resource, serial: u32 }
+
+priv struct Clipboard {
+    inputs: Vec<Device> = []
+    tickets: Vec<Ticket> = []
+    sources: Vec<DataSource> = []
+    devices: Vec<Device> = []
+    active: Option<wlserver.Resource> = .None
+    offers: Vec<wlserver.Resource> = []
+}
+
+priv fn remember(mut clip: Clipboard, input: wlserver.Resource, serial: u32) {
+    for d in clip.inputs {
+        if d.id != input { continue }
+        let ticket = Ticket { seat: d.seat, serial }
+        if clip.tickets.contains(ticket) { return }
+        if clip.tickets.len() == 32 { clip.tickets = clip.tickets.slice(1,32) }
+        clip.tickets.push(ticket)
+        return
+    }
+}
+
+priv fn focused_client(d: Desktop, host: wlserver.Server, client: wlserver.Client) -> bool needs { wlserver.Native } {
+    let .Some(id) = d.keyboard else { return false }
+    id.client == client && host.alive(id) && node_for(d.scene(),id).is_some()
+}
+
+priv fn announce(mut d: Desktop, mut host: wlserver.Server, device: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    if !host.alive(device) || !focused_client(d,host,device.client) { return }
+    if d.clip.active is .Some(id) && host.alive(id) {
+        // Server-created offers count toward the recipient's live object cap.
+        // Clients keep ownership of obsolete offer IDs until their destroy.
+        if (try charge(mut d,device.client)).is_ok() {
+            let offer = wlserver.wl_data_device_event_data_offer_spawn(mut host,device)?
+            d.clip.offers.push(offer)
+            for source in d.clip.sources {
+                if source.id == id {
+                    for mime in source.types { wlserver.wl_data_offer_event_offer_send(mut host,offer,mime.clone())? }
+                }
+            }
+            wlserver.wl_data_device_event_selection_send(mut host,device,.Some(offer))?
+            return
+        }
+    }
+    wlserver.wl_data_device_event_selection_send(mut host,device,.None)?
+}
+
+// Call this before sending keyboard.enter, and on selection changes.
+priv fn selection_changed(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    d.clip.offers.clear()
+    let .Some(focus) = d.keyboard else { return }
+    let targets: Vec<wlserver.Resource> = []
+    for dev in d.clip.devices { if dev.id.client == focus.client { targets.push(dev.id) } }
+    for target in targets { announce(mut d,mut host,target)? }
+}
+
+priv fn set_selection(mut d: Desktop, mut host: wlserver.Server, device: wlserver.Resource, source: Option<wlserver.Resource>, serial: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    if !focused_client(d,host,device.client) { return }
+    let authorized = false
+    for row in d.clip.devices {
+        if row.id == device && d.clip.tickets.contains(Ticket { seat: row.seat, serial }) { authorized = true }
+    }
+    if !authorized { return }
+    if source is .Some(id) {
+        if id.client != device.client || !host.alive(id) { return }
+        let found = false
+        for s in mut d.clip.sources {
+            if s.id == id {
+                if s.used || s.types.is_empty() { fail .Protocol }
+                s.used = true
+                found = true
+            }
+        }
+        if !found { fail .Protocol }
+    }
+    d.clip.tickets.clear()
+    if d.clip.active is .Some(old) {
+        if host.alive(old) { wlserver.wl_data_source_event_cancelled_send(mut host,old)? }
+    }
+    d.clip.active = source
+    selection_changed(mut d,mut host)?
+}
+
+priv fn add_type(mut clip: Clipboard, id: wlserver.Resource, mime: str) fails { wlserver.Error } {
+    if mime.is_empty() || mime.len() > 255 { fail .Argument }
+    for i in 0..mime.len() { if mime.byte(i) < 32 || mime.byte(i) > 126 { fail .Argument } }
+    for s in mut clip.sources {
+        if s.id == id {
+            if s.used { fail .Protocol }
+            if s.types.contains(mime) { return }
+            if s.types.len() >= 16 { fail .Memory }
+            s.types.push(mime.clone())
+            return
+        }
+    }
+    fail .Closed
+}
+
+// The caller closes the incoming descriptor even for stale offers, unknown
+// MIME types and rejected peers. libwayland duplicates it during send.
+priv fn receive(d: Desktop, mut host: wlserver.Server, offer: wlserver.Resource, mime: str, fd: wlserver.Descriptor) needs { wlserver.Native } fails { wlserver.Error } {
+    let .Some(id) = d.clip.active else { return }
+    if !d.clip.offers.contains(offer) || !focused_client(d,host,offer.client) || !host.alive(id) { return }
+    for source in d.clip.sources {
+        if source.id == id && source.types.contains(mime) {
+            wlserver.wl_data_source_event_send_send(mut host,id,mime.clone(),fd)?
+            return
+        }
+    }
+}
+
+priv fn data_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.wl_data_device_manager_decode_request(host,e)? is .Some(req) {
+        match req {
+            .CreateDataSource { arg_id } => d.clip.sources.push(DataSource { id: arg_id })
+            .GetDataDevice { arg_id, arg_seat } => {
+                let count: u64 = 0
+                for dev in d.clip.devices { if dev.id.client == id.client { count += 1 } }
+                if count >= 8 { fail .Memory }
+                d.clip.devices.push(Device { id: arg_id, seat: arg_seat })
+                announce(mut d,mut host,arg_id)?
+            }
+            _ => ()
+        }
+    } else if wlserver.wl_data_source_decode_request(host,e)? is .Some(.Offer { arg_mime_type }) {
+        add_type(mut d.clip,id,arg_mime_type)?
+    } else if wlserver.wl_data_device_decode_request(host,e)? is .Some(.SetSelection { arg_source, arg_serial }) {
+        set_selection(mut d,mut host,id,arg_source,arg_serial)?
+    } else if wlserver.wl_data_offer_decode_request(host,e)? is .Some(.Receive { arg_mime_type, arg_fd }) {
+        receive(d,mut host,id,arg_mime_type,arg_fd)?
+    }
+}
+
+priv fn drop_clipboard_resource(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    d.clip.inputs.retain { dev => dev.id != id }
+    d.clip.devices.retain { dev => dev.id != id }
+    d.clip.sources.retain { source => source.id != id }
+    d.clip.offers.retain { offer => offer != id }
+    if d.clip.active == .Some(id) {
+        d.clip.active = .None
+        selection_changed(mut d,mut host)?
+    }
+}

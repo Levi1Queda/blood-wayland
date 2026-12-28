@@ -1,0 +1,15 @@
+Package {
+    name: "wlxkb"
+    version: "0.1.4"
+    ffi: Ffi {
+        symbols: [
+            "xkb_context_new", "xkb_context_unref", "xkb_keymap_new_from_buffer",
+            "xkb_keymap_unref", "xkb_state_new", "xkb_state_unref", "xkb_state_update_mask",
+            "xkb_state_key_get_one_sym", "xkb_state_key_get_utf8", "xkb_keymap_key_repeats",
+            "xkb_compose_table_new_from_locale", "xkb_compose_table_unref",
+            "xkb_compose_state_new", "xkb_compose_state_unref", "xkb_compose_state_feed",
+            "xkb_compose_state_get_status", "xkb_compose_state_get_utf8", "xkb_compose_state_reset"
+        ]
+        linux: Link { libs: ["xkbcommon"] }
+    }
+}
