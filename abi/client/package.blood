@@ -3,9 +3,19 @@ Package {
     version: "0.1.6"
     ffi: Ffi {
         symbols: [
-            "wl_display_connect", "wl_display_get_error", "wl_display_roundtrip", "wl_display_disconnect",
-            "bw_marshal", "wl_proxy_get_version", "wl_proxy_add_listener", "wl_proxy_destroy",
-            "calloc", "free", "memcpy", "strnlen", "strcmp", "socket", "connect",
+            "bw_adopt", "bw_connect", "bw_marshal",
+            "wl_display_cancel_read", "wl_display_disconnect", "wl_display_dispatch",
+            "wl_display_dispatch_pending", "wl_display_dispatch_pending_single", "wl_display_flush",
+            "wl_display_get_error", "wl_display_get_fd", "wl_display_get_protocol_error",
+            "wl_display_prepare_read", "wl_display_read_events", "wl_display_roundtrip",
+            "wl_proxy_add_listener", "wl_proxy_destroy", "wl_proxy_get_class",
+            "wl_proxy_get_display", "wl_proxy_get_id", "wl_proxy_get_interface",
+            "wl_proxy_get_listener", "wl_proxy_get_tag", "wl_proxy_get_user_data",
+            "wl_proxy_marshal_array", "wl_proxy_marshal_array_constructor",
+            "wl_proxy_marshal_array_constructor_versioned",
+            "wl_proxy_get_version", "wl_proxy_marshal_array_flags", "wl_proxy_set_tag",
+            "wl_proxy_set_user_data",
+            "getenv", "calloc", "free", "memcpy", "strnlen", "strcmp", "socket", "connect",
             "close", "send", "sendmsg", "recv", "__errno_location", "@indirect"
         ]
     }

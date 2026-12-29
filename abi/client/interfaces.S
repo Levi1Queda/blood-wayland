@@ -1,6 +1,6 @@
 /* Linux x86-64 data only. wl_message is 24 bytes, wl_interface is 40.
- * The six exported descriptors follow wayland.xml 1.26.0. Private
- * references to region, output and callback carry identity only. */
+ * The exported descriptors follow wayland.xml 1.26.0.
+ * The private output reference carries identity only. */
 .section .rodata
 .Lregistry: .asciz "wl_registry"
 .Lcompositor: .asciz "wl_compositor"
@@ -21,12 +21,8 @@
 .section .data.rel.ro,"aw",@progbits
 .balign 8
 .Lnone: .quad 0, 0, 0, 0
-.Lregion_api:
-    .quad .Lregion
-    .long 7, 0
-    .quad 0, 0, 0
 .Lsurface_type: .quad wl_surface_interface
-.Lregion_type: .quad .Lregion_api
+.Lregion_type: .quad wl_region_interface
 
 .Lregistry_requests:
     .quad .Lbind, .Lusun, .Lnone
@@ -102,15 +98,11 @@ wl_compositor_interface:
 
 .section .data.rel.ro,"aw",@progbits
 .balign 8
-.Lcallback_api:
-    .quad .Lcallback
-    .long 1, 0
-    .quad 0, 0, 0
 .Loutput_api:
     .quad .Loutput
     .long 4, 0
     .quad 0, 0, 0
-.Lcallback_type: .quad .Lcallback_api
+.Lcallback_type: .quad wl_callback_interface
 .Loutput_type: .quad .Loutput_api
 .Lpool_type: .quad wl_shm_pool_interface, 0, 0
 .Lbuffer_type: .quad wl_buffer_interface, 0, 0, 0, 0, 0
@@ -185,5 +177,61 @@ wl_surface_interface:
     .long 4, 0
     .quad .Lsurface_events
 .size wl_surface_interface, . - wl_surface_interface
+
+.section .rodata
+.Ldisplay: .asciz "wl_display"
+.Lsync: .asciz "sync"
+.Lget_registry: .asciz "get_registry"
+.Lerror: .asciz "error"
+.Ldelete_id: .asciz "delete_id"
+.Lous: .asciz "ous"
+.Ldone: .asciz "done"
+.Ladd: .asciz "add"
+.Lsubtract: .asciz "subtract"
+
+.section .data.rel.ro,"aw",@progbits
+.balign 8
+.Lregistry_type: .quad wl_registry_interface
+.Ldisplay_requests:
+    .quad .Lsync, .Ln, .Lcallback_type
+    .quad .Lget_registry, .Ln, .Lregistry_type
+.Ldisplay_events:
+    .quad .Lerror, .Lous, .Lnone
+    .quad .Ldelete_id, .Lu, .Lnone
+.Lcallback_events:
+    .quad .Ldone, .Lu, .Lnone
+.Lregion_requests:
+    .quad .Ldestroy, .Lempty, .Lnone
+    .quad .Ladd, .Liiii, .Lnone
+    .quad .Lsubtract, .Liiii, .Lnone
+
+.globl wl_display_interface
+.type wl_display_interface,@object
+wl_display_interface:
+    .quad .Ldisplay
+    .long 1, 2
+    .quad .Ldisplay_requests
+    .long 2, 0
+    .quad .Ldisplay_events
+.size wl_display_interface, . - wl_display_interface
+
+.globl wl_callback_interface
+.type wl_callback_interface,@object
+wl_callback_interface:
+    .quad .Lcallback
+    .long 1, 0
+    .quad 0
+    .long 1, 0
+    .quad .Lcallback_events
+.size wl_callback_interface, . - wl_callback_interface
+
+.globl wl_region_interface
+.type wl_region_interface,@object
+wl_region_interface:
+    .quad .Lregion
+    .long 7, 3
+    .quad .Lregion_requests
+    .quad 0, 0
+.size wl_region_interface, . - wl_region_interface
 
 .section .note.GNU-stack,"",@progbits

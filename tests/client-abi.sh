@@ -39,3 +39,9 @@ python3 scripts/abi-inventory.py --client-only --check --summary \
     --client-so "$tmp/lib/$soname" --consumer "$tmp/consumer"
 timeout -k 2 30 python3 -u tests/abi/client/compare.py \
     "$tmp/consumer" "$reference" "$tmp/lib/$soname" "$cycles"
+
+if [[ ${ABI_WESTON:-0} == 1 ]]; then
+    cc -std=c11 -Wall -Wextra -Werror -fPIC -pie tests/abi/client/weston.c -o "$tmp/weston-client" \
+        $(pkg-config --cflags --libs wayland-client) -ldl
+    tests/weston.sh "$tmp/weston-client" "$reference" "$tmp/lib/$soname"
+fi

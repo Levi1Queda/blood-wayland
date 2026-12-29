@@ -77,17 +77,37 @@ def present(sock, registry, compositor, shm, name):
             raise RuntimeError("invalid XRGB8888 buffer")
         expect(sock, pool, 1)
         surface = constructor(sock, compositor, 0)
-        expect(sock, surface, 1, struct.pack("<3I", buffer, 0, 0))
-        expect(sock, surface, 2, struct.pack("<4I", 0, 0, 2, 2))
-        expect(sock, surface, 6)
-        callback = constructor(sock, 1, 0)
-        ids = {registry, compositor, shm, pool, buffer, surface, callback}
-        if len(ids) != 7 or min(ids) < 2 or max(ids) >= 0xff000000:
-            raise RuntimeError("invalid or duplicate object ID")
-        expected = b"".join(word(0xff000000 | name << 8 | i) for i in range(4))
-        if pixels[:] != expected:
-            raise RuntimeError(f"SHM pixels {pixels[:].hex()} != {expected.hex()}")
-    sock.sendall(frame(1, 1, word(pool)) + frame(buffer, 0, b"") + done(callback))
+        region = constructor(sock, compositor, 1)
+        expect(sock, region, 1, struct.pack("<4i", -1, 0, 3, 2))
+        expect(sock, region, 2, struct.pack("<4i", -1, 0, 1, 2))
+        expect(sock, surface, 4, word(region))
+        expect(sock, surface, 5, word(0))
+        expect(sock, region, 0)
+        expect(sock, surface, 7, word(0))
+        expect(sock, surface, 8, word(1))
+        for step in range(3):
+            cb = constructor(sock, surface, 3)
+            expect(sock, surface, 1, struct.pack("<3I", buffer, 0, 0))
+            size = 1 if step else 2
+            op = 9 if step == 1 and (name - 23) % 2 == 0 else 2
+            expect(sock, surface, op, struct.pack("<4I", 0, 0, size, size))
+            expect(sock, surface, 6)
+            callback = constructor(sock, 1, 0)
+            ids = [registry, compositor, shm, buffer, surface, cb, callback]
+            if not step:
+                ids.extend([pool, region])
+            if len(set(ids)) != len(ids) or min(ids) < 2 or max(ids) >= 0xff000000:
+                raise RuntimeError("invalid or duplicate object ID")
+            expected = b"".join(word((0xff000000 | name << 8 | i) + (0 if i else step * 16))
+                                for i in range(4))
+            if pixels[:] != expected:
+                raise RuntimeError(f"SHM pixels {pixels[:].hex()} != {expected.hex()}")
+            retired = b"" if step else frame(1, 1, word(pool)) + frame(1, 1, word(region))
+            release = frame(buffer, 0, b"")
+            sequence = (done(cb) + release) if step == 1 else (release + done(cb))
+            sock.sendall(retired + sequence + frame(1, 1, word(cb)) + done(callback))
+    expect(sock, surface, 1, bytes(12))
+    expect(sock, surface, 6)
     expect(sock, buffer, 0)
     expect(sock, surface, 0)
     final = constructor(sock, 1, 0)
@@ -125,7 +145,7 @@ def serve(sock, index, with_shm):
 
 def run(binary, library, count, directory):
     path = directory / "display"
-    env = dict(os.environ, XDG_RUNTIME_DIR=str(directory))
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(directory), WAYLAND_DISPLAY=path.name)
     env["LD_LIBRARY_PATH"] = str(library.parent)
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     with socket.socket(socket.AF_UNIX) as server, tempfile.TemporaryFile() as out:
@@ -175,4 +195,4 @@ if __name__ == "__main__":
         print(line, end="")
         if line.startswith("closed "):
             break
-    print(f"client ABI: {count} matching cycles, {count} SHM frames and {count} peer closures per library")
+    print(f"client ABI: {count} matching cycles, {3 * count} SHM frames and {count} peer closures per library")

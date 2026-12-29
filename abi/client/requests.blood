@@ -1,0 +1,151 @@
+namespace wlclientabi
+
+// Fixed-sized slots for the private client test. Destructors retire the
+// local handle immediately, even when the peer delays delete_id.
+priv fn object(owner: u64, slot: u64, ptr: u64) -> u32 needs { Native } {
+    if ptr != owner+slot { return 0 }
+    proxy(ptr).id
+}
+
+priv fn argument(first: u64, rest: u64, i: u64) -> u32 needs { Native } {
+    if i == 0 { return low(first) }
+    low(word(rest+(i-1)*8))
+}
+
+// A header and at most eight words. No per-request heap allocation.
+priv fn transmit(fd: i32, words: [u32], count: u64, pool: bool, file: u32) -> i32 needs { Native } {
+    let bytes: [u8; 40] = [0; 40]
+    let n = count*4
+    let _ = Native.pack(mut bytes,words,n)
+    if pool { return send_pool(fd,bytes[..n],file) }
+    send_all(fd,bytes[..n])
+}
+
+priv fn plain(ptr: u64, p: Proxy, opcode: u32, flags: u32, first: u64, rest: u64, mut words: [u32]) -> u64 needs { Native } {
+    let slot = ptr-p.owner
+    if flags == 1 {
+        if (slot == SURFACE || slot == BUFFER || slot == REGION) && opcode == 0 { return 2 }
+        if slot == POOL && opcode == 1 { return 2 }
+        if slot == SHM && opcode == 1 && p.version >= 2 { return 2 }
+        if slot == COMPOSITOR && opcode == 2 && p.version >= 7 { return 2 }
+        return 0
+    }
+    if flags != 0 { return 0 }
+    let args: u64 = 0
+    if slot == SURFACE {
+        if opcode == 1 {
+            let id = object(p.owner,BUFFER,first)
+            if first != 0 && id == 0 { return 0 }
+            words[2] = id
+            words[3] = low(word(rest))
+            words[4] = low(word(rest+8))
+            return 5
+        }
+        if opcode == 4 || opcode == 5 {
+            let id = object(p.owner,REGION,first)
+            if first != 0 && id == 0 { return 0 }
+            words[2] = id
+            return 3
+        }
+        if opcode == 6 { return 2 }
+        if opcode == 2 || (opcode == 9 && p.version >= 4) { args = 4 }
+        if (opcode == 7 && p.version >= 2) || (opcode == 8 && p.version >= 3) { args = 1 }
+        if opcode == 10 && p.version >= 5 { args = 2 }
+    } else if slot == REGION && (opcode == 1 || opcode == 2) { args = 4 }
+    else if slot == POOL && opcode == 2 { args = 1 }
+    if args == 0 { return 0 }
+    for i in 0..args { words[2+i] = argument(first,rest,i) }
+    args+2
+}
+
+priv fn constructor(parent: u64, opcode: u32, name: u64, version: u32) -> u64 needs { Native } {
+    if parent == 0 && opcode == 1 && Native.compare(name,c"wl_registry") == 0 { return REGISTRY }
+    if parent == 0 && opcode == 0 && Native.compare(name,c"wl_callback") == 0 { return SYNC }
+    if parent == SURFACE && opcode == 3 && Native.compare(name,c"wl_callback") == 0 { return FRAME }
+    if parent == COMPOSITOR && opcode == 1 && Native.compare(name,c"wl_region") == 0 { return REGION }
+    if opcode != 0 { return 0 }
+    if parent == REGISTRY && version > 0 {
+        if version <= 7 && Native.compare(name,c"wl_compositor") == 0 { return COMPOSITOR }
+        if version <= 3 && Native.compare(name,c"wl_shm") == 0 { return SHM }
+    }
+    if parent == COMPOSITOR && Native.compare(name,c"wl_surface") == 0 { return SURFACE }
+    if parent == SHM && Native.compare(name,c"wl_shm_pool") == 0 { return POOL }
+    if parent == POOL && Native.compare(name,c"wl_buffer") == 0 { return BUFFER }
+    0
+}
+
+priv fn request(ptr: u64, opcode: u32, interface: u64, version: u32, flags: u32, first: u64, rest: u64) -> u64 needs { Native } {
+    let p = proxy(ptr)
+    let owner = p.owner
+    if owner == 0 { return 0 }
+    let d = load(owner)
+    if d.error != 0 { set_errno(d.error); return 0 }
+    let words: [u32; 10] = [0; 10]
+    words[0] = p.id
+    let count: u64 = 0
+    let slot: u64 = 0
+    let file: u32 = 0
+    if interface == 0 {
+        count = plain(ptr,p,opcode,flags,first,rest,mut words)
+        if count == 0 { set_errno(22); return 0 }
+    } else {
+        let api = word(interface)
+        if api == 0 || flags != 0 || d.next >= 0xff000000 { set_errno(22); return 0 }
+        slot = constructor(ptr-owner,opcode,api,version)
+        if slot == 0 || proxy(owner+slot).id != 0 { set_errno(22); return 0 }
+        words[2] = d.next
+        count = 3
+        if slot == COMPOSITOR || slot == SHM {
+            let n = Native.length(api,14)+1
+            let units = (n+3)/4
+            words[2] = low(first)
+            words[3] = n.to_u32()
+            let _ = Native.copy_name(mut words[4..],api,n)
+            words[4+units] = version
+            words[5+units] = d.next
+            count = 6+units
+        } else if slot == POOL {
+            file = low(word(rest))
+            words[3] = low(word(rest+8))
+            count = 4
+        } else if slot == BUFFER {
+            for i in 0..5 { words[i+3] = low(word(rest+i*8)) }
+            count = 8
+        }
+    }
+    words[1] = (count.to_u32() << 18) | opcode
+    d.error = transmit(d.fd,words,count,slot == POOL,file)
+    if d.error != 0 { save(d); set_errno(d.error); return 0 }
+    if flags == 1 { store(ptr,Proxy {}) }
+    if slot == 0 { return 0 }
+    store(owner+slot,Proxy { owner, id: d.next, version, api: interface })
+    d.next += 1
+    save(d)
+    owner+slot
+}
+
+@export("bw_marshal")
+pub fn marshal(ptr: u64, opcode: u32, interface: u64, version: u32, flags: u32, first: u64, rest: u64) -> u64 needs { Native } {
+    request(ptr,opcode,interface,version,flags,first,rest)
+}
+
+@export("wl_proxy_marshal_array_flags")
+pub fn marshal_array_flags(ptr: u64, opcode: u32, interface: u64, version: u32, flags: u32, args: u64) -> u64 needs { Native } {
+    let first = if args == 0 { 0u64 } else { word(args) }
+    request(ptr,opcode,interface,version,flags,first,args+8)
+}
+
+@export("wl_proxy_marshal_array")
+pub fn marshal_array(ptr: u64, opcode: u32, args: u64) needs { Native } {
+    let _ = marshal_array_flags(ptr,opcode,0,proxy(ptr).version,0,args)
+}
+
+@export("wl_proxy_marshal_array_constructor")
+pub fn array_constructor(ptr: u64, opcode: u32, args: u64, interface: u64) -> u64 needs { Native } {
+    marshal_array_flags(ptr,opcode,interface,proxy(ptr).version,0,args)
+}
+
+@export("wl_proxy_marshal_array_constructor_versioned")
+pub fn versioned_array_constructor(ptr: u64, opcode: u32, args: u64, interface: u64, version: u32) -> u64 needs { Native } {
+    marshal_array_flags(ptr,opcode,interface,version,0,args)
+}

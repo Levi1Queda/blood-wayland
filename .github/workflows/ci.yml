@@ -32,7 +32,7 @@ jobs:
       - name: Install build tools in Fedora 45
         run: |
           dnf install -y --setopt=install_weak_deps=False git-core clang lld gcc pkgconf-pkg-config \
-            wayland-devel wayland-protocols-devel weston gawk diffutils findutils tar gzip
+            wayland-devel wayland-protocols-devel libxkbcommon-devel xkeyboard-config libX11-common weston gawk diffutils findutils tar gzip
           archive=blood-${{ matrix.blood }}-linux-x86_64.tar.gz
           curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${{ matrix.blood }}/$archive"
           echo "${{ matrix.sha256 }}  $archive" | sha256sum -c -
@@ -86,11 +86,15 @@ jobs:
 
       - name: Compare the isolated client ABI and SHM lifecycle
         if: matrix.blood == '0.0.26'
-        run: tests/client-abi.sh
+        run: ABI_WESTON=1 tests/client-abi.sh
 
       - name: Test the official UI on the private compositor
         if: matrix.blood == '0.0.26' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/validation/'))
         run: examples/desktop-bridge.sh --headless --verify
+
+      - name: Test the external Blood UI import with system Clang
+        if: matrix.blood == '0.0.26' && startsWith(github.ref, 'refs/heads/validation/')
+        run: tests/official-ui.sh --external
 
       - name: Verify two-way interoperability with pinned bwl
         run: tests/interop.sh --fetch

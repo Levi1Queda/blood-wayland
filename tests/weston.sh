@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 1 ]]; then echo 'usage: tests/weston.sh CLIENT' >&2; exit 2; fi
+if [[ $# != 1 && $# != 3 ]]; then echo 'usage: tests/weston.sh CLIENT [REFERENCE_SO BLOOD_SO]'  >&2; exit 2; fi
 bin=$(realpath "$1")
+run_client() {
+    if [[ $# == 1 ]]; then
+        timeout -k 2 12 "$bin" --once >"$runtime/client.log" &&
+            grep -qx 'frame 640x360 XRGB8888' "$runtime/client.log" &&
+            grep -qx 'buffers released, window closed' "$runtime/client.log"
+    else
+        timeout -k 2 12 "$bin" "$2" >"$runtime/reference.log" &&
+            timeout -k 2 12 env LD_LIBRARY_PATH="$(dirname "$3")" "$bin" "$3" >"$runtime/client.log" &&
+            diff -u "$runtime/reference.log" "$runtime/client.log"
+    fi
+}
 runtime=$(mktemp -d)
 pid=
 cleanup() {
@@ -25,9 +36,7 @@ for ((attempt=0; attempt<100; attempt++)); do
     sleep 0.05
 done
 if [[ ! -S $runtime/$socket ]] ||
-   ! WAYLAND_DISPLAY="$socket" timeout -k 2 12 "$bin" --once >"$runtime/client.log" 2>&1 ||
-   ! grep -qx 'frame 640x360 XRGB8888' "$runtime/client.log" ||
-   ! grep -qx 'buffers released, window closed' "$runtime/client.log"; then
+   ! WAYLAND_DISPLAY="$socket" run_client "$@"; then
     cat -- "$runtime/weston.log" >&2
     if [[ -f $runtime/client.log ]]; then cat -- "$runtime/client.log" >&2; fi
     exit 1

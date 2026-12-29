@@ -4,29 +4,43 @@ namespace wlclientabi
 // The caller must retain the table, callbacks and user data until teardown.
 @export("wl_display_roundtrip")
 pub fn roundtrip(ptr: u64) -> i32 {
-    provide { Native } {
-        let d = load(ptr)
-        if d.error != 0 { set_errno(d.error); return -1 }
-        if d.busy != 0 || d.next >= 0xff000000 { return -1 }
-        let id = d.next
-        d.next += 1
-        d.busy = 1
-        save(d)
-        let count: i32 = 0
-        provide { std.Unsafe } {
-            provide { Listener } { d.error = sync(d,id,mut count) }
-        }
-        d.busy = 0
-        save(d)
-        if d.error != 0 { set_errno(d.error); return -1 }
-        count
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Roundtrip) }
+    }
+}
+
+@export("wl_display_dispatch")
+pub fn dispatch(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Dispatch) }
+    }
+}
+
+@export("wl_display_dispatch_pending")
+pub fn dispatch_pending(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Pending) }
+    }
+}
+
+@export("wl_display_dispatch_pending_single")
+pub fn dispatch_pending_single(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Single) }
+    }
+}
+
+@export("wl_display_read_events")
+pub fn read_events(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Read) }
     }
 }
 
 test "reject malformed registry events before reaching a listener" {
     provide { Native, std.Unsafe } {
         provide { Listener } {
-            let d = Display {}
+            let d = Proxy {}
             assert !notify(d,0,[1,0,0,0])
             assert !notify(d,1,[1,0,0,0,0,0,0,0])
             assert !notify(d,0,[1,0,0,0,2,0,0,0,97,98,0,0,1,0,0,0])

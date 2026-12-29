@@ -1,45 +1,52 @@
 namespace wlclientabi
 
-// Private Linux x86-64 handles. The display owns seven stable addresses in
-// one allocation. Destroy retires a slot, disconnect releases the allocation.
+// One allocation per connection. A proxy's address remains stable until
+// destruction. The transport header is separate from listener state so a
+// callback may destroy itself without a later dispatch restoring the slot.
 @derive(Copy)
 @repr(C)
 priv struct Proxy {
     owner: u64 = 0
     id: u32 = 0
     version: u32 = 0
+    api: u64 = 0
+    listener: u64 = 0
+    data: u64 = 0
+    tag: u64 = 0
 }
 
 @repr(C)
 priv struct Display {
     display: Proxy = Proxy {}
-    registry: Proxy = Proxy {}
-    compositor: Proxy = Proxy {}
-    shm: Proxy = Proxy {}
-    pool: Proxy = Proxy {}
-    buffer: Proxy = Proxy {}
-    surface: Proxy = Proxy {}
-    shm_listener: u64 = 0
-    shm_data: u64 = 0
-    buffer_listener: u64 = 0
-    buffer_data: u64 = 0
-    listener: u64 = 0
-    data: u64 = 0
     fd: i32 = -1
     error: i32 = 0
     next: u32 = 2
     busy: u32 = 0
+    protocol_api: u64 = 0
+    protocol_id: u32 = 0
+    protocol_code: u32 = 0
+    pending: u64 = 0
 }
 
-priv const REGISTRY: u64 = 16
-priv const COMPOSITOR: u64 = 32
-priv const SHM: u64 = 48
-priv const POOL: u64 = 64
-priv const BUFFER: u64 = 80
-priv const SURFACE: u64 = 96
-priv const SIZE: u64 = 176
+priv const HEADER: u64 = 88
+priv const STRIDE: u64 = 48
+priv const REGISTRY: u64 = HEADER
+priv const COMPOSITOR: u64 = REGISTRY+STRIDE
+priv const SHM: u64 = COMPOSITOR+STRIDE
+priv const POOL: u64 = SHM+STRIDE
+priv const BUFFER: u64 = POOL+STRIDE
+priv const SURFACE: u64 = BUFFER+STRIDE
+priv const REGION: u64 = SURFACE+STRIDE
+priv const FRAME: u64 = REGION+STRIDE
+priv const SYNC: u64 = FRAME+STRIDE
+priv const INPUT: u64 = SYNC+STRIDE
+priv const CAPACITY: u64 = 8192
 
 priv extern service Native {
+    fn pack(@ptr mut buf: [u8], @ptr data: [u32], size: u64) -> u64 = "memcpy"
+    fn copy_name(@ptr mut buf: [u32], ptr: u64, size: u64) -> u64 = "memcpy"
+    fn store_proxy(ptr: u64, value: Proxy, size: u64) -> u64 = "memcpy"
+    fn env(name: std.ffi.CStr) -> u64 = "getenv"
     fn alloc(n: u64, size: u64) -> u64 = "calloc"
     fn free(ptr: u64) = "free"
     fn read(mut out: Display, ptr: u64, size: u64) -> u64 = "memcpy"
@@ -63,17 +70,17 @@ priv extern service Native {
 
 priv fn load(ptr: u64) -> Display needs { Native } {
     let d = Display {}
-    let _ = Native.read(mut d,ptr,SIZE)
+    let _ = Native.read(mut d,ptr,HEADER)
     d
 }
 
 priv fn save(d: Display) needs { Native } {
-    let _ = Native.write(d.display.owner,d,SIZE)
+    let _ = Native.write(d.display.owner,d,HEADER)
 }
 
 priv fn proxy(ptr: u64) -> Proxy needs { Native } {
     let p = Proxy {}
-    if ptr != 0 { let _ = Native.proxy(mut p,ptr,16) }
+    if ptr != 0 { let _ = Native.proxy(mut p,ptr,STRIDE) }
     p
 }
 
@@ -87,25 +94,66 @@ priv fn set_errno(code: i32) needs { Native } {
     let _ = Native.put(Native.errno(),[code],4)
 }
 
-@export("wl_display_connect")
-pub fn connect(path: u64) -> u64 needs { Native } {
-    if path == 0 { return 0 }
-    let n = Native.length(path,108)
-    if n == 0 || n > 107 { return 0 }
-    let address: [u8; 110] = [0; 110]
-    address[0] = 1 // AF_UNIX
-    let _ = Native.copy(mut address[2..],path,n)
-    if address[2] != '/' { return 0 }
-    let fd = Native.socket(1,524289,0) // SOCK_STREAM | SOCK_CLOEXEC
-    if fd < 0 { return 0 }
-    if Native.connect(fd,address,(n+3).to_u32()) < 0 {
+
+priv fn store(ptr: u64, p: Proxy) needs { Native } {
+    let _ = Native.store_proxy(ptr,p,STRIDE)
+}
+
+// Both entry points receive the address of wl_display_interface from
+// the ELF shim. The supplied descriptor is owned even on allocation failure.
+priv fn adopt(fd: i32, api: u64) -> u64 needs { Native } {
+    if fd < 0 { set_errno(9); return 0 }
+    let ptr = Native.alloc(1,INPUT+CAPACITY)
+    if ptr == 0 {
         let _ = Native.close(fd)
+        set_errno(12)
         return 0
     }
-    let ptr = Native.alloc(1,SIZE)
-    if ptr == 0 { let _ = Native.close(fd); return 0 }
-    save(Display { display: Proxy { owner: ptr, id: 1 }, fd })
+    save(Display { display: Proxy { owner: ptr, id: 1, api, data: ptr }, fd })
     ptr
+}
+
+@export("bw_adopt")
+pub fn from_fd(fd: i32, api: u64) -> u64 needs { Native } { adopt(fd,api) }
+
+@export("bw_connect")
+pub fn connect(path: u64, api: u64) -> u64 needs { Native } {
+    let name = path
+    if name == 0 { name = Native.env(c"WAYLAND_DISPLAY") }
+    let address: [u8; 110] = [0; 110]
+    address[0] = 1 // AF_UNIX
+    let n = if name == 0 { 9u64 } else { Native.length(name,108) }
+    if n == 0 || n > 107 { set_errno(36); return 0 }
+    let at: u64 = 2
+    if name == 0 || (word_byte(name) != 47) {
+        let dir = Native.env(c"XDG_RUNTIME_DIR")
+        if dir == 0 || word_byte(dir) != 47 { set_errno(2); return 0 }
+        let len = Native.length(dir,108)
+        if len+1+n > 107 { set_errno(36); return 0 }
+        let _ = Native.copy(mut address[at..],dir,len)
+        at += len
+        address[at] = 47
+        at += 1
+    }
+    if name == 0 {
+        for i in 0..n { address[at+i] = "wayland-0".byte(i) }
+    } else { let _ = Native.copy(mut address[at..],name,n) }
+    let fd = Native.socket(1,524289,0) // SOCK_STREAM | SOCK_CLOEXEC
+    if fd < 0 { return 0 }
+    if Native.connect(fd,address,(at+n+1).to_u32()) < 0 {
+        let err: [u8; 4] = [0; 4]
+        let _ = Native.copy(mut err,Native.errno(),4)
+        let _ = Native.close(fd)
+        let _ = Native.put_bytes(Native.errno(),err,4)
+        return 0
+    }
+    adopt(fd,api)
+}
+
+priv fn word_byte(ptr: u64) -> u8 needs { Native } {
+    let value: [u8; 1] = [0]
+    let _ = Native.copy(mut value,ptr,1)
+    value[0]
 }
 
 @export("wl_display_disconnect")
@@ -117,154 +165,83 @@ pub fn disconnect(ptr: u64) needs { Native } {
     Native.free(ptr)
 }
 
+@export("wl_display_get_fd")
+pub fn get_fd(ptr: u64) -> i32 needs { Native } { load(ptr).fd }
+
 @export("wl_display_get_error")
-pub fn get_error(ptr: u64) -> i32 needs { Native } {
-    load(ptr).error
+pub fn get_error(ptr: u64) -> i32 needs { Native } { load(ptr).error }
+
+@export("wl_display_get_protocol_error")
+pub fn protocol_error(ptr: u64, api: u64, id: u64) -> u32 needs { Native } {
+    let d = load(ptr)
+    if api != 0 { let _ = Native.put_words(api,[d.protocol_api],8) }
+    if id != 0 { let _ = Native.put_words(id,[d.protocol_id.to_u64()],4) }
+    d.protocol_code
+}
+
+// Requests are sent eagerly, so a healthy display has no unsent bytes.
+@export("wl_display_flush")
+pub fn flush(ptr: u64) -> i32 needs { Native } {
+    let error = load(ptr).error
+    if error == 0 { return 0 }
+    set_errno(error)
+    -1
 }
 
 @export("wl_proxy_get_version")
-pub fn version(ptr: u64) -> u32 needs { Native } {
-    proxy(ptr).version
+pub fn version(ptr: u64) -> u32 needs { Native } { proxy(ptr).version }
+
+@export("wl_proxy_get_id")
+pub fn get_id(ptr: u64) -> u32 needs { Native } { proxy(ptr).id }
+
+@export("wl_proxy_get_display")
+pub fn get_display(ptr: u64) -> u64 needs { Native } { proxy(ptr).owner }
+
+@export("wl_proxy_get_interface")
+pub fn get_interface(ptr: u64) -> u64 needs { Native } { proxy(ptr).api }
+
+@export("wl_proxy_get_class")
+pub fn get_class(ptr: u64) -> u64 needs { Native } { word(proxy(ptr).api) }
+
+@export("wl_proxy_get_listener")
+pub fn get_listener(ptr: u64) -> u64 needs { Native } { proxy(ptr).listener }
+
+@export("wl_proxy_get_tag")
+pub fn get_tag(ptr: u64) -> u64 needs { Native } { proxy(ptr).tag }
+
+@export("wl_proxy_set_tag")
+pub fn set_tag(ptr: u64, tag: u64) needs { Native } {
+    let p = proxy(ptr)
+    p.tag = tag
+    store(ptr,p)
+}
+
+@export("wl_proxy_get_user_data")
+pub fn get_data(ptr: u64) -> u64 needs { Native } { proxy(ptr).data }
+
+@export("wl_proxy_set_user_data")
+pub fn set_data(ptr: u64, data: u64) needs { Native } {
+    let p = proxy(ptr)
+    p.data = data
+    store(ptr,p)
 }
 
 @export("wl_proxy_add_listener")
 pub fn listen(ptr: u64, listener: u64, data: u64) -> i32 needs { Native } {
-    let owner = proxy(ptr).owner
-    if owner == 0 || listener == 0 { return -1 }
-    let d = load(owner)
-    if d.busy != 0 { return -1 }
-    if ptr == owner+REGISTRY && d.listener == 0 {
-        d.listener = listener
-        d.data = data
-    } else if ptr == owner+SHM && d.shm_listener == 0 {
-        d.shm_listener = listener
-        d.shm_data = data
-    } else if ptr == owner+BUFFER && d.buffer_listener == 0 {
-        d.buffer_listener = listener
-        d.buffer_data = data
-    } else { return -1 }
-    save(d)
+    let p = proxy(ptr)
+    if p.owner == ptr || p.owner == 0 || p.listener != 0 || listener == 0 { return -1 }
+    p.listener = listener
+    p.data = data
+    store(ptr,p)
     0
 }
 
 @export("wl_proxy_destroy")
 pub fn destroy(ptr: u64) needs { Native } {
-    let owner = proxy(ptr).owner
-    if owner == 0 { return }
-    let d = load(owner)
-    if d.busy != 0 { return }
-    if ptr == owner+REGISTRY {
-        d.registry = Proxy {}
-        d.listener = 0
-        d.data = 0
-    } else if ptr == owner+SHM {
-        d.shm = Proxy {}
-        d.shm_listener = 0
-        d.shm_data = 0
-    } else if ptr == owner+COMPOSITOR { d.compositor = Proxy {} }
-    save(d)
+    let p = proxy(ptr)
+    if p.owner != 0 && ptr != p.owner { store(ptr,Proxy {}) }
 }
 
 // The test DSO's SysV entry passes R9 and a pointer to the integer
 // arguments beyond R9. Read only the slots supplied by each inline helper.
 priv fn low(value: u64) -> u32 { (value & 0xffffffff).to_u32() }
-
-priv fn surface_request(mut d: Display, opcode: u32, flags: u32, first: u64, rest: u64, mut request: std.bytes.Bytes) -> bool needs { Native } {
-    if flags == 1 {
-        if opcode != 0 { return false }
-        request.push_u32_le(8u32 << 16)
-        d.surface = Proxy {}
-    } else if flags != 0 { return false }
-    else if opcode == 1 && first == d.display.owner+BUFFER && d.buffer.id != 0 {
-        request.push_u32_le((20u32 << 16) | opcode)
-        request.push_u32_le(d.buffer.id)
-        request.push_u32_le(low(word(rest)))
-        request.push_u32_le(low(word(rest+8)))
-    } else if opcode == 2 {
-        request.push_u32_le((24u32 << 16) | opcode)
-        request.push_u32_le(low(first))
-        for i in 0..3 { request.push_u32_le(low(word(rest+i*8))) }
-    } else if opcode == 6 {
-        request.push_u32_le((8u32 << 16) | opcode)
-    } else { return false }
-    true
-}
-
-@export("bw_marshal")
-pub fn marshal(ptr: u64, opcode: u32, interface: u64, version: u32, flags: u32, first: u64, rest: u64) -> u64 needs { Native } {
-    let p = proxy(ptr)
-    let owner = p.owner
-    if owner == 0 { return 0 }
-    let d = load(owner)
-    if d.busy != 0 || d.error != 0 || d.next >= 0xff000000 { return 0 }
-    let request = std.bytes.Bytes.new()
-    request.push_u32_le(p.id)
-    if interface == 0 {
-        if ptr == owner+SURFACE {
-            if !surface_request(mut d,opcode,flags,first,rest,mut request) { return 0 }
-        } else if ptr == owner+POOL && flags == 1 && opcode == 1 {
-            request.push_u32_le((8u32 << 16) | opcode)
-            d.pool = Proxy {}
-        } else if ptr == owner+BUFFER && flags == 1 && opcode == 0 {
-            request.push_u32_le(8u32 << 16)
-            d.buffer = Proxy {}
-            d.buffer_listener = 0
-            d.buffer_data = 0
-        } else { return 0 }
-        d.error = send_all(d.fd,request)
-        save(d)
-        return 0
-    }
-    let api = word(interface)
-    if api == 0 || flags != 0 { return 0 }
-    let child = Proxy { owner, id: d.next, version }
-    let slot: u64 = 0
-    if ptr == owner && opcode == 1 && d.registry.id == 0 && Native.compare(api,c"wl_registry") == 0 {
-        request.push_u32_le((12u32 << 16) | 1)
-        slot = REGISTRY
-        d.registry = child
-    } else if opcode != 0 { return 0 }
-    else if ptr == owner+REGISTRY && version > 0 {
-        if d.compositor.id == 0 && version <= 7 && Native.compare(api,c"wl_compositor") == 0 {
-            request.push_u32_le(40u32 << 16)
-            request.push_u32_le(low(first))
-            request.push_u32_le(14)
-            request.push_str("wl_compositor\0\0\0")
-            slot = COMPOSITOR
-            d.compositor = child
-        } else if d.shm.id == 0 && version == 1 && Native.compare(api,c"wl_shm") == 0 {
-            request.push_u32_le(32u32 << 16)
-            request.push_u32_le(low(first))
-            request.push_u32_le(7)
-            request.push_str("wl_shm\0\0")
-            slot = SHM
-            d.shm = child
-        } else { return 0 }
-        request.push_u32_le(version)
-    } else if ptr == owner+COMPOSITOR && d.surface.id == 0 && Native.compare(api,c"wl_surface") == 0 {
-        request.push_u32_le(12u32 << 16)
-        slot = SURFACE
-        d.surface = child
-    } else if ptr == owner+SHM && d.pool.id == 0 && Native.compare(api,c"wl_shm_pool") == 0 {
-        request.push_u32_le(16u32 << 16)
-        slot = POOL
-        d.pool = child
-    } else if ptr == owner+POOL && d.buffer.id == 0 && Native.compare(api,c"wl_buffer") == 0 {
-        request.push_u32_le(32u32 << 16)
-        slot = BUFFER
-        d.buffer = child
-    } else { return 0 }
-    request.push_u32_le(d.next)
-    d.next += 1
-    if slot == POOL {
-        request.push_u32_le(low(word(rest+8)))
-        d.error = send_pool(d.fd,request,low(word(rest)))
-    } else {
-        if slot == BUFFER {
-            for i in 0..5 { request.push_u32_le(low(word(rest+i*8))) }
-        }
-        d.error = send_all(d.fd,request)
-    }
-    save(d)
-    if d.error == 0 { owner+slot } else { 0 }
-}

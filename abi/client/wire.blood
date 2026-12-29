@@ -1,6 +1,7 @@
 namespace wlclientabi
 
 priv extern service Listener {
+    @indirect fn done(callback: u64, data: u64, object: u64, time: u32)
     @indirect fn global(callback: u64, data: u64, registry: u64, name: u32, @ptr interface: [u8], version: u32)
     @indirect fn format(callback: u64, data: u64, shm: u64, format: u32)
     @indirect fn released(callback: u64, data: u64, buffer: u64)
@@ -40,28 +41,14 @@ priv fn send_pool(fd: i32, bytes: [u8], pool_fd: u32) -> i32 needs { Native } {
     }
 }
 
-priv fn receive(fd: i32, mut bytes: [u8]) -> i32 needs { Native } {
-    let pos: u64 = 0
-    while pos < bytes.len() {
-        let n = bytes.len()-pos
-        match try Native.recv(fd,mut bytes[pos..],n,0) {
-            .Ok(k) if k > 0 => pos += k.to_u64()
-            .Err(e) if e.code == std.os.EINTR => continue
-            .Err(e) => return e.code
-            _ => return std.os.EPIPE
-        }
-    }
-    0
-}
-
-priv fn notify(d: Display, opcode: u32, payload: [u8]) -> bool needs { Native, Listener } {
+priv fn notify(p: Proxy, opcode: u32, payload: [u8]) -> bool needs { Native, Listener } {
     if payload.len() < 4 { return false }
     let name = std.bytes.load_u32_le(payload,0)
-    let ptr = d.display.owner+REGISTRY
+    let ptr = p.owner+REGISTRY
     if opcode == 1 && payload.len() == 4 {
-        if d.listener != 0 {
-            let callback = word(d.listener+8)
-            if callback != 0 { Listener.removed(callback,d.data,ptr,name) }
+        if p.listener != 0 {
+            let callback = word(p.listener+8)
+            if callback != 0 { Listener.removed(callback,p.data,ptr,name) }
         }
         return true
     }
@@ -70,51 +57,181 @@ priv fn notify(d: Display, opcode: u32, payload: [u8]) -> bool needs { Native, L
     if n < 2 || 12+((n+3)/4)*4 != payload.len() || payload[7+n] != 0 { return false }
     for i in 8..(7+n) { if payload[i] == 0 { return false } }
     let version = std.bytes.load_u32_le(payload,payload.len()-4)
-    if d.listener != 0 {
-        let callback = word(d.listener)
-        if callback != 0 { Listener.global(callback,d.data,ptr,name,payload[8..8+n],version) }
+    if p.listener != 0 {
+        let callback = word(p.listener)
+        if callback != 0 { Listener.global(callback,p.data,ptr,name,payload[8..8+n],version) }
     }
     true
 }
 
-priv fn sync(d: Display, callback: u32, mut count: i32) -> i32 needs { Native, Listener } {
-    let request = std.bytes.Bytes.new()
-    request.push_u32_le(1)
-    request.push_u32_le(12u32 << 16)
-    request.push_u32_le(callback)
-    let sent = send_all(d.fd,request)
-    if sent != 0 { return sent }
-    let header: [u8; 8] = [0; 8]
-    let body: [u8; 4096] = [0; 4096]
+// Return the slot for a live wire object. IDs monotonically increase, so
+// events for locally destroyed callbacks can never reach a newer listener.
+priv fn lookup(owner: u64, id: u32) -> u64 needs { Native } {
+    if id == 0 { return 0 }
+    if id == 1 { return owner }
+    let ptr = owner+REGISTRY
+    while ptr < owner+INPUT {
+        if proxy(ptr).id == id { return ptr }
+        ptr += STRIDE
+    }
+    0
+}
+
+priv fn display_error(mut d: Display, bytes: [u8]) -> i32 needs { Native } {
+    if bytes.len() < 16 { return std.os.EPROTO }
+    let length = std.bytes.load_u32_le(bytes,8).to_u64()
+    if length == 0 || 12+((length+3)/4)*4 != bytes.len() || bytes[11+length] != 0 { return std.os.EPROTO }
+    d.protocol_id = std.bytes.load_u32_le(bytes,0)
+    d.protocol_code = std.bytes.load_u32_le(bytes,4)
+    let ptr = lookup(d.display.owner,d.protocol_id)
+    d.protocol_api = proxy(ptr).api
+    if ptr == d.display.owner {
+        if d.protocol_code == 2 { return 12 } // WL_DISPLAY_ERROR_NO_MEMORY
+        if d.protocol_code == 3 { return 14 } // WL_DISPLAY_ERROR_IMPLEMENTATION
+        if d.protocol_code < 2 { return 22 }
+    }
+    std.os.EPROTO
+}
+
+priv fn deliver(mut d: Display, target: u32, opcode: u32, payload: [u8]) -> i32 needs { Native, Listener } {
+    if target == 1 {
+        if opcode == 0 { return display_error(mut d,payload) }
+        if opcode == 1 && payload.len() == 4 { return 0 }
+        return std.os.EPROTO
+    }
+    let owner = d.display.owner
+    let ptr = lookup(owner,target)
+    if ptr == 0 {
+        if target >= 2 && target < d.next { return 0 }
+        return std.os.EPROTO
+    }
+    let p = proxy(ptr)
+    if ptr == owner+REGISTRY {
+        if !notify(p,opcode,payload) { return std.os.EPROTO }
+        return 0
+    }
+    if opcode != 0 { return std.os.EPROTO }
+    let handler = if p.listener == 0 { 0u64 } else { word(p.listener) }
+    if ptr == owner+BUFFER && payload.is_empty() {
+        if handler != 0 { Listener.released(handler,p.data,ptr) }
+    } else if ptr == owner+SHM && payload.len() == 4 {
+        if handler != 0 { Listener.format(handler,p.data,ptr,std.bytes.load_u32_le(payload,0)) }
+    } else if (ptr == owner+FRAME || ptr == owner+SYNC) && payload.len() == 4 {
+        if handler != 0 { Listener.done(handler,p.data,ptr,std.bytes.load_u32_le(payload,0)) }
+    } else { return std.os.EPROTO }
+    0
+}
+
+// A single read can contain a partial message, many events, or both.
+// Keep incomplete bytes and events following a sync across calls.
+priv fn next_size(bytes: [u8]) -> u64 {
+    if bytes.len() < 8 { return 0 }
+    let size = (std.bytes.load_u32_le(bytes,4) >> 16).to_u64()
+    if size < 8 || size%4 != 0 || size > 4104 { return 1 }
+    if bytes.len() < size { 0 } else { size }
+}
+
+priv fn refill(fd: i32, mut space: [u8], mut n: u64) -> i32 needs { Native } {
+    if n >= space.len() { return std.os.EPROTO }
     loop {
-        let error = receive(d.fd,mut header)
-        if error != 0 { return error }
-        let target = std.bytes.load_u32_le(header,0)
-        let fields = std.bytes.load_u32_le(header,4)
-        let opcode = fields & 65535
-        let size = (fields >> 16).to_u64()
-        if size < 8 || size%4 != 0 || size-8 > body.len() { return std.os.EPROTO }
-        let problem = receive(d.fd,mut body[..size-8])
-        if problem != 0 { return problem }
-        if target == 1 && opcode == 1 && size == 12 { continue } // delete_id, no ID reuse
-        count += 1
-        if target == callback && opcode == 0 && size == 12 { return 0 }
-        if target != 0 && target == d.shm.id && opcode == 0 && size == 12 {
-            if d.shm_listener != 0 {
-                let handler = word(d.shm_listener)
-                if handler != 0 { Listener.format(handler,d.shm_data,d.display.owner+SHM,std.bytes.load_u32_le(body,0)) }
-            }
-            continue
-        }
-        if target != 0 && target == d.buffer.id && opcode == 0 && size == 8 {
-            if d.buffer_listener != 0 {
-                let handler = word(d.buffer_listener)
-                if handler != 0 { Listener.released(handler,d.buffer_data,d.display.owner+BUFFER) }
-            }
-            continue
-        }
-        if target == 0 || target != d.registry.id || !notify(d,opcode,body[..size-8]) {
-            return std.os.EPROTO
+        let remaining = space.len()-n
+        match try Native.recv(fd,mut space[n..],remaining,0) {
+            .Ok(k) if k > 0 => { n += k.to_u64(); return 0 }
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) => return e.code
+            _ => return std.os.EPIPE
         }
     }
+}
+
+@derive(Copy)
+priv enum Mode { Roundtrip, Dispatch, Pending, Single, Read }
+
+priv fn process(mut d: Display, mode: Mode, mut count: i32) -> i32 needs { Native, Listener } {
+    let owner = d.display.owner
+    let callback: u32 = 0
+    if mode is .Roundtrip {
+        if d.next >= 0xff000000 { return 12 }
+        callback = d.next
+        d.next += 1
+        let sent = transmit(d.fd,[1,12u32 << 16,callback],3,false,0)
+        if sent != 0 { return sent }
+    }
+    d.busy = 1
+    save(d)
+    let buffer: [u8; 8192] = [0; 8192]
+    let n = d.pending
+    if n > 0 { let _ = Native.copy(mut buffer,owner+INPUT,n) }
+    let start: u64 = 0
+    loop {
+        let size = next_size(buffer[start..n])
+        if size == 1 { return std.os.EPROTO }
+        if size == 0 {
+            if mode is .Pending || mode is .Single || (mode is .Dispatch && count > 0) { break }
+            if start > 0 {
+                n -= start
+                for i in 0..n { buffer[i] = buffer[start+i] }
+                start = 0
+            }
+            let error = refill(d.fd,mut buffer,mut n)
+            if error != 0 { return error }
+            if mode is .Read { break }
+            continue
+        }
+        let target = std.bytes.load_u32_le(buffer,start)
+        let opcode = std.bytes.load_u32_le(buffer,start+4) & 65535
+        let from = start+8
+        start += size
+        if callback != 0 && target == callback {
+            if opcode != 0 || size != 12 { return std.os.EPROTO }
+            count += 1
+            break
+        }
+        let error = deliver(mut d,target,opcode,buffer[from..start])
+        if error != 0 { return error }
+        if target == 1 { continue }
+        // A listener may bind a global or destroy its own proxy.
+        let updated = load(owner)
+        d.next = updated.next
+        d.display = updated.display
+        if updated.error != 0 { return updated.error }
+        count += 1
+        if mode is .Single { break }
+    }
+    d.pending = n-start
+    if d.pending > 0 { let _ = Native.put_bytes(owner+INPUT,buffer[start..n],d.pending) }
+    0
+}
+
+priv fn run_display(ptr: u64, mode: Mode) -> i32 needs { Native, Listener } {
+    let d = load(ptr)
+    if d.error != 0 { set_errno(d.error); return -1 }
+    let expected = if mode is .Read { 2u32 } else { 0u32 }
+    if d.busy != expected { set_errno(16); return -1 }
+    let count: i32 = 0
+    d.error = process(mut d,mode,mut count)
+    d.busy = 0
+    save(d)
+    if d.error != 0 { set_errno(d.error); return -1 }
+    count
+}
+
+@export("wl_display_prepare_read")
+pub fn prepare(ptr: u64) -> i32 needs { Native } {
+    let d = load(ptr)
+    if d.error != 0 { set_errno(d.error); return -1 }
+    if d.busy != 0 { set_errno(16); return -1 }
+    if d.pending >= 8 {
+        let size = (word(ptr+INPUT) >> 48)
+        if size <= d.pending { set_errno(11); return -1 }
+    }
+    d.busy = 2
+    save(d)
+    0
+}
+
+@export("wl_display_cancel_read")
+pub fn cancel(ptr: u64) needs { Native } {
+    let d = load(ptr)
+    if d.busy == 2 { d.busy = 0; save(d) }
 }
