@@ -86,7 +86,9 @@ jobs:
 
       - name: Compare the isolated client ABI and SHM lifecycle
         if: matrix.blood == '0.0.26'
-        run: ABI_WESTON=1 tests/client-abi.sh
+        run: |
+          ABI_WESTON=1 ABI_BENCH_TSV="$RUNNER_TEMP/abi.tsv" BENCH_ROUNDS=3 tests/client-abi.sh
+          test "$(wc -l < "$RUNNER_TEMP/abi.tsv")" -eq 7
 
       - name: Test the official UI on the private compositor
         if: matrix.blood == '0.0.26' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/validation/'))

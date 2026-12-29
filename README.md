@@ -101,7 +101,8 @@ SHM pixels and the window prints `frame 640x360 XRGB8888` followed by
 Desktop Bridge includes an optional [official UI adapter](docs/UI-ADAPTER.md),
 [a C client compatibility test](docs/CLIENT-ABI.md) and
 [virtual output checks](docs/VIRTUAL-OUTPUTS.md). The client experiment
-covers 14 of 86 exports on Linux x86-64. The default SDK still uses
+covers 40 of 86 exports on Linux x86-64, including default queue dispatch,
+frame callbacks and SHM reuse. See the [paired measurements](docs/PERFORMANCE.md#desktop-bridge-client-abi). The default SDK still uses
 libwayland. [Reproduce the experiments](docs/EXPERIMENTS.md).
 
 ## Test a native client without a display

@@ -77,6 +77,26 @@ with tempfile.TemporaryDirectory() as tmp:
             assert len(values) == 9
             row = re.search(fr'<tr data-peer="{peer}">(.*?)</tr>', comparison)[1]
             assert re.findall(r"<td>(.*?)</td>", row)[int(batch == "32")] == f"{median(values):.3f}"
+    # Validate the recorded candidate comparison, never a timing threshold on a CI host.
+    data_dir = root / "docs/perf/0.1.6"
+    measurements = (root / "docs/PERFORMANCE.md").read_text()
+    with (data_dir / "client-abi.tsv").open() as data:
+        latency = list(csv.DictReader(data, delimiter="\t"))
+    assert len(latency) == 45
+    for client in ("system", "candidate", "baseline"):
+        values = [int(r["roundtrip_ns_8192"]) / 8192000 for r in latency if r["client"] == client]
+        assert len(values) == 15 and min(values) > 0
+        assert f"| {min(values):.3f} | {median(values):.3f} | {max(values):.3f} |" in measurements
+    with (data_dir / "echo-paired.tsv").open() as data:
+        pairs = list(csv.DictReader(data, delimiter="\t"))
+    assert len(pairs) == 84
+    for transport in ("Blood", "Native"):
+        for batch in ("1", "32"):
+            group = [r for r in pairs if r["transport"] == transport and r["batch"] == batch]
+            assert sorted(int(r["round"]) for r in group) == list(range(1, 22))
+            before, after = [median(int(r[k + "_ns_8192"]) for r in group) / 8192000
+                             for k in ("baseline", "candidate")]
+            assert f"| {batch} | {before:.3f} | {after:.3f} |" in measurements
     sitemap = etree.parse(site / "sitemap.xml")
     assert len(sitemap.findall("{*}url")) == len(pages)
     assert json.loads((root / "context7.json").read_text())["projectTitle"] == "blood-wayland"

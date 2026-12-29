@@ -25,7 +25,9 @@ The [counter client](../tests/official-ui/client.blood) uses the optional
 [private compositor](../tests/official-ui/server.blood) drives keyboard
 and pointer input, changes focus, resizes one window 100 times and checks
 pixels at 125%, 150% and 100%. The test uses the upstream UI sources in
-a temporary workspace. The standard SDK has no dependency on ui.
+a temporary workspace. For a direct package import with Fedora system Clang, run
+`tests/official-ui.sh --external`. See the [header path limitation](UI-ADAPTER.md#external-ui-import).
+The standard SDK has no dependency on ui.
 
 The [0.1.5 fixture](https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/docs/EXPERIMENTS.md)
 used a single button and two frames. Use that tag to repeat the old test.
@@ -33,9 +35,9 @@ used a single button and two frames. Use that tag to repeat the old test.
 ## Experimental client ABI
 
 Run `tests/client-abi.sh` to compare registry discovery, compositor binding,
-roundtrips SHM pixels, buffer release and server shutdown with one C executable. The [compatibility
-report](CLIENT-ABI.md) lists the 14 supported client exports, the single-buffer
-SHM path and the missing features. Keep the prototype
+roundtrips, SHM pixels, buffer release and server shutdown with one C executable. The [compatibility
+report](CLIENT-ABI.md) lists the 40 tested client exports, buffer reuse, default
+queue dispatch and the missing features. Keep the prototype
 isolated from desktop applications.
 
 ## Experimental libwayland-egl ABI

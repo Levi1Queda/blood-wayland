@@ -141,6 +141,18 @@ copy made the test exit 1 at window A, frame 0, pixel (146, 34).
 
 ### External UI import
 
+Use this alternative when Blood 0.0.26 and the distribution's Clang are on PATH.
+
+```sh
+tests/official-ui.sh --external
+```
+
+This mode resolves ui as an external dependency, verifies the expected
+commit in the lockfile and runs the same counter and two-output test.
+[Hosted Fedora 45 verification](https://github.com/Levi1Queda/blood-wayland/actions/runs/52510296421/job/162454102967)
+passed with the system Clang 23.1.8, ten verified dependencies, ABNT2 and
+114 frames. No changes to compiler checks or the upstream package are required.
+
 A separate offline consumer used the local Git cache and Blood 0.0.26.
 Both the counter and a minimal `ui.Scene.open` program used this import
 in their temporary manifests.
@@ -154,5 +166,6 @@ Dep { name: "ui", source: .Blood, allow_ffi: true,
 The counter passed `blood check`. Both native builds failed on
 `pkg/ui/linux/wayland_stubs.c`. Blood rejected Clang's resource header
 `lib/clang/23/include/__stddef_header_macro.h` outside the external package
-root (errno 1). The runner uses the unmodified packages as workspace
-members. External native linking remains open.
+root (errno 1). That host uses a user-local Clang with headers below the home directory.
+Use the default launcher there. It stages unmodified upstream packages
+as workspace members. The external test fails visibly on this configuration.

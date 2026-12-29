@@ -168,8 +168,8 @@ tests/interop.sh --fetch
 
 ## Sustained traffic
 
-The [manual stability workflow](../.github/workflows/stability.yml) checks
-out the dispatch SHA and runs `tests/bench.sh soak` with four clients for
+The [stability workflow](../.github/workflows/stability.yml) runs manually
+or on selected core changes under `validation/**`. It checks out the event SHA and runs `tests/bench.sh soak` with four clients for
 7,200 seconds. The command has a 135-minute deadline inside a 165-minute
 job. For a short local check, use a fresh log directory.
 
@@ -190,6 +190,9 @@ alone cannot establish a pass.
 Run `tests/bench.sh stress` to keep a single private server alive through successive groups of eight clients for two minutes. Every client checks 1,024 warmup and 8,192 timed echoes, then reconnects through a new process. The test samples server RSS and open descriptors between groups. It fails on a client error, server exit, more than one extra group's worth of descriptors or more than 4 MiB of final RSS growth. For a five-minute run, use `STRESS_SECONDS=300 STRESS_CLIENTS=8 tests/bench.sh stress`. Use a separate sanitizer pass for leak detection.
 
 ## Benchmark
+
+For the isolated client ABI and interleaved RC1 comparison, see the
+[Desktop Bridge measurements](PERFORMANCE.md#desktop-bridge-client-abi).
 
 Run `tests/compare.sh` to measure all four combinations of Blood and C clients and servers. Each pair exchanges 1,024 warmup requests and 8,192 timed requests over a private socket. The client checks each reply. The script reports the minimum, median and maximum time per echo across seven runs for batches of one and 32.
 

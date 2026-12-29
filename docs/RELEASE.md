@@ -2,7 +2,7 @@
 
 The scanner and package templates use version 0.1.6. Keep the SDK and each generated package pinned to their own revisions.
 
-## 0.1.6 Desktop Bridge • release candidate • 2026-12-29
+## 0.1.6 Desktop Bridge • release candidate 2 • 2026-12-29
 
 Fedora 45 Linux x86-64, Clang 23.1.8, system Wayland 1.26.0,
 wayland-protocols 1.50. The 0.0.25 and 0.0.26 compiler archives matched
@@ -28,16 +28,29 @@ the SHA-256 values in CI. Each run used a separate source copy and
   retained its state through 100 resizes, keyboard focus traversal on the
   secondary output and migration when it powered off. Scales are explicit.
   The supported demo stages pinned upstream sources in a temporary workspace.
-  Direct external `.Blood` linking still fails on a Clang resource header.
-- [Client ABI](CLIENT-ABI.md) covered 14 of 86 exports. Each library passed
-  100 registry cycles, 100 SHM frames and 100 peer closures with three open
+  Direct external `.Blood` linking passed with Fedora's system Clang.
+  A local Clang under the home directory still fails header validation.
+- [Client ABI](CLIENT-ABI.md) covered 40 of 86 exports. Each library passed
+  100 registry cycles, 300 SHM frames and 100 peer closures with three open
   descriptors before and after. The [EGL fixture](EXPERIMENTS.md#experimental-libwayland-egl-abi)
   passed three Blood tests and four export checks including driver callbacks.
   Both experiments run separately from the default SDK.
 - The 30-second four-client run completed 2,464 connections and 22,708,224
   checked replies. Samples showed nine descriptors and 2,436–2,456 KiB RSS.
-  Hosted CI, Weston, a fresh Blood Scanner classification and the two-hour
-  [stability run](TESTING.md#sustained-traffic) remain unverified.
+  The [two-hour run](https://github.com/Levi1Queda/blood-wayland/actions/runs/52508631205)
+  targets the standard SDK at 1f47ea0. It excludes the private C prototype.
+  Check the artifact for final status before claiming a two-hour pass.
+- [Hosted verification](https://github.com/Levi1Queda/blood-wayland/actions/runs/52510296421/job/162454102967)
+  at 7a09d9b passed on Blood 0.0.26 with Weston 15.0.2, both UI import
+  modes and real ABNT2 translation. The private C consumer bound globals,
+  checked SHM formats and exercised region and surface lifetime against
+  Weston. The [scanner](https://github.com/Levi1Queda/blood-wayland/actions/runs/52510296503)
+  reported 88/100 and a clear gate. Later tests added an explicit check
+  for prepare-read after callback cancellation.
+- [Benchmarks](PERFORMANCE.md#desktop-bridge-client-abi) include 15 rotated
+  roundtrip measurements per client and 21 paired echo measurements per
+  SDK and batch size. The default and native client/server binaries in
+  the paired test were byte-identical to the RC1 builds.
 
 ### Reproduce the main candidate checks
 

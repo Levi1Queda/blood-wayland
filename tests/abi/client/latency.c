@@ -1,6 +1,8 @@
 // Measure only checked wl_display_roundtrip calls. The private server runs
 // the installed libwayland-server event loop on the same CPU as the client.
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <sys/stat.h>
 #include <assert.h>
 #include <inttypes.h>
 #include <signal.h>
@@ -25,9 +27,14 @@ static void disconnected(struct wl_listener *listener, void *data) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
+    Dl_info info;
+    struct stat expected, loaded;
+    assert(dladdr((void *)wl_display_roundtrip, &info));
+    assert(stat(argv[2], &expected) == 0 && stat(info.dli_fname, &loaded) == 0);
+    assert(expected.st_dev == loaded.st_dev && expected.st_ino == loaded.st_ino);
     char path[108];
-    int n = snprintf(path, sizeof path, "%s/bench", argv[1]);
+    int n = snprintf(path, sizeof path, "%s/bench-socket", argv[1]);
     assert(n > 0 && (size_t)n < sizeof path);
     struct wl_display *host = wl_display_create();
     assert(host && wl_display_add_socket(host, path) == 0);

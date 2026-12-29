@@ -279,6 +279,24 @@ static void queue_test(void)
     CHECK(recv(sockets[1], request, sizeof request, MSG_WAITALL) == sizeof request);
     uint32_t retired = request[2];
     wl_callback_destroy(old);
+    const uint32_t stale[] = {retired, 12u<<16, 99};
+    CHECK(write(sockets[1], stale, sizeof stale) == sizeof stale);
+    CHECK(wl_display_prepare_read(d) == 0 && wl_display_read_events(d) == 0);
+    CHECK(wl_display_prepare_read(d) == 0);
+    wl_display_cancel_read(d);
+    CHECK(wl_display_dispatch_pending(d) == 0);
+    const uint32_t deletion[] = {1, (12u<<16)|1, retired};
+    CHECK(write(sockets[1], deletion, sizeof deletion) == sizeof deletion);
+    CHECK(wl_display_prepare_read(d) == 0 && wl_display_read_events(d) == 0);
+    CHECK(wl_display_prepare_read(d) == 0);
+    wl_display_cancel_read(d);
+    CHECK(wl_display_dispatch_pending(d) == 1);
+
+    struct wl_callback *cancelled = wl_display_sync(d);
+    CHECK(cancelled && wl_display_flush(d) >= 0);
+    CHECK(recv(sockets[1], request, sizeof request, MSG_WAITALL) == sizeof request);
+    retired = request[2];
+    wl_callback_destroy(cancelled);
     struct frame f = { .callback = wl_display_sync(d) };
     CHECK(f.callback && wl_callback_add_listener(f.callback, &completion, &f) == 0);
     CHECK(wl_display_flush(d) >= 0);

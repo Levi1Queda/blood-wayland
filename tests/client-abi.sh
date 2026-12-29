@@ -15,11 +15,12 @@ reference="$(pkg-config --variable=libdir wayland-client)/$soname"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)
-mkdir "$tmp/client" "$tmp/lib"
-cp abi/client/*.blood abi/client/*.S "$tmp/client/"
-cp tests/abi/client/roundtrip_tests.blood "$tmp/client/roundtrip.blood"
-(
-    cd "$tmp"
+build_library() (
+    local source=$1 out=$2
+    mkdir -p "$out/client" "$out/lib"
+    cp "$source"/abi/client/*.blood "$source"/abi/client/*.S "$out/client/"
+    cp "$source/tests/abi/client/roundtrip_tests.blood" "$out/client/roundtrip.blood"
+    cd "$out"
     echo 'Workspace { members: ["client"] }' > workspace.blood
     blood --version
     blood pkg lock
@@ -32,6 +33,7 @@ cp tests/abi/client/roundtrip_tests.blood "$tmp/client/roundtrip.blood"
         client/interfaces.S client/marshal.S -Wl,--whole-archive client.a -Wl,--no-whole-archive \
         -o "lib/$soname" -lpthread -lm -ldl
 )
+build_library "$PWD" "$tmp"
 # PIC avoids copy relocations for the wl_interface objects.
 cc -std=c11 -Wall -Wextra -Werror -fPIC -pie -Wl,-z,now tests/abi/client/consumer.c \
     -o "$tmp/consumer" $(pkg-config --cflags --libs wayland-client) -ldl
@@ -44,4 +46,15 @@ if [[ ${ABI_WESTON:-0} == 1 ]]; then
     cc -std=c11 -Wall -Wextra -Werror -fPIC -pie tests/abi/client/weston.c -o "$tmp/weston-client" \
         $(pkg-config --cflags --libs wayland-client) -ldl
     tests/weston.sh "$tmp/weston-client" "$reference" "$tmp/lib/$soname"
+fi
+
+if [[ -n ${ABI_BENCH_TSV:-} ]]; then
+    libraries=("$reference" "$tmp/lib/$soname")
+    if [[ -n ${ABI_BASELINE:-} ]]; then
+        build_library "$ABI_BASELINE" "$tmp/base"
+        libraries+=("$tmp/base/lib/$soname")
+    fi
+    cc -std=c11 -O3 -fPIC -pie -Wall -Wextra -Werror tests/abi/client/latency.c -o "$tmp/latency" \
+        $(pkg-config --cflags --libs wayland-client wayland-server) -ldl
+    python3 tests/abi/client/latency.py "$ABI_BENCH_TSV" "$tmp/latency" "${libraries[@]}"
 fi

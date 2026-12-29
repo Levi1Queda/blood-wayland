@@ -38,7 +38,9 @@ The unsafe exception is isolated to tests and opt-in extensions:
 
 - The [client ABI fixture](tests/abi/client/roundtrip_tests.blood) calls
   listener pointers supplied by the trusted C consumer. Keep the listener,
-  proxy and user data alive. Never disconnect or mutate them in a callback.
+  proxy and user data alive. The consumer
+  can retire a completed callback or bind a global during delivery.
+  Never disconnect or dispatch recursively from a listener.
   The [private runner](tests/client-abi.sh) links this fixture only inside
   its temporary workspace. The [supported call patterns](docs/CLIENT-ABI.md)
   cover a narrow Linux x86-64 test case. Never use the prototype in place

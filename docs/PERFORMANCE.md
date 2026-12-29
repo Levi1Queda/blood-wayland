@@ -1,3 +1,66 @@
+# Desktop Bridge client ABI
+
+Fedora 45 x86-64, Ryzen 5 PRO 4650U, CPU 8, Blood 0.0.26 (9278c48e)
+release, GCC 16.2.1, Wayland 1.26.0, 29 December 2026. These measurements
+cover private socket traffic on one host. They do not measure graphics,
+input latency or performance on other machines.
+
+## C roundtrip latency
+
+The [benchmark](../tests/abi/client/latency.c) links one C executable
+against the system headers. The installed libwayland-server services all
+three clients. The runner checks the library actually loaded, uses a
+private socket, warms up for 1,024 calls and measures 8,192 synchronous
+`wl_display_roundtrip` calls with CLOCK_MONOTONIC. Startup, connection
+and teardown are outside the timer. The client and server share one CPU.
+
+[15 rotated rounds](perf/0.1.6/client-abi.tsv) gave these microseconds per call.
+
+| Client | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| RC1 prototype | 14.339 | 14.450 | 14.867 |
+| RC2 prototype | 12.668 | 12.818 | 13.474 |
+| System client | 14.809 | 14.913 | 15.516 |
+
+The median fell **11.3% against RC1**. RC2 finished ahead in 15 of 15
+paired runs. It packs sync requests in fixed storage and can consume
+multiple events per read. The system library implements a broader API.
+The [first pass](perf/0.1.6/client-abi-first.tsv) preceded the final
+retired-callback and delete-ID handling changes.
+
+## SDK echo control
+
+The first sequential series ([RC1](perf/0.1.6/echo-rc1.tsv),
+[RC2](perf/0.1.6/echo-rc2.tsv)) showed a 4.4% higher median for packed
+batches. A [paired repeat](perf/0.1.6/echo-paired.tsv) alternated which
+build ran first in 21 rounds. Both SDKs used the same test sources and
+produced byte-identical client, server and packed transport binaries.
+The isolated C prototype is not linked into these applications.
+
+| Transport | In flight | RC1 µs/reply | RC2 µs/reply |
+| --- | ---: | ---: | ---: |
+| SDK via libwayland | 1 | 16.476 | 16.422 |
+| SDK via libwayland | 32 | 1.392 | 1.387 |
+| Native packed | 1 | 10.493 | 10.427 |
+| Native packed | 32 | 0.419 | 0.417 |
+
+All four paired medians differed by less than 0.7%. Treat this as run
+variation. Batch results are amortized throughput. Each sample checks
+1,024 warmup echoes and 8,192 timed replies.
+
+## Reproduce the comparison
+
+Use the same compiler for both builds. Set BASE to the extracted RC1
+source directory, or a checkout of the initial validation revision
+`1f47ea0`. Choose an available CPU and output paths that do not exist.
+The paired script prints the binary hashes for both builds.
+
+```sh
+BENCH_CPU=8 BENCH_ROUNDS=15 ABI_BASELINE="$BASE" ABI_BENCH_TSV=/tmp/abi.tsv tests/client-abi.sh
+BENCH_CPU=8 BENCH_ROUNDS=21 tests/bench/paired.sh "$BASE" /tmp/paired.tsv
+BENCH_CPU=8 BENCH_ROUNDS=9 BENCH_NATIVE=1 BENCH_TSV=/tmp/echo.tsv tests/bench.sh echo
+```
+
 # Native Performance • 0.1.5 development measurements
 
 Fedora 45 x86-64, Ryzen 5 PRO 4650U, logical CPU 8, Blood 0.0.23

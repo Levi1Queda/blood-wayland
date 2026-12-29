@@ -93,18 +93,14 @@ priv fn display_error(mut d: Display, bytes: [u8]) -> i32 needs { Native } {
     std.os.EPROTO
 }
 
-priv fn deliver(mut d: Display, target: u32, opcode: u32, payload: [u8]) -> i32 needs { Native, Listener } {
-    if target == 1 {
+priv fn deliver(mut d: Display, ptr: u64, opcode: u32, payload: [u8]) -> i32 needs { Native, Listener } {
+    if ptr == d.display.owner {
         if opcode == 0 { return display_error(mut d,payload) }
         if opcode == 1 && payload.len() == 4 { return 0 }
         return std.os.EPROTO
     }
     let owner = d.display.owner
-    let ptr = lookup(owner,target)
-    if ptr == 0 {
-        if target >= 2 && target < d.next { return 0 }
-        return std.os.EPROTO
-    }
+    if ptr == 0 { return std.os.EPROTO }
     let p = proxy(ptr)
     if ptr == owner+REGISTRY {
         if !notify(p,opcode,payload) { return std.os.EPROTO }
@@ -187,9 +183,15 @@ priv fn process(mut d: Display, mode: Mode, mut count: i32) -> i32 needs { Nativ
             count += 1
             break
         }
-        let error = deliver(mut d,target,opcode,buffer[from..start])
+        let ptr = lookup(owner,target)
+        // A locally destroyed proxy may still have messages in transit.
+        if ptr == 0 && target >= 2 && target < d.next { continue }
+        let error = deliver(mut d,ptr,opcode,buffer[from..start])
         if error != 0 { return error }
-        if target == 1 { continue }
+        if target == 1 {
+            if !(mode is .Read) { count += 1 }
+            continue
+        }
         // A listener may bind a global or destroy its own proxy.
         let updated = load(owner)
         d.next = updated.next
@@ -221,9 +223,20 @@ pub fn prepare(ptr: u64) -> i32 needs { Native } {
     let d = load(ptr)
     if d.error != 0 { set_errno(d.error); return -1 }
     if d.busy != 0 { set_errno(16); return -1 }
-    if d.pending >= 8 {
-        let size = (word(ptr+INPUT) >> 48)
-        if size <= d.pending { set_errno(11); return -1 }
+    // Only queued application events block prepare_read. Internal
+    // delete_id traffic and completions of retired callbacks do not.
+    let pos: u64 = 0
+    while d.pending-pos >= 8 {
+        let header = word(ptr+INPUT+pos)
+        let size = header >> 48
+        if size < 8 || size%4 != 0 || size > 4104 { set_errno(11); return -1 }
+        if size > d.pending-pos { break }
+        let target = low(header)
+        if target != 1 && (target == 0 || target >= d.next || lookup(ptr,target) != 0) {
+            set_errno(11)
+            return -1
+        }
+        pos += size
     }
     d.busy = 2
     save(d)
