@@ -1,0 +1,50 @@
+namespace scale_host
+
+// Drive scale changes before the frame callback so that the next commit
+// can use the new size without a redundant submission at the previous scale.
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 640, height: 360 },
+            wlcompositor.Policy { width: 321, height: 181, scale_120: 150 })?
+        let socket = host.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        let pixels: Vec<u8> = []
+        let frames: u64 = 0
+        loop {
+            desk.dispatch(mut host,500)?
+            assert desk.rejections() == 0
+            if frames > 0 && desk.client_count() == 0 { break }
+            if !desk.needs_frame() { continue }
+            let _ = desk.render(mut pixels)
+            let nodes = desk.scene()
+            if !nodes.is_empty() && desk.frame_pending(nodes[0].surface)? {
+                assert nodes.len() == 1 && frames < 5
+                let id = nodes[0].surface
+                let r = nodes[0].area
+                let (width,height) = desk.buffer_size(id)?
+                std.sys.Stdio.write_out("buffer ${width}x$height\n")?
+                assert r.width == (if frames == 4 { 640 } else { 321 })
+                assert r.height == (if frames == 4 { 360 } else { 181 })
+                let raw = desk.surface_bytes(id)?
+                assert raw.len() == (width*height*4).to_u64()
+                let first = (r.y*640+r.x).to_u64()*4
+                let last = ((r.y+r.height-1)*640+r.x+r.width-1).to_u64()*4
+                assert raw[0] == 10+frames.to_u8() && raw[raw.len()-2] == 240
+                assert pixels[first] == raw[0] && pixels[last+2] == 240
+                frames += 1
+                if frames == 2 { desk.prefer_scale(mut host,180)? }
+                if frames == 4 {
+                    desk.prefer_scale(mut host,120)?
+                    desk.place(id,0,0)?
+                    desk.resize_window(mut host,id,640,360)?
+                }
+                if frames == 5 { desk.close_window(mut host,id)? }
+            }
+            desk.present(mut host)?
+        }
+        assert frames == 5
+        std.sys.Stdio.write_out("five frames verified before and after composition\n")?
+    }
+}

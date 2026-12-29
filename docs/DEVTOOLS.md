@@ -19,7 +19,7 @@ change the working directory, including the base for XML paths.
 The last command opens a window. Generation, validation, builds and tests
 can run without a display. `doctor --json` checks Blood, Clang, pkg-config,
 Wayland libraries and SDK XML availability without connecting to a session.
-Add `--live` to check advertised versions and the integer or fractional scale path. This connects to the selected display and reports missing prerequisites for an xdg window. Use Blood 0.0.23 and the [Linux SDK requirements](../README.md). The CLI
+Add `--live` to check advertised versions and the integer or fractional scale path. This connects to the selected display and reports missing prerequisites for an xdg window. Use Blood 0.0.26 and the [Linux SDK requirements](../README.md). The CLI
 does not install tools. Set `WL_SCAN` to the absolute path of a matching
 scanner to skip compiling it. `WAYLAND_XML` overrides the core XML path.
 The default binary cache is `$XDG_CACHE_HOME/blood-wayland` or
@@ -48,7 +48,8 @@ tests. At the SDK root, `./bwl test` runs the scanner tests.
 ## SDK protocol lists
 
 For template projects, the lock includes the distinct XMLs from both
-[client.list](../protocols/client.list) and [server.list](../protocols/server.list).
+[client.list](../protocols/client.list), [server.list](../protocols/server.list)
+and the [bundled wlr protocols](../protocols/README.md).
 Run generate and review the updated lock after upgrading the SDK. The
 standalone security broker is assembled separately through the
 [opt-in workflow](EXTENSIONS.md).
@@ -68,7 +69,7 @@ standalone security broker is assembled separately through the
 ```
 
 With no input, `protocols` lists the installed XML filenames by stem,
-the vendored layer-shell protocol, `core` and any custom paths configured
+the bundled wlr protocols, `core` and any custom paths configured
 in the current project. With inputs, it describes declarations. Use
 `--json` for documentation and argument details. See [scanner validation
 and comparison](SCANNER.md) for external references and breaking changes.

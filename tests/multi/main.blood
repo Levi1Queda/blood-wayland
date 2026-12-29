@@ -199,6 +199,7 @@ pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.s
         registry_versions()?
         managed_pools()?
         swapchain()?
+        alternate_chains()?
         trace_messages()?
         budgets()?
         stream_pressure()?

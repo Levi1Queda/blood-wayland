@@ -1,4 +1,57 @@
-# Interoperability with ribelo/bwl
+# Interoperability in 0.1.5
+
+The [six-way study](PERFORMANCE.md) pins
+[ribelo/bwl](https://github.com/ribelo/bwl/tree/aa7d38f68448aaf0fcc33115183c6bf0edb7e929),
+[libwayland-blood](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13)
+and [Bloodland](https://tangled.org/rockorager.dev/bloodland/tree/accc40dd81067bc0e2747779275d8f215b69b584).
+The old bwl pin remains available without `--current`.
+
+## Native client scaling
+
+Run `examples/headless-scale.sh --release` from the SDK checkout. The
+[client](../examples/scale_client/main.blood) opens a native XDG window.
+The [headless compositor](../examples/scale_host/main.blood) records
+the submitted buffer size, checks two markers in the committed SHM
+snapshot, renders the scene, checks the markers again and completes the
+frame. Only commits with a frame callback count. Repositioning a window
+can cause a separate repaint without new client content.
+
+`tests/interop.sh --current --fetch` also runs
+[the bwl client adapter](../tests/interop/scale.blood) against the same
+host executable. Each client uses its public size API and draws the
+same markers. The server checks pixels and logical extents identically.
+The runner checks the recorded buffer sizes separately.
+
+| Preferred scale | Logical size | NativeWindow | bwl WaylandWindow aa7d38f |
+| --- | --- | --- | --- |
+| 125%, frames 1 and 2 | 321 × 181 | 401 × 226 | 321 × 181 |
+| 150%, frames 3 and 4 | 321 × 181 | 482 × 272 | 321 × 181 |
+| 100%, frame 5 | 640 × 360 | 640 × 360 | 640 × 360 |
+
+[Both runs completed](perf/0.1.5/windows.log). The difference measures
+client buffer negotiation on this software compositor. It says nothing
+about the bwl compositor's own scaling support or perceived image quality.
+
+## Shared library compatibility
+
+Run `ABI_PORT=/path/to/libwayland-blood tests/interop.sh --current --fetch`
+with Blood 0.0.23, nm, ldd and the normal test prerequisites.
+The [ABI runner](../tests/bench/abi.sh) exports the pinned port into
+a temporary directory and adds `-fPIC` to the two packages compiling C
+objects for the shared libraries. This fixes a Fedora linker relocation
+against stderr. No system installation or desktop-wide override is needed.
+
+The test checks the loader path and all 22 client and 42 server imports.
+It runs the same two SDK binaries with all four combinations of system and
+port libraries. Two more pairings use the port on the SDK side and bwl as
+the independent peer. All six passed locally. Tests cover XDG configuration,
+SHM pixels and close. The bwl compositor also captured the 640 × 360 to
+321 × 181 resize. This exercises a subset of the port's API. The echo
+benchmark separately uses the port's Blood package.
+
+---
+
+# 0.1.4 interoperability with ribelo/bwl
 
 Run from the SDK root on Linux x86-64 with Blood, Git, a C23 compiler,
 pkg-config, Wayland development files and wayland-protocols. The optional
@@ -13,7 +66,7 @@ tests/interop.sh --current --bench --fetch
 Replace `--fetch` with a checkout containing the selected commit for offline use.
 Both choices use Git objects and ignore local peer edits. The default preserves
 [61fefe7](https://github.com/ribelo/bwl/commit/61fefe76a2be861da8c8dadbf5ef705277ae30a8).
-`--current` pins [8cb28ae247](https://github.com/ribelo/bwl/commit/8cb28ae2479d22597f7a5affc6ea8beaed7bc5a2),
+The 0.1.4 `--current` option pinned [8cb28ae247](https://github.com/ribelo/bwl/commit/8cb28ae2479d22597f7a5affc6ea8beaed7bc5a2),
 the upstream HEAD checked on 2026-12-28. It never follows a moving branch.
 
 The temporary peer package includes the original runtime, generated protocols

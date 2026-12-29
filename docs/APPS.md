@@ -105,8 +105,11 @@ example reserves 32 pixels for `titlebar` and routes pointer presses to
 clipped, nearest-neighbor transformed image with source-over alpha.
 `premultiply` converts straight 0xAARRGGBB values. Submit the bounding
 rectangle from `damage()` with `present_damage`. Call `clean()` only after
-a successful submission. Partial damage still uploads the complete
-image to a free swapchain slot. `text` is a small-cap status font with
+a successful submission. Supply the entire image and include every changed
+pixel since the previous successful commit in the rectangle. The first
+upload for each slot is complete. Later uploads copy only the union of
+the damage this slot missed. Backpressure leaves all damage with the caller.
+[NativeWindow](NATIVE.md#experimental-native-window) takes full frames. `text` is a small-cap status font with
 Portuguese accents. Other Unicode scalars use a replacement glyph.
 `ppm()` and `from_ppm()` use binary P6 with maximum value 255.
 

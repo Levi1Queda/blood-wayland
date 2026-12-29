@@ -66,3 +66,14 @@ SH
 fi
 if [[ ${NATIVE_CAGE:-0} == 1 ]]; then tests/headless.sh "$tmp/peer"; fi
 if [[ ${NATIVE_WESTON:-0} == 1 ]]; then tests/weston.sh "$tmp/peer"; fi
+
+# Build the opt-in wlwindow API and reuse the independent resize peer.
+SDK_NATIVE_WINDOW=only SDK_EXAMPLE_DIR="$PWD/tests" scripts/sdk.sh --client-only "$tmp/app" native_window
+sed -e 's/^namespace window$/namespace native_window/' -e '/^test /,$d' examples/window/draw.blood > "$tmp/app/native_window/draw.blood"
+(cd "$tmp/app" && blood check && blood lint && blood build native_window.main "$profile" -o "$tmp/app-peer")
+libs=$(ldd "$tmp/app-peer")
+if [[ $libs == *libwayland* ]]; then echo "$libs" >&2; exit 1; fi
+timeout 15 "$tmp/window-server" "$tmp/app-peer"
+timeout 15 "$tmp/window-server" "$tmp/app-peer" --cancel-frame
+if [[ ${NATIVE_CAGE:-0} == 1 ]]; then tests/headless.sh "$tmp/app-peer"; fi
+if [[ ${NATIVE_WESTON:-0} == 1 ]]; then tests/weston.sh "$tmp/app-peer"; fi

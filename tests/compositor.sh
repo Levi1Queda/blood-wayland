@@ -13,7 +13,7 @@ fi
 base=$(pkg-config --variable=pkgdatadir wayland-protocols)
 protocols=()
 while IFS= read -r path; do protocols+=("$base/$path"); done <"$root/protocols/server.list"
-protocols+=("$root/protocols/wlr-layer-shell-unstable-v1.xml")
+protocols+=("$root"/protocols/wlr-*.xml)
 "$root/assemble.sh" --server "$tmp/wlserver" "${protocols[@]}"
 "$root/assemble.sh" "$tmp/wlgen" "${protocols[@]}"
 cp -r "$root/compositor" "$tmp/wlcompositor"
@@ -31,6 +31,7 @@ echo 'Workspace { members: ["wlserver","wlgen","wlcompositor","compositor_test"]
     env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$tmp/runtime" timeout -k 2 15 ./check
     test -z "$(ls -A runtime)"
 )
+if [[ ${WL_CLIPBOARD_TEST:-0} == 1 ]]; then timeout -k 2 25 "$root/tests/control.sh" "$tmp/check"; fi
 if [[ -n ${DESKTOP:-} ]]; then
     window=${SUNSET:-}
     if [[ -z $window ]]; then

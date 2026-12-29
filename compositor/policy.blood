@@ -5,6 +5,7 @@ namespace wlcompositor
 @derive(Copy)
 pub struct Policy {
     pub clipboard: bool = true
+    pub scale_120: u32 = 0
     pub gestures: bool = false
     pub workspaces: bool = false
     pub foreign_toplevels: bool = false

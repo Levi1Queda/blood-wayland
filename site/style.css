@@ -72,3 +72,40 @@ h1{font-size:clamp(2rem,6vw,3.2rem);letter-spacing:-.05em;line-height:1.1;margin
 body{overflow-wrap:anywhere}
 .card{min-width:0}
 @media(max-width:520px){.actions .btn{flex:1 0 auto;text-align:center}.stage figcaption{padding:.6rem}.lead{font-size:.95rem}}
+
+/* The two examples share one set of measured, keyboard-selectable scales. */
+.guide-bar,.comparison nav{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1.6rem;font-size:.86rem}
+.guide-bar{justify-content:space-between;color:var(--ink-2)}
+.comparison h1{margin-top:1.4rem}
+.comparison nav{margin-top:1.5rem}
+.comparison header,.comparison section{padding-bottom:2rem}
+.comparison section{padding-top:2rem}
+.comparison details{margin-top:1.25rem}
+.comparison summary{cursor:pointer;color:var(--red-hi)}
+.routes{display:grid;grid-template-columns:max-content 1fr;gap:1rem 2rem;margin:1.45rem 0 0}
+.routes dt{font-weight:bold}
+.routes dd{color:var(--ink-2);margin:0}
+.scale-demo{min-width:0;border:1px solid var(--rule);background:var(--surface);padding:1.2rem;margin:1.5rem 0}
+.scale-demo legend{background:var(--surface);color:var(--ink-2);font-size:.8rem;padding:0 .5rem}
+.scale-demo label{display:inline-block;cursor:pointer;padding:.45rem 1rem;color:var(--ink-2);border:1px solid var(--rule);font-weight:bold}
+.scale-demo input:checked+label{color:var(--ink);background:#391119;border-color:var(--red-hi)}
+.scale-demo input:focus-visible+label,.comparison :focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.scale-view{display:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem 1.5rem;margin-top:1.35rem}
+#s125:checked~.scale-board .at125,#s150:checked~.scale-board .at150,#s100:checked~.scale-board .at100{display:grid}
+.scale-size{display:flex;flex-direction:column;align-items:flex-start;font-size:.88rem}
+.scale-size span{color:var(--ink-2);font-variant-numeric:tabular-nums;margin-bottom:.7rem}
+.scale-size i{display:block;aspect-ratio:16/9;width:var(--width);margin-top:auto;border:1px solid currentColor;color:var(--red-hi);background-color:#290f16;background-image:linear-gradient(to right,#f5546a2e 1px,transparent 1px),linear-gradient(#f5546a2e 1px,transparent 1px);background-size:12px 12px}
+.scale-size:nth-child(2) i{filter:grayscale(1);color:var(--ink-2)}
+.scale-view p{grid-column:1/-1;margin:0;font-size:.82rem}
+.comparison .echo th{overflow-wrap:normal}
+.comparison .echo tbody th{font-weight:normal}
+.comparison .echo [data-peer=Native]{background:#260c12}
+@media(max-width:570px){
+  .routes{grid-template-columns:1fr;gap:.35rem}
+  .routes dt:not(:first-child){margin-top:.75rem}
+  .scale-demo{padding:.85rem}
+  .scale-demo label{padding:.45rem .8rem}
+  .scale-view{gap:.8rem}
+  .scale-size,.scale-view p{font-size:.78rem}
+  .comparison .echo th{overflow-wrap:anywhere}
+}

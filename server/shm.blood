@@ -39,7 +39,13 @@ pub fn Server.read_pixels(s: Server, b: ShmBuffer, x: u32, y: u32, mut bytes: [u
 /// Read a tightly packed rectangle in its original format. Contiguous rows
 /// use a single pread. On a short read discard the whole output.
 pub fn Server.read_rect(s: Server, b: ShmBuffer, x: u32, y: u32, width: u32, height: u32, mut bytes: [u8]) needs { Native } fails { Error } {
-    if b.tracked != 0 && !s.buffers.contains(b.tracked) { fail .Closed }
+    let base: u64 = 0
+    if b.tracked != 0 {
+        let .Some(row) = s.buffers.get_view(b.tracked) else { fail .Closed }
+        if row.layout.file != b.file { fail .Closed }
+        let .Some(pool) = s.pools.get_view(row.pool) else { fail .Closed }
+        base = pool.addr
+    }
     if width == 0 || height == 0 || x > b.width || y > b.height || width > b.width-x || height > b.height-y {
         fail .Argument
     }
@@ -48,11 +54,19 @@ pub fn Server.read_rect(s: Server, b: ShmBuffer, x: u32, y: u32, width: u32, hei
     let stride = b.stride.to_u64()
     let start = b.offset.to_u64()+y.to_u64()*stride+x.to_u64()*b.bytes_per_pixel()
     if height == 1 || row_bytes == stride {
+        if base != 0 {
+            let _ = Native.read_bytes(mut bytes,base+start,bytes.len())
+            return
+        }
         if s.read_at(b.file,start,mut bytes)? != bytes.len() { fail .Transport }
         return
     }
     for row in 0..height.to_u64() {
         let at = row*row_bytes
+        if base != 0 {
+            let _ = Native.read_bytes(mut bytes[at..at+row_bytes],base+start+row*stride,row_bytes)
+            continue
+        }
         if s.read_at(b.file,start+row*stride,mut bytes[at..at+row_bytes])? != row_bytes { fail .Transport }
     }
 }

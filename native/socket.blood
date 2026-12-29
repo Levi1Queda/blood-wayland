@@ -3,6 +3,8 @@ namespace wlnative
 // Linux x86-64. Only libc socket, memory and descriptor operations cross
 // this boundary. All protocol state and wire encoding live in Blood.
 pub extern service Native {
+    priv fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    priv fn pwrite(fd: i32, @ptr data: [u8], n: u64, offset: i64) -> i64 = "pwrite"
     priv fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
     priv fn bind(fd: i32, @ptr address: [u8], len: u32) -> i32 = "bind"
     priv fn connect(fd: i32, @ptr address: [u8], len: u32) -> i32 = "connect"
@@ -14,6 +16,7 @@ pub extern service Native {
     priv fn fcntl(fd: i32, cmd: i32, ...value: i32) -> i32 = "fcntl"
     priv fn poll(mut fds: std.os.PollBatch, count: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll"
     priv fn receive(fd: i32, @ptr mut header: [u64], flags: i32) -> i64 fails { std.os.Errno } = "recvmsg"
+    priv fn transmit(fd: i32, @ptr data: [u8], size: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
     priv fn send(fd: i32, @ptr header: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
     priv fn allocate(count: u64, size: u64) -> u64 = "calloc"
     priv fn free(addr: u64) = "free"
@@ -136,7 +139,7 @@ pub fn Connection.close(move c: Connection) needs { Native } {
 // A received or adopted fd is owned by the connection. Queued sends own
 // independent duplicates, so callers can close their slots immediately.
 @derive(Copy)
-priv struct File { fd: i32, generation: u64 }
+priv struct File { fd: i32, generation: u64, snapshot_size: u64 = 0 }
 
 priv fn save(mut files: Vec<File>, owner: Owner, fd: i32) -> Descriptor fails { Error } {
     let slot: u64 = 0
@@ -144,8 +147,8 @@ priv fn save(mut files: Vec<File>, owner: Owner, fd: i32) -> Descriptor fails { 
     if slot >= FILE_LIMIT { fail .Limit }
     if slot == files.len() { files.push(File { fd, generation: 1 }) }
     else {
-        files[slot].fd = fd
-        files[slot].generation += 1
+        let generation = files[slot].generation+1
+        files[slot] = File { fd, generation }
     }
     Descriptor { owner, slot, generation: files[slot].generation }
 }
@@ -184,4 +187,26 @@ priv fn duplicate(files: Vec<i32>) -> Vec<i32> needs { Native } fails { Error } 
         copies.push(copy)
     }
     move copies
+}
+
+/// A sealed snapshot for wl_shm. Ownership follows the normal descriptor rules.
+pub fn Connection.snapshot(mut c: Connection, bytes: [u8]) -> Descriptor needs { Native } fails { Error } {
+    if bytes.is_empty() || bytes.len() > 2147483647 { fail .Argument }
+    let fd = Native.memfd(c"wlnative-shm",3)
+    if fd < 0 { fail .Memory }
+    if Native.pwrite(fd,bytes,bytes.len(),0) != bytes.len().to_i64() || Native.fcntl(fd,1033,7) < 0 {
+        let _ = Native.close(fd)
+        fail .Transport
+    }
+    let handle = c.adopt_fd(std.os.from_raw(fd))?
+    c.files[handle.slot].snapshot_size = bytes.len()
+    handle
+}
+
+/// Only a local snapshot may be rewritten. The caller must wait for release.
+pub fn Connection.update_snapshot(c: Connection, handle: Descriptor, bytes: [u8]) needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    let fd = number(c.state,c.files,handle)?
+    if bytes.is_empty() || c.files[handle.slot].snapshot_size != bytes.len() { fail .Argument }
+    if Native.pwrite(fd,bytes,bytes.len(),0) != bytes.len().to_i64() { fail .Transport }
 }

@@ -1,8 +1,8 @@
 # Compatibility and testing
 
-The supported ABI is little-endian Linux x86-64. Local release checks used Blood 0.0.23 and 0.0.25, libwayland 1.26.0 and wayland-protocols 1.50. Pin generated packages by revision while the API is in preview.
+The supported ABI is little-endian Linux x86-64. The 0.1.4 release checks used Blood 0.0.23 and 0.0.25, libwayland 1.26.0 and wayland-protocols 1.50. Pin generated packages by revision while the API is in preview.
 
-Desktop Ready is a local development preview. The two compilers use separate workspaces. The previously published 0.1.3 suite had 22 tests. [Current coverage](PROTOCOLS.md) distinguishes hardware, live compositors and controlled protocol peers. All three scanner modes matched the system scanner for 191 interfaces, 928 messages and 59 notices across 60 XML files. The checks below exercise a subset of those protocols over live connections.
+The 0.1.5 workspace pins Blood 0.0.26. Compatibility tests also cover 0.0.23. See the [verification log](RELEASE.md) for the current matrix. Desktop Ready results below describe 0.1.4. The two compilers use separate workspaces. The previously published 0.1.3 suite had 22 tests. [Current coverage](PROTOCOLS.md) distinguishes hardware, live compositors and controlled protocol peers. All three scanner modes matched the system scanner for 202 interfaces, 1,003 messages and 63 notices across 64 XML files. The checks below exercise a subset of those protocols over live connections.
 
 | Environment | Coverage |
 | --- | --- |
@@ -16,6 +16,22 @@ Desktop Ready is a local development preview. The two compilers use separate wor
 | Mar Morto | Separate local compositor with SDK and bwl clients, two frames, resize and shutdown. [Captured SDK frames](COOKBOOK.md#consume-the-sdk-from-a-compositor) |
 
 The client supports one reader per connection. Dynamic `new_id` is supported for registry binding. See the [client](LOOP.md) and [server](SERVER.md#shared-memory) guides for ownership rules and supported SHM formats.
+
+## 0.1.5 Native Performance
+
+| Component | Local verification | Scope |
+| --- | --- | --- |
+| Native I/O | [Reactor tests](../tests/native/reactor_tests.blood) | Byte budgets, owned text, partial reads, descriptor transfer and generation reuse |
+| XDG native window | tests/native.sh | Native-only linkage, two pixel-checked frames, resize, ping and delayed release |
+| Fractional scale | [Five-frame pair](../examples/headless-scale.sh) | Viewport mapping at 125%, 150% and a resize to 100% |
+| Virtual outputs | tests/compositor.sh | Per-output demand, callback isolation, spanning surfaces, power and hotplug |
+| Official UI | [Isolated UI runner](EXPERIMENTS.md#official-blood-ui-on-a-private-wayland-display) | Blood 0.0.26 scene layout, click and two software frames |
+| EGL window ABI | [C consumer](EXPERIMENTS.md#experimental-libwayland-egl-abi) | Four symbols and simulated driver callbacks on Linux x86-64 |
+| Privileged protocols | tests/compositor.sh | Private grants, import revocation, both selections and window state |
+| Independent data control | `WL_CLIPBOARD_TEST=1 tests/compositor.sh` | wl-copy and wl-paste 2.3.0 on two private sockets |
+| Shared libraries | [ABI runner](INTEROP.md) | Six combinations of port, system and independent bwl peers |
+| 4K and dispatch | [Samples and commands](PERFORMANCE.md) | Measured transfer times on one host |
+| Stability | tests/bench.sh soak | [37 min 15 s recorded](RELEASE.md#partial-stability-run) of the two-hour preset |
 
 ## Desktop Ready follow-up, 2026-12-28
 

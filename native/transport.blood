@@ -62,32 +62,61 @@ priv fn broken(mut c: Connection, problem: Error) -> Error needs { Native } {
 pub fn Connection.flush(mut c: Connection) -> bool needs { Native } fails { Error } {
     if c.failed || (c.terminal && c.state.role is .Client) { fail .Closed }
     while !c.tx.is_empty() {
-        let count = std.num.min(c.tx.len(),BLOCK)
-        let h = header(c.scratch,count,pack(c.scratch,c.outgoing))
-        let _ = Native.write(c.scratch+16+CONTROL,c.tx,count)
-        // MSG_DONTWAIT | MSG_NOSIGNAL
-        match try Native.send(c.fd,h,16448) {
-            .Ok(n) if n > 0 => {
-                discard(c.outgoing)
-                c.outgoing.clear()
-                c.tx.consume(n.to_u64())
-                c.state.sent += n.to_u64()
-            }
-            .Err(e) if e.code == std.os.EAGAIN || e.code == std.os.EINTR => return false
-            _ => fail broken(mut c,.Transport)
-        }
+        if c.write_ready(BLOCK)? == 0 { return false }
     }
     true
 }
 
-priv fn receive(mut c: Connection) -> bool needs { Native } fails { Error } {
+/// One nonblocking write. The caller sets a byte budget and decides when
+/// to retry. A zero result means no progress. No read or poll occurs.
+pub fn Connection.write_ready(mut c: Connection, budget: u64) -> u64 needs { Native } fails { Error } {
+    if c.failed || (c.terminal && c.state.role is .Client) { fail .Closed }
+    let count = std.num.min(std.num.min(budget,BLOCK),c.tx.len())
+    if count == 0 { return 0 }
+    // MSG_DONTWAIT | MSG_NOSIGNAL. Without rights send directly
+    // from the checked queue, avoiding the iovec and scratch copy.
+    let sent = if c.outgoing.is_empty() {
+        try Native.transmit(c.fd,c.tx,count,16448)
+    } else {
+        let h = header(c.scratch,count,pack(c.scratch,c.outgoing))
+        let _ = Native.write(c.scratch+16+CONTROL,c.tx,count)
+        try Native.send(c.fd,h,16448)
+    }
+    match sent {
+        .Ok(n) if n > 0 => {
+            discard(c.outgoing)
+            c.outgoing.clear()
+            c.tx.consume(n.to_u64())
+            c.state.sent += n.to_u64()
+            n.to_u64()
+        }
+        .Err(e) if e.code == std.os.EAGAIN || e.code == std.os.EINTR => 0
+        _ => fail broken(mut c,.Transport)
+    }
+}
+
+/// Read at most one block, without polling or flushing queued replies.
+/// Zero means no progress. Decode separately with dispatch_pending.
+pub fn Connection.read_ready(mut c: Connection, budget: u64) -> u64 needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    if budget == 0 { return 0 }
+    let before = c.buffered_bytes()
+    let _ = receive(mut c,false,budget)?
+    c.buffered_bytes()-before
+}
+
+pub fn Connection.buffered_bytes(c: Connection) -> u64 { c.rx.len()-c.consumed }
+pub fn Connection.buffered_fds(c: Connection) -> u64 { c.incoming.len() }
+pub fn Connection.pending_fds(c: Connection) -> u64 { c.outgoing.len() }
+
+priv fn receive(mut c: Connection, wait: bool = false, budget: u64 = BLOCK) -> bool needs { Native } fails { Error } {
     // Compact once per read, never shift every following frame on dispatch.
     if c.consumed != 0 { c.rx.consume(c.consumed); c.consumed = 0 }
-    let limit = std.num.min(BLOCK,QUEUE_BYTES-c.rx.len())
+    let limit = std.num.min(std.num.min(budget,BLOCK),QUEUE_BYTES-c.rx.len())
     if limit == 0 { fail broken(mut c,.Limit) }
     let h = header(c.scratch,limit,CONTROL)
     // MSG_CMSG_CLOEXEC | MSG_DONTWAIT
-    let n = match try Native.receive(c.fd,mut h,1073741888) {
+    let n = match try Native.receive(c.fd,mut h,if wait { 1073741824 } else { 1073741888 }) {
         .Ok(size) => size.to_u64()
         .Err(e) if e.code == std.os.EAGAIN || e.code == std.os.EINTR => return false
         _ => fail broken(mut c,.Transport)
@@ -166,4 +195,13 @@ priv fn wait_io(mut c: Connection, mask: i16, deadline: u64, polled: bool) -> bo
         _ => fail broken(mut c,.Transport)
     }
     true
+}
+
+/// For a trusted blocking socket with an external deadline only. Flush
+/// first. Return false on backpressure, interruption or nonblocking EAGAIN.
+/// The normal refill and dispatch methods always enforce their own deadline.
+pub fn Connection.refill_blocking(mut c: Connection) -> bool needs { Native } fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    if !c.flush()? { return false }
+    receive(mut c,true)?
 }

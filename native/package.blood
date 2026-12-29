@@ -1,10 +1,10 @@
 Package {
     name: "wlnative"
-    version: "0.1.4"
+    version: "0.1.5"
     ffi: Ffi {
         symbols: [
-            "socket", "bind", "listen", "accept4", "connect", "getpeername", "getsockopt",
-            "close", "fcntl", "poll", "recvmsg", "sendmsg", "calloc", "free", "memcpy"
+            "memfd_create", "pwrite", "socket", "bind", "listen", "accept4", "connect", "getpeername", "getsockopt",
+            "close", "fcntl", "poll", "recvmsg", "sendmsg", "send", "calloc", "free", "memcpy"
         ]
     }
 }

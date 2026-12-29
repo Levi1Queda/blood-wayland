@@ -1,0 +1,94 @@
+namespace wlcompositor
+
+// The privileged clipboard and primary selection are independent. A device
+// may receive an FD only for its current offer and an advertised MIME type.
+priv struct ControlOffer {
+    id: wlserver.Resource
+    device: wlserver.Resource
+    primary: bool
+}
+
+priv fn control_announce(mut d: Desktop, mut host: wlserver.Server, device: wlserver.Resource, primary: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    if !host.alive(device) { return }
+    let active = if primary { d.clip.primary } else { d.clip.active }
+    let result: Option<wlserver.Resource> = .None
+    if active is .Some(id) && host.alive(id) && (try charge(mut d,device.client)).is_ok() {
+        let offer = wlserver.ext_data_control_device_v1_event_data_offer_spawn(mut host,device)?
+        d.clip.control_offers.push(ControlOffer { id: offer, device, primary })
+        for s in d.clip.sources {
+            if s.id == id {
+                for mime in s.types { wlserver.ext_data_control_offer_v1_event_offer_send(mut host,offer,mime.clone())? }
+            }
+        }
+        result = .Some(offer)
+    }
+    if primary { wlserver.ext_data_control_device_v1_event_primary_selection_send(mut host,device,result)? }
+    else { wlserver.ext_data_control_device_v1_event_selection_send(mut host,device,result)? }
+}
+
+priv fn control_changed(mut d: Desktop, mut host: wlserver.Server, primary: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    d.clip.control_offers.retain { o => o.primary != primary }
+    let targets = d.clip.controls.clone()
+    for id in targets { control_announce(mut d,mut host,id,primary)? }
+}
+
+priv fn replace_selection(mut d: Desktop, mut host: wlserver.Server, next: Option<wlserver.Resource>, primary: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    let previous = if primary { d.clip.primary } else { d.clip.active }
+    if previous is .Some(old) && host.alive(old) {
+        if host.interface_name(old)? == "wl_data_source" { wlserver.wl_data_source_event_cancelled_send(mut host,old)? }
+        else { wlserver.ext_data_control_source_v1_event_cancelled_send(mut host,old)? }
+    }
+    if primary { d.clip.primary = next }
+    else { d.clip.active = next; selection_changed(mut d,mut host)? }
+    control_changed(mut d,mut host,primary)?
+}
+
+priv fn forward_selection(clip: Clipboard, mut host: wlserver.Server, id: wlserver.Resource, mime: str, fd: wlserver.Descriptor) needs { wlserver.Native } fails { wlserver.Error } {
+    for source in clip.sources {
+        if source.id == id && source.types.contains(mime) && host.alive(id) {
+            if host.interface_name(id)? == "wl_data_source" { wlserver.wl_data_source_event_send_send(mut host,id,mime.clone(),fd)? }
+            else { wlserver.ext_data_control_source_v1_event_send_send(mut host,id,mime.clone(),fd)? }
+            return
+        }
+    }
+}
+
+priv fn control_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.ext_data_control_manager_v1_decode_request(host,e)? is .Some(req) {
+        match req {
+            .CreateDataSource { arg_id } => d.clip.sources.push(DataSource { id: arg_id })
+            .GetDataDevice { arg_id, .. } => {
+                d.clip.controls.push(arg_id)
+                control_announce(mut d,mut host,arg_id,false)?
+                control_announce(mut d,mut host,arg_id,true)?
+            }
+            .Destroy => ()
+        }
+    } else if wlserver.ext_data_control_source_v1_decode_request(host,e)? is .Some(.Offer { arg_mime_type }) {
+        add_type(mut d.clip,id,arg_mime_type)?
+    } else if wlserver.ext_data_control_device_v1_decode_request(host,e)? is .Some(req) {
+        let (next,primary) = match req {
+            .SetSelection { arg_source } => (arg_source,false)
+            .SetPrimarySelection { arg_source } => (arg_source,true)
+            .Destroy => return
+        }
+        if next is .Some(source) {
+            let found = false
+            for s in mut d.clip.sources {
+                if s.id == source {
+                    if s.used || s.types.is_empty() { fail .Protocol }
+                    s.used = true
+                    found = true
+                }
+            }
+            if !found { fail .Protocol }
+        }
+        replace_selection(mut d,mut host,next,primary)?
+    } else if wlserver.ext_data_control_offer_v1_decode_request(host,e)? is .Some(.Receive { arg_mime_type, arg_fd }) {
+        for offer in d.clip.control_offers {
+            if offer.id != id || !host.alive(offer.device) { continue }
+            let active = if offer.primary { d.clip.primary } else { d.clip.active }
+            if active is .Some(source) { forward_selection(d.clip,mut host,source,arg_mime_type,arg_fd)? }
+        }
+    }
+}

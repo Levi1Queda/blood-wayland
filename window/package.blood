@@ -1,6 +1,6 @@
 Package {
     name: "wlwindow"
-    version: "0.1.4"
+    version: "0.1.5"
     deps: [
         Dep { name: "wlgen", allow_ffi: true }
         Dep { name: "wlinput" }

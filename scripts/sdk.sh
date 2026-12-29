@@ -19,7 +19,6 @@ if [[ -z ${WL_SCAN:-} ]]; then
     export WL_SCAN="$out/wl-scan"
 fi
 base=$(pkg-config --variable=pkgdatadir wayland-protocols)
-layer="$root/protocols/wlr-layer-shell-unstable-v1.xml"
 members=
 member() {
     if [[ -n $members ]]; then members+=,; fi
@@ -31,7 +30,7 @@ assemble_side() {
     local xml=() list=server
     if [[ $lib == wlgen ]]; then list=client; fi
     while IFS= read -r name; do xml+=("$base/$name"); done <"$root/protocols/$list.list"
-    xml+=("$layer")
+    xml+=("$root"/protocols/wlr-*.xml)
     while IFS= read -r path; do
         [[ -n $path ]] || continue
         for old in "${xml[@]}"; do [[ $old != "$path" ]] || continue 2; done
@@ -48,8 +47,28 @@ copy_package() {
     member "$dest"
 }
 if [[ $side != server ]]; then
-    assemble_side wlgen
-    for component in render input window; do copy_package "$root/$component" "wl$component"; done
+    native_window=${SDK_NATIVE_WINDOW:-0}
+    case $native_window in
+        0|1)
+            assemble_side wlgen
+            for component in render input window; do copy_package "$root/$component" "wl$component"; done
+            if [[ $native_window == 1 ]]; then
+                sed -i '/deps: \[/a\        Dep { name: "wlnative", allow_ffi: true }' "$out/wlwindow/package.blood"
+            fi
+            ;;
+        only)
+            copy_package "$root/render" wlrender
+            copy_package "$root/window/native" wlwindow
+            cp "$root/window/size.blood" "$out/wlwindow/"
+            ;;
+        *) echo 'SDK_NATIVE_WINDOW expects 0, 1 or only' >&2; exit 2 ;;
+    esac
+    if [[ $native_window != 0 ]]; then
+        "$root/assemble.sh" --native "$out/wlnative" "$base/stable/xdg-shell/xdg-shell.xml" \
+            "$base/stable/viewporter/viewporter.xml" "$base/staging/fractional-scale/fractional-scale-v1.xml"
+        member wlnative
+        if [[ $native_window == 1 ]]; then cp "$root/window/native/window.blood" "$out/wlwindow/native.blood"; fi
+    fi
 fi
 if [[ $side != client ]]; then
     # Security contexts are opt-in and never published automatically.

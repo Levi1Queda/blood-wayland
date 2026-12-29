@@ -1,6 +1,166 @@
 # Release verification
 
-The scanner and package templates use version 0.1.4 in development. Keep the SDK and each generated package pinned to their own revisions.
+The scanner and package templates use version 0.1.5. Keep the SDK and each generated package pinned to their own revisions.
+
+## 0.1.5 Native Performance • 2026-12-28
+
+### Regression fixes and three integration experiments
+
+The final local development and optimized suites passed on Blood 0.0.26.
+The optimized run counted 73 unit executions including six repeated
+compositor cases and two repeated inspector cases, for 65 distinct cases.
+The three output modes matched 64 XMLs, 202 interfaces, 1,003 messages
+and 63 notices. Both wl-clipboard transfers, the native and libwayland
+windows on Cage, and the nested desktop with Wpet rebuilt from 4cc238b
+passed. The compatibility run of `tests/verify.sh` also passed on Blood
+0.0.23 in a separate temporary copy. Weston and hosted CI were not run
+for this pass. The offline site check covered six pages and 24 guides.
+
+```sh
+WL_CLIPBOARD_TEST=1 tests/verify.sh
+WL_CLIPBOARD_TEST=1 BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 \
+    WPET=/absolute/path/to/wpet tests/verify.sh --release --headless
+tests/egl-abi.sh
+tests/official-ui.sh /path/to/blood
+python3 tests/site.py
+```
+
+In the local 0.1.5 candidate on 28 December 2026, the following
+regressions failed before the fixes and passed afterwards.
+
+- Switching SHM swapchains A → B → A on one surface refreshes both
+  changed pixels. The test reads back 11 and 30 through wlserver.
+- The independent C window server can destroy the last callback without
+  done while delaying release until after a ping. Both close paths pass.
+  A native pair verifies surface ID recycling. A bare delete_id on a
+  live sync callback remains a protocol error.
+- The compositor accepts immediate destruction of a power-control object.
+  A powered-off primary no longer keeps requesting frames. Power-on
+  refreshes the entire output. Imported children stay above a raised
+  parent. Move and resize grabs send leave, consume the interaction
+  and re-evaluate focus on final release.
+- `python3 benchmarks/report.py docs/perf/0.1.5` produces 33 lines.
+  The 54 historical and 33 current lines together matched the default
+  output byte for byte. These are archived samples, not new timings.
+
+[Integration experiments](EXPERIMENTS.md) ran on Fedora 45 Linux x86-64
+using Blood 0.0.26 (9278c48e), libwayland 1.26.0 and wayland-protocols 1.50.
+The official ui engine from commit 5e39bf1 received pointer input
+and changed the projected layout in two 300 × 150 frames. The test
+uses local workspace members and a fixed-size button. The default SDK
+has no dependency on the official UI. The experimental EGL window ABI
+matched four exports and the system trace in the C fixture. The output
+scheduler passed independent refresh and spanning-window checks. These
+results cover software composition and simulated driver callbacks only.
+
+`tests/asan.sh` passed the multi-client checks including alternate
+swapchains and a 393,216-byte clipboard round trip with leak detection.
+The 0.0.26 CI definition includes the EGL ABI test and runs the official
+UI fixture on manual dispatch. See the [CI runs](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml) for hosted results.
+
+### Partial stability run
+
+The four-client echo test started at 20:09 Recife time with Blood 0.0.26
+on CPU 0. Its [150 samples](perf/0.1.5/soak-partial-2235s.tsv) cover
+37 minutes and 15 seconds, 135,504 connections and 1,248,804,864 checked
+replies. Between waves the server had nine open descriptors and
+2,436–2,440 KiB RSS. The log ends without a final summary or exit status.
+The two-hour target remains unverified. These counts exclude earlier runs.
+
+### Compiler update
+
+The workspace now pins [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+(9278c48e, store 33f2e756). The official Linux x86-64 archive matched
+SHA-256 `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6`.
+
+Separate temporary copies on Fedora 45 x86-64 passed with 0.0.23
+(304e45c1, store ce5d0f30) and 0.0.26. Both ran `tests/verify.sh` and
+`BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh --release`.
+Each release run passed 69 unit executions including six repeated compositor
+cases, for 63 distinct cases. All three generation modes matched 64 XML
+files, 202 interfaces, 1,003 messages and 63 notices. Checks included lint,
+scanner builds, external Git clients and servers, the combined consumer,
+private SHM windows and the nested compositor. On 0.0.26 all six CLI
+templates and reproducible Git distribution also passed. No new hardware,
+Cage, Weston or comparative timing runs were made for the compiler update.
+
+### Earlier verification on 0.0.23
+
+Local Fedora 45 x86-64, Blood 0.0.23 (304e45c1), GCC 16.2.1,
+libwayland and wayland-scanner 1.26.0, wayland-protocols 1.50.
+The following results predate the compiler update. No tag, hosted CI or publication.
+
+- `WL_CLIPBOARD_TEST=1 tests/verify.sh` and the full release command
+  below passed. The release run executed 71 unit cases including eight
+  repeated compositor/inspector tests, for 63 distinct cases. The private
+  probe received a 636 × 320 frame from foot 1.28.0. Foot reported
+  optional globals missing on the minimal probe, including text input
+  and fractional scale. The two Git consumers and combined consumer,
+  nested desktop, input, inspector and clipboard fixtures passed.
+  The complete run included 64 XML files and the native scaling example.
+
+```sh
+WL_CLIPBOARD_TEST=1 BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 WPET="$PWD/../Wpet/wpet" \
+    tests/verify.sh --release --headless --shm-client foot --config=/dev/null \
+    --log-no-syslog --hold --window-size-pixels=640x360 /usr/bin/printf blood-wayland
+```
+
+- Expanded the scanner comparison to all four bundled wlr XMLs. With
+  `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1` the release
+  scanner stage passed 64 XMLs, 202 interfaces, 1,003 messages and 63
+  notices. `tests/scanner.sh --corpus` reproduced all three modes twice,
+  verified a bitfield consumer and validated the 37-file combined catalog.
+- `tests/native.sh --dev` passed 16 native tests and the new optional
+  wlwindow native-window peer with two pixel-checked frames.
+  `NATIVE_CAGE=1` also exercised client-initiated shutdown on a private
+  Cage output with both the low-level client and NativeWindow.
+- `tests/compositor.sh --dev` passed six unit cases and the two-client
+  protocol integration test, including the 64-FD ceiling. A separate
+  run with `WL_CLIPBOARD_TEST=1` transferred synthetic UTF-8 data between
+  wl-copy and wl-paste 2.3.0 on the clipboard and primary selection.
+- `tests/asan.sh` passed the combined client/server test, sealed-pool
+  lifetime checks and 393,216-byte clipboard transfer with leak detection.
+- [Six-way echo, dispatch and SHM](PERFORMANCE.md) and [ABI checks](INTEROP.md)
+  were measured on development snapshots. All six ABI pairs passed.
+  The final echo run collected 648 samples across 36 process pairings.
+  The 0.0.23 CI job includes the four-peer transport and ABI checks.
+  It has only run locally for this revision.
+- Byte-budgeted reads and writes passed all 23 splits of a short echo
+  and descriptor delivery with the first byte. A regression check caught
+  stale snapshot metadata on descriptor slot reuse. Replacing the full
+  slot on adoption fixed it. Clean dev and release runs passed.
+- NativeWindow and bwl aa7d38f each submitted five checked frames on
+  [one headless compositor](INTEROP.md#native-client-scaling). NativeWindow
+  followed preferred scales of 150/120 and 180/120. Both clients completed
+  the final 640 × 360 resize. The native-only client executable passed
+  the libwayland linkage check.
+- The comparison page uses measurements from the archived TSV and
+  [five-frame log](perf/0.1.5/windows.log). The local site check covers
+  all six pages and 23 guides. The three scale controls worked in Chrome
+  at widths of 320, 390 and 1280 CSS pixels. The tagged build and refusal
+  on a dirty tree were tested in an isolated repository without a remote.
+- All six CLI templates passed `tests/devtools.sh --templates`. Two local
+  Git exports gave identical package revisions. Wpet 4cc238b sources
+  rebuilt with this SDK in a separate workspace, passed four unit cases
+  and presented a 1280 × 720 XDG frame on Cage with Pixman. Cage reported
+  missing XWayland and DRM lease support. Neither is used in this test.
+  The rebuilt Wpet also presented its 144 × 120 layer alongside two XDG
+  clients on a nested 720 × 480 output.
+- The original stability run ended during a session interruption. Its
+  last sample at 1,080 seconds had 518,381,568 checked replies and nine
+  descriptors. Two clients logged wlgen.Error and the runner produced no
+  final status. These samples are excluded from the new run.
+- The persistent terminal lost its daemon connection without a final
+  result. A separate four-client run on CPU 0 started at 16:58 Recife
+  time. The user service stopped at 17:06 without a final summary or
+  exit status. The [32 partial samples](perf/0.1.5/soak-partial-465s.tsv)
+  cover 465 seconds, 28,864 connections and 266,010,624 checked echoes.
+  Between waves the server had nine open descriptors and 2,448–2,464 KiB
+  RSS. The 7,200-second stability target remains unverified. No runs
+  were combined.
+- Physical display hotplug, hardware power switching, continuous 60 Hz
+  scanout, FreeBSD and a third-party project adopting the SDK remain
+  unverified. Blood 0.0.25 results below apply to 0.1.4.
 
 ## Desktop Ready follow-up, 2026-12-28
 

@@ -1,0 +1,36 @@
+namespace bwl
+
+// Use the public WaylandWindow size and submit the same two markers as
+// examples/scale_client. The shared host measures actual wl_buffer sizes.
+pub fn main() needs { std.sys.Env } fails { ClientError, std.sys.IoError } {
+    provide { std.sys.Poll.Live, std.sys.Unix.Live, std.sys.Net.Live, std.os.Libc, ScmSys } {
+        let poller = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poller) ?? () }
+        let win = WaylandWindow.connect_env(ClientWindowConfig { width: 640, height: 360 },mut poller,std.sys.Token { raw: 7 })?
+        defer WaylandWindow.close(move win,mut poller)
+        let frames: u32 = 0
+        let events: Vec<ClientEvent> = []
+        let ready = true
+        loop {
+            if ready && frames < 5 {
+                let (width,height) = win.size()
+                let length = width.to_u64()*height.to_u64()*4
+                let rgba = Vec.zeroed_u8(length)
+                rgba[2] = 10+frames.to_u8()
+                rgba[length-4] = 240
+                win.present_rgba(PixelCanvas { width, height, rgba })?
+                frames += 1
+                ready = false
+            }
+            win.step(mut poller,.Some(100000000),mut events)?
+            for e in events {
+                match e {
+                    .FrameDone { .. } => ready = true
+                    .CloseRequested => { assert frames == 5; return }
+                    .Disconnected => fail ClientError.Protocol { detail: "early disconnect" }
+                    _ => ()
+                }
+            }
+        }
+    }
+}

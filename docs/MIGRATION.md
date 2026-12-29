@@ -1,3 +1,22 @@
+# Moving to 0.1.5
+
+Use Blood 0.0.26 for the workspace. Earlier benchmark results retain their original compiler versions. Reassemble both sides and update the generated dependency pins together.
+Regenerate the bwl lock file after reviewing the expanded protocol set.
+Normal callers can keep passing Vec values to `Connection.send` and
+`Server.send`. The argument is now a borrowed slice, so code that stores
+an exact method signature should use `[Value]`. Timed dispatch is unchanged.
+Keep passing complete images to `present_damage` and retain the union of
+dirty rectangles until submission succeeds. Use `present` for a full update.
+
+The [experimental native window](NATIVE.md#experimental-native-window),
+[sealed pool reads](SERVER.md#optional-sealed-pool-reads) and
+[privileged desktop controls](COMPOSITOR.md#virtual-outputs-and-private-controls)
+are opt-in. The normal wlwindow.App still uses libwayland.
+Select `SDK_NATIVE_WINDOW=only` for a standalone NativeWindow client,
+or `SDK_NATIVE_WINDOW=1` to keep both window APIs available.
+The optional compositor policy field `scale_120` defaults to zero.
+Enable it for [viewport and fractional-scale negotiation](COMPOSITOR.md#viewport-and-fractional-scale).
+
 # Moving from 0.1.3 to Desktop Ready
 
 0.1.4 is a developer preview release. Keep your old SDK checkout and generated

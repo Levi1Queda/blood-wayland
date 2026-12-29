@@ -1,0 +1,74 @@
+namespace wiretest
+
+// All transfer steps use externally chosen readiness, never internal polling.
+test "split every byte boundary, drive both ends independently and retain decoded text" {
+    provide { Sys, wlnative.Native } {
+        let ends = sockets()
+        let c = wlnative.Connection.open_fd(std.os.from_raw(ends[0]),.Client)?
+        defer c.close()
+        let s = wlnative.Connection.open_fd(std.os.from_raw(ends[1]),.Server)?
+        defer s.close()
+        let display = c.display()
+        let reg = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+        assert s.read_ready(128)? == 0 && c.write_ready(0)? == 0
+        assert c.pending_bytes() == 12 && c.read_ready(128)? == 0
+        assert s.read_ready(128)? == 0
+        for i in 1..=12u64 {
+            assert c.write_ready(1)? == 1
+            assert s.read_ready(0)? == 0 && s.read_ready(1)? == 1
+            assert s.buffered_bytes() == i && c.pending_bytes() == 12-i
+            if i < 12 { assert s.dispatch_pending()?.is_none() }
+        }
+        let .Some(request) = s.dispatch_pending()? else { fail wlnative.Error.Protocol }
+        let resource = created(request)?
+        s.send(resource,wlnative.wl_registry_event_global_opcode,[.Uint(7),.Text("demo_echo_v1"),.Uint(2)])?
+        assert s.write_ready(4096)? > 0 && c.read_ready(4096)? > 0
+        let .Some(global) = c.dispatch_pending()? else { fail wlnative.Error.Protocol }
+        assert global.source == reg
+        let echo = c.bind(reg,7,"demo_echo_v1",2)?
+        assert c.write_ready(4096)? > 0 && s.read_ready(4096)? > 0
+        let .Some(binding) = s.dispatch_pending()? else { fail wlnative.Error.Protocol }
+        let target = created(binding,3)?
+        for split in 1..24u64 {
+            c.send(echo,wlnative.demo_echo_v1_request_echo_opcode,[.Uint(split.to_u32()),.Text("wayland")])?
+            assert c.pending_bytes() == 24 && c.write_ready(24)? == 24
+            assert s.read_ready(split)? == split && s.dispatch_pending()?.is_none()
+            assert s.read_ready(24)? == 24-split
+            let .Some(frame) = s.dispatch_pending()? else { fail wlnative.Error.Protocol }
+            assert frame.source == target && frame.args[0] == wlnative.Value.Uint(split.to_u32())
+            s.send_args(target,wlnative.demo_echo_v1_event_reply_opcode,frame.args)?
+            assert s.read_ready(4096)? == 0 && c.read_ready(4096)? == 0
+            assert s.write_ready(24)? == 24 && c.read_ready(24)? == 24
+            let .Some(reply) = c.dispatch_pending()? else { fail wlnative.Error.Protocol }
+            assert reply.source == echo && reply.args == frame.args
+            assert global.args[1] == wlnative.Value.Text("demo_echo_v1")
+        }
+        let fd = file(mut c,[42])?
+        c.send(echo,wlnative.demo_echo_v1_request_transfer_opcode,[.Object(echo),.Array([7]),.Fd(fd)])?
+        c.close_fd(fd)?
+        assert c.pending_fds() == 1 && c.write_ready(1)? == 1 && c.pending_fds() == 0
+        assert s.read_ready(1)? == 1 && s.buffered_fds() == 1 && s.dispatch_pending()?.is_none()
+        assert c.write_ready(4096)? > 0 && s.read_ready(4096)? > 0
+        let .Some(transfer) = s.dispatch_pending()? else { fail wlnative.Error.Protocol }
+        let .Fd(received) = transfer.args[2] else { fail wlnative.Error.Protocol }
+        verify_file(mut s,received,[42])?
+        assert s.buffered_fds() == 0 && s.buffered_bytes() == 0 && !c.wants_write()
+    }
+}
+
+test "only matching local snapshot generations can be reused" {
+    provide { Sys, wlnative.Native } {
+        let ends = sockets()
+        defer { let _ = Sys.close(ends[1]) }
+        let c = wlnative.Connection.open_fd(std.os.from_raw(ends[0]),.Client)?
+        defer c.close()
+        let image = c.snapshot([1u8,2,3,4])?
+        assert (try c.update_snapshot(image,[5u8])) is .Err(.Argument)
+        c.update_snapshot(image,[8u8,7,6,5])?
+        verify_file(mut c,image,[8,7,6,5])?
+        let other = file(mut c,[1,2,3,4])?
+        assert (try c.update_snapshot(image,[0u8,0,0,0])) is .Err(.Closed)
+        assert (try c.update_snapshot(other,[0u8,0,0,0])) is .Err(.Argument)
+        verify_file(mut c,other,[1,2,3,4])?
+    }
+}

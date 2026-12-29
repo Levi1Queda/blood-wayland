@@ -1,0 +1,318 @@
+namespace compositor_test
+
+priv fn sharing(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, mut other: wlgen.Connection, first: Window, second: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let exporter = wlgen.zxdg_exporter_v2_bind(mut c,1,1)?
+    let exported = wlgen.zxdg_exporter_v2_request_export_toplevel_construct(mut c,exporter,first.surface)?
+    pump(mut host,mut desk,mut c)?
+    let token = for e in c.dispatch(100)? {
+        if wlgen.zxdg_exported_v2_decode_event(c,e)? is .Some(.Handle { arg_handle }) { break arg_handle.clone() }
+    } else { fail wlgen.Error.Protocol }
+    let importer = wlgen.zxdg_importer_v2_bind(mut other,1,1)?
+    let imported = wlgen.zxdg_importer_v2_request_import_toplevel_construct(mut other,importer,move token)?
+    wlgen.zxdg_imported_v2_request_set_parent_of_send(mut other,imported,second.surface)?
+    pump(mut host,mut desk,mut other)?
+    assert desk.parent(second.id)? == .Some(first.id)
+    desk.place(first.id,0,0)?
+    desk.place(second.id,1,1)?
+    desk.raise(first.id)?
+    assert desk.hit(2,2) is .Some(hit) && hit.surface == second.id
+    let pixels: Vec<u8> = []
+    let _ = desk.render(mut pixels)
+    assert pixels[0] == 17 && pixels[104] == 64
+    wlgen.zxdg_exported_v2_request_destroy_send(mut c,exported)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.parent(second.id)?.is_none()
+    desk.raise(first.id)?
+    assert desk.hit(2,2) is .Some(hit) && hit.surface == first.id
+    assert other.dispatch(100)?.any({ e => e.source == imported && e.opcode == wlgen.zxdg_imported_v2_event_destroyed_opcode })
+}
+
+priv fn controls(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let seat = wlgen.wl_seat_bind(mut c,5,5)?
+    let mgr = wlgen.ext_data_control_manager_v1_bind(mut c,1,1)?
+    let dev = wlgen.ext_data_control_manager_v1_request_get_data_device_construct(mut c,mgr,seat)?
+    for primary in [false,true] {
+        let src = wlgen.ext_data_control_manager_v1_request_create_data_source_construct(mut c,mgr)?
+        wlgen.ext_data_control_source_v1_request_offer_send(mut c,src,"text/plain")?
+        if primary { wlgen.ext_data_control_device_v1_request_set_primary_selection_send(mut c,dev,.Some(src))? }
+        else { wlgen.ext_data_control_device_v1_request_set_selection_send(mut c,dev,.Some(src))? }
+        pump(mut host,mut desk,mut c)?
+        let offer = for e in c.dispatch(100)? {
+            match wlgen.ext_data_control_device_v1_decode_event(c,e)? {
+                .Some(.Selection { arg_id: .Some(o) }) if !primary => break o
+                .Some(.PrimarySelection { arg_id: .Some(o) }) if primary => break o
+                _ => ()
+            }
+        } else { fail wlgen.Error.Protocol }
+        let (reader,writer) = c.pipe()?
+        wlgen.ext_data_control_offer_v1_request_receive_send(mut c,offer,"text/plain",writer)?
+        c.close_fd(writer)?
+        pump(mut host,mut desk,mut c)?
+        let sent = false
+        for e in c.dispatch(100)? {
+            if wlgen.ext_data_control_source_v1_decode_event(c,e)? is .Some(.Send { arg_fd, .. }) {
+                assert e.source == src
+                let _ = c.write_pipe(arg_fd,[42u8])?
+                c.close_fd(arg_fd)?
+                sent = true
+            }
+        }
+        let bytes: [u8; 1] = [0; 1]
+        assert sent && c.read_pipe(reader,mut bytes)? == .Some(1u64) && bytes[0] == 42
+        c.close_fd(reader)?
+    }
+}
+
+priv fn screens(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let number = desk.add_output(mut host,wlcompositor.Output { width: 10, height: 8 },12,0)?
+    desk.place(win.id,12,0)?
+    desk.refresh(mut host)?
+    let _ = c.dispatch(100)?
+    let globals = c.globals()
+    let ids = [g.id for g in globals if g.name == "wl_output"]
+    assert ids.len() == 2
+    let output = c.bind(ids[1],wlgen.wl_output_interface(),3)?
+    let power = wlgen.zwlr_output_power_manager_v1_bind(mut c,1,1)?
+    let dropped = wlgen.zwlr_output_power_manager_v1_request_get_output_power_construct(mut c,power,output)?
+    wlgen.zwlr_output_power_v1_request_destroy_send(mut c,dropped)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.rejections() == 0 && host.alive(win.id)
+    let switcher = wlgen.zwlr_output_power_manager_v1_request_get_output_power_construct(mut c,power,output)?
+    let mgr = wlgen.zwlr_output_manager_v1_bind(mut c,1,1)?
+    pump(mut host,mut desk,mut c)?
+    let heads: Vec<wlgen.Proxy> = []
+    let serial: u32 = 0
+    let entered = false
+    for e in c.dispatch(100)? {
+        if wlgen.wl_surface_decode_event(c,e)? is .Some(.Enter { arg_output }) { entered = arg_output == output }
+        match wlgen.zwlr_output_manager_v1_decode_event(c,e)? {
+            .Some(.Head { arg_head }) => heads.push(arg_head)
+            .Some(.Done { arg_serial }) => serial = arg_serial
+            _ => ()
+        }
+    }
+    assert entered && heads.len() == 2 && serial > 0
+    let pixels: Vec<u8> = []
+    desk.render_output(number,mut pixels)?
+    assert pixels.len() == 320 && pixels[0] == 17
+    assert desk.output_needs_frame(number)?
+    desk.present_output(mut host,number)?
+    assert !desk.output_needs_frame(number)?
+    let primary_pixels: Vec<u8> = []
+    desk.render_output(0,mut primary_pixels)?
+    desk.present_output(mut host,0)?
+    // A commit entirely on the secondary must survive a primary refresh.
+    let cb = wlgen.wl_surface_request_frame_construct(mut c,win.surface)?
+    submit(mut c,win.shm,win.surface,6,4,23)?
+    pump(mut host,mut desk,mut c)?
+    assert !desk.output_needs_frame(0)? && desk.output_needs_frame(number)?
+    desk.render_output(0,mut primary_pixels)?
+    desk.present_output(mut host,0)?
+    assert desk.frame_pending(win.id)?
+    desk.render_output(number,mut pixels)?
+    assert pixels[0] == 23
+    desk.present_output(mut host,number)?
+    assert !desk.frame_pending(win.id)? && !desk.output_needs_frame(number)?
+    assert c.dispatch(100)?.any({ ev => ev.source == cb })
+    desk.place(win.id,10,0)?
+    assert desk.output_needs_frame(0)? && desk.output_needs_frame(number)?
+    // One surface spans two outputs. Each keeps its own paint history,
+    // but only the first presentation should send the client's callback.
+    let both = wlgen.wl_surface_request_frame_construct(mut c,win.surface)?
+    wlgen.wl_surface_request_commit_send(mut c,win.surface)?
+    pump(mut host,mut desk,mut c)?
+    desk.render_output(number,mut pixels)?
+    desk.present_output(mut host,number)?
+    assert !desk.frame_pending(win.id)? && desk.output_needs_frame(0)?
+    desk.render_output(0,mut primary_pixels)?
+    desk.present_output(mut host,0)?
+    assert !desk.output_needs_frame(0)? && !desk.output_needs_frame(number)?
+    let callbacks: u32 = 0
+    for e in c.dispatch(100)? { if e.source == both { callbacks += 1 } }
+    assert callbacks == 1
+    desk.place(win.id,12,0)?
+    wlgen.zwlr_output_power_v1_request_set_mode_send(mut c,switcher,.Entry_off)?
+    pump(mut host,mut desk,mut c)?
+    desk.render_output(number,mut pixels)?
+    assert pixels.is_empty() && desk.hit(13,1).is_none() && !desk.output_needs_frame(number)?
+    wlgen.zwlr_output_power_v1_request_set_mode_send(mut c,switcher,.Entry_on)?
+    for apply in [false,true] {
+        let change = wlgen.zwlr_output_manager_v1_request_create_configuration_construct(mut c,mgr,serial)?
+        let _ = wlgen.zwlr_output_configuration_v1_request_enable_head_construct(mut c,change,heads[0])?
+        let second = wlgen.zwlr_output_configuration_v1_request_enable_head_construct(mut c,change,heads[1])?
+        wlgen.zwlr_output_configuration_head_v1_request_set_position_send(mut c,second,15,0)?
+        if apply { wlgen.zwlr_output_configuration_v1_request_apply_send(mut c,change)? }
+        else { wlgen.zwlr_output_configuration_v1_request_test_send(mut c,change)? }
+        pump(mut host,mut desk,mut c)?
+        assert c.dispatch(100)?.any({ e => e.source == change && e.opcode == wlgen.zwlr_output_configuration_v1_event_succeeded_opcode })
+        assert desk.heads()[1].x == (if apply { 15 } else { 12 })
+        wlgen.zwlr_output_configuration_v1_request_destroy_send(mut c,change)?
+    }
+    let stale = wlgen.zwlr_output_manager_v1_request_create_configuration_construct(mut c,mgr,serial)?
+    wlgen.zwlr_output_configuration_v1_request_apply_send(mut c,stale)?
+    pump(mut host,mut desk,mut c)?
+    assert c.dispatch(100)?.any({ e => e.source == stale && e.opcode == wlgen.zwlr_output_configuration_v1_event_cancelled_opcode })
+    desk.remove_output(mut host,number)?
+    desk.refresh(mut host)?
+    let _ = c.dispatch(100)?
+    assert !c.advertised(ids[1]) && desk.heads().len() == 1
+    assert (try desk.output_needs_frame(number)) is .Err(.Closed)
+}
+
+priv fn management() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 12, height: 8 },wlcompositor.Policy { workspaces: true, foreign_toplevels: true, gestures: true })?
+    let socket = host.listen_auto()?
+    let c = wlgen.Connection.open_named(socket)?
+    defer c.close()
+    let first = open_window(mut host,mut desk,mut c,17)?
+    let other = wlgen.Connection.open_named(socket)?
+    defer other.close()
+    let second = open_window(mut host,mut desk,mut other,64)?
+    for grant in [wlcompositor.Access.Export,.Windows,.Power,.Outputs,.Clipboard] {
+        let _ = desk.grant(mut host,first.id.client,grant)?
+    }
+    let _ = desk.grant(mut host,second.id.client,.Import)?
+    host.flush()
+    let _ = c.dispatch(100)?
+    let _ = other.dispatch(100)?
+    assert !other.has_global("ext_data_control_manager_v1") && !other.has_global("zwlr_output_manager_v1")
+    let pixels: Vec<u8> = []
+    let _ = desk.render(mut pixels)
+    desk.power(mut host,0,false)?
+    assert desk.render(mut pixels).empty() && pixels.is_empty()
+    assert !desk.needs_frame() && desk.damage().empty()
+    let waiting = wlgen.wl_surface_request_frame_construct(mut c,first.surface)?
+    wlgen.wl_surface_request_commit_send(mut c,first.surface)?
+    pump(mut host,mut desk,mut c)?
+    assert !desk.needs_frame() && !desk.output_needs_frame(0)?
+    desk.present_output(mut host,0)?
+    desk.present(mut host)?
+    assert desk.frame_pending(first.id)?
+    desk.power(mut host,0,true)?
+    assert desk.needs_frame()
+    assert desk.render(mut pixels) == wlcompositor.Rect { width: 12, height: 8 }
+    desk.present(mut host)?
+    assert c.dispatch(100)?.any({ e => e.source == waiting })
+    assert !desk.needs_frame()
+    sharing(mut host,mut desk,mut c,mut other,first,second)?
+    controls(mut host,mut desk,mut c)?
+    interactive(mut host,mut desk,mut c,first)?
+    screens(mut host,mut desk,mut c,first)?
+    let primary = wlgen.wl_output_bind(mut c,3,3)?
+    let _ = wlgen.zwlr_foreign_toplevel_manager_v1_bind(mut c,1,2)?
+    pump(mut host,mut desk,mut c)?
+    let tasks: Vec<wlgen.Proxy> = []
+    let entered: Vec<wlgen.Proxy> = []
+    for e in c.dispatch(100)? {
+        if wlgen.zwlr_foreign_toplevel_handle_v1_decode_event(c,e)? is .Some(.OutputEnter { arg_output }) {
+            assert arg_output == primary
+            entered.push(e.source)
+        }
+        if wlgen.zwlr_foreign_toplevel_manager_v1_decode_event(c,e)? is .Some(.Toplevel { arg_toplevel }) { tasks.push(arg_toplevel) }
+    }
+    assert tasks.len() == 2 && entered == tasks
+    wlgen.zwlr_foreign_toplevel_handle_v1_request_set_minimized_send(mut c,tasks[1])?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 1
+    assert c.dispatch(100)?.any({ e => e.source == tasks[1] && e.opcode == wlgen.zwlr_foreign_toplevel_handle_v1_event_output_leave_opcode })
+    wlgen.zwlr_foreign_toplevel_handle_v1_request_unset_minimized_send(mut c,tasks[1])?
+    wlgen.zwlr_foreign_toplevel_handle_v1_request_set_maximized_send(mut c,tasks[1])?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 2 && desk.rejections() == 0
+    let maximized = false
+    for e in other.dispatch(100)? {
+        if wlgen.xdg_toplevel_decode_event(other,e)? is .Some(.Configure { arg_width, arg_height, .. }) {
+            maximized = arg_width == 12 && arg_height == 8
+        }
+    }
+    assert maximized
+}
+
+priv fn interactive(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    desk.place(win.id,0,0)?
+    desk.raise(win.id)?
+    let seat = wlgen.wl_seat_bind(mut c,5,5)?
+    let _ = wlgen.wl_seat_request_get_pointer_construct(mut c,seat)?
+    pump(mut host,mut desk,mut c)?
+    desk.motion(mut host,1,1)?
+    for resize in [false,true] {
+        desk.button(mut host,272,true)?
+        host.flush()
+        let serial = for e in c.dispatch(100)? {
+            if wlgen.wl_pointer_decode_event(c,e)? is .Some(.Button { arg_serial, arg_state: .Entry_pressed, .. }) {
+                break arg_serial
+            }
+        } else { fail wlgen.Error.Protocol }
+        if resize {
+            wlgen.xdg_toplevel_request_resize_send(mut c,win.top,seat,serial,.Entry_bottom_right)?
+        } else {
+            wlgen.xdg_toplevel_request_move_send(mut c,win.top,seat,serial)?
+        }
+        pump(mut host,mut desk,mut c)?
+        let left = false
+        for e in c.dispatch(100)? {
+            if wlgen.wl_pointer_decode_event(c,e)? is .Some(.Leave { arg_surface, .. }) { left = arg_surface == win.surface }
+        }
+        assert left
+        if resize { desk.motion(mut host,5,4)? }
+        else { desk.motion(mut host,3,2)? }
+        desk.button(mut host,272,false)?
+        host.flush()
+        let after = c.dispatch(100)?
+        let entered = false
+        for e in after {
+            match wlgen.wl_pointer_decode_event(c,e)? {
+                .Some(.Enter { arg_surface, .. }) => entered = arg_surface == win.surface
+                .Some(.Motion { .. }) | .Some(.Button { .. }) => fail wlgen.Error.Protocol
+                _ => ()
+            }
+        }
+        assert entered
+        if !resize {
+            assert desk.hit(2,1) is .Some(node) && node.surface == win.id && node.area.x == 2 && node.area.y == 1
+        } else {
+            let resized = false
+            for e in after {
+                if wlgen.xdg_toplevel_decode_event(c,e)? is .Some(.Configure { arg_width, arg_height, .. }) {
+                    resized = arg_width == 9 && arg_height == 7
+                }
+                if wlgen.xdg_surface_decode_event(c,e)? is .Some(.Configure { arg_serial }) {
+                    wlgen.xdg_surface_request_ack_configure_send(mut c,win.xdg,arg_serial)?
+                }
+            }
+            assert resized
+        }
+    }
+    wlgen.xdg_toplevel_request_set_minimized_send(mut c,win.top)?
+    pump(mut host,mut desk,mut c)?
+    assert desk.scene().len() == 1
+    desk.minimize(win.id,false)?
+    desk.refresh(mut host)?
+}
+
+// Dedicated private fixture. Grant only the protocol used by wl-clipboard.
+priv fn serve_control() needs { wlserver.Native, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output {},wlcompositor.Policy {})?
+    let socket = host.listen_auto()?
+    std.sys.Stdio.write_out("$socket\n")?
+    let offered = false
+    loop {
+        for e in host.dispatch(500)? {
+            desk.handle(mut host,e)?
+            if e is .Connected(client) { let _ = desk.grant(mut host,client,.Clipboard)? }
+            if wlserver.ext_data_control_device_v1_decode_request(host,e)? is .Some(req) {
+                if req is .SetSelection { arg_source: .Some(_) } || req is .SetPrimarySelection { arg_source: .Some(_) } {
+                    offered = true
+                    std.sys.Stdio.write_out("offered\n")?
+                }
+            }
+        }
+        desk.refresh(mut host)?
+        assert desk.rejections() == 0
+        if offered && desk.client_count() == 0 { return }
+    }
+}

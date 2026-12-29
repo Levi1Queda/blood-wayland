@@ -48,7 +48,7 @@ The first line on stdout is the socket name. Without `--socket`, libwayland choo
 
 ## Embed the framework
 
-For a server-only build, generate the workspace from [server.list](../protocols/server.list) and the bundled layer-shell XML. The generated bindings are required even when policy disables their globals.
+For a server-only build, generate the workspace from [server.list](../protocols/server.list) and the bundled wlr XML files. The generated bindings are required even when policy disables their globals.
 
 ```sh
 scripts/sdk.sh --server-only /tmp/my-sdk
@@ -85,7 +85,7 @@ The framework publishes wl_compositor v4, wl_subcompositor v1, wl_shm v1, xdg_wm
 
 Surface commits copy XRGB8888 or premultiplied ARGB8888 from the checked SHM layout before buffer release. Stride padding is skipped. Synchronized children retain private cached pixels and callbacks until the ancestor applies the state. Position and sibling order follow the parent commit. An effectively desynchronized child can commit independently. Rendering uses integer downsampling, all eight buffer transforms, clipped source-over blending and an opaque background. Surface damage is bounded to the output. Buffer damage conservatively repaints the surface.
 
-XDG covers the initial empty commit, configure and acknowledgement, title and app ID, geometry, size hints, maximize and fullscreen requests, and popup placement using a snapshot of the positioner. Popup constraints use flip, slide and resize in that order. Layers support anchors, margins, exclusive zones, input regions and keyboard interactivity. The nested demo relies on the outer cursor. Custom cursors, touch, popup grabs, client-initiated interactive move and resize, minimization, GPU buffers, DRM/KMS and multiple outputs remain outside the tested implementation.
+XDG covers the initial empty commit, configure and acknowledgement, title and app ID, geometry, size hints, maximize and fullscreen requests, and popup placement using a snapshot of the positioner. Popup constraints use flip, slide and resize in that order. Layers support anchors, margins, exclusive zones, input regions and keyboard interactivity. The nested demo relies on the outer cursor. Custom cursors, touch, popup grabs, GPU buffers, DRM/KMS and physical monitor hotplug remain outside the tested implementation.
 
 ### Desktop extensions
 
@@ -102,9 +102,9 @@ Tags and dialogs default on. Set `tags: false` or `dialogs: false` to omit the r
 
 The default policy enables core selection. Use `Policy { clipboard: false }` to omit the global. The nested desktop keeps its clipboard separate from the host session.
 
-Only the keyboard-focused client can set or clear selection. Use the same wl_seat binding for the data device and the input object. An accepted serial comes from a keyboard enter, a key event or a focused pointer button event. The compositor keeps the last 32 serials for the current focus and consumes them on a successful change. Focus changes invalidate old serials and offers. The new focused client receives a fresh offer before keyboard enter. Replacing or clearing the source sends cancellation. Destroying the source clears the selection.
+For core data devices, only the keyboard-focused client can set or clear selection. Use the same wl_seat binding for the data device and the input object. An accepted serial comes from a keyboard enter, a key event or a focused pointer button event. The compositor keeps the last 32 serials for the current focus and consumes them on a successful change. Focus changes invalidate old serials and offers. The new focused client receives a fresh offer before keyboard enter. Replacing or clearing the source sends cancellation. Destroying the source clears the selection.
 
-The compositor forwards a receive descriptor only for a current offer and advertised MIME type, then closes its copy. It never reads or stores the transferred payload. Receivers and sources are responsible for byte limits, timeouts and checking the descriptor before writing. Each source may offer up to 16 printable ASCII MIME names of 1–255 bytes. A client may bind up to eight data devices. Primary selection and drag-and-drop are unsupported.
+The compositor forwards a receive descriptor only for a current offer and advertised MIME type, then closes its copy. It never reads or stores the transferred payload. Receivers and sources are responsible for byte limits, timeouts and checking the descriptor before writing. Each source may offer up to 16 printable ASCII MIME names of 1–255 bytes. A client may bind up to eight data devices. Primary selection is available to privileged data-control devices only. Server-side drag-and-drop remains unsupported.
 
 ## Limits and verification
 
@@ -137,3 +137,102 @@ The optional [security broker](EXTENSIONS.md) handles sockets for trusted
 issuers. It provides identity metadata. It does not restrict public desktop
 globals automatically. Keep workspace control and foreign-window enumeration
 off on a shared socket unless every connected client is authorized.
+
+## Viewport and fractional scale
+
+Set `Policy { scale_120: 150 }` for 125% in an embedded desktop. A nonzero
+initial value in 120–960 enables wp_viewporter and fractional-scale-v1.
+Zero keeps the two globals unpublished. `prefer_scale(mut host,180)?`
+changes the preferred scale for all subscribers to 150%. Call refresh
+or flush the server. Clients choose whether to follow the preference.
+This policy is desktop-wide. Physical monitor scale remains independent.
+
+Viewport changes apply on commit after buffer rotation and integer
+scaling. The source uses signed 24.8 coordinates. A fractional source
+size needs an explicit destination. A destination uses logical pixels.
+The software renderer samples the center of each destination pixel.
+Destroying a viewport resets both rectangles on the next commit.
+`buffer_size` and `surface_bytes` inspect the private committed copy
+before transformation. The byte view borrows from the desktop until
+its next mutation. `frame_pending` distinguishes an applied callback
+request from a layout repaint. See the [five-frame example](INTEROP.md#native-client-scaling).
+
+## Virtual outputs and private controls
+
+The embedded desktop starts with logical output 0 at (0,0). Use
+`add_output(mut host,mode,x,y)` for up to 15 additional virtual heads.
+The result is a stable number. Inspect `heads()`, turn an output off
+or on with `power(mut host,number,on)`, and unplug a secondary using
+`remove_output(mut host,number)`. Call `refresh` after layout changes.
+Output membership follows intersection with each visible surface.
+Removal withdraws the global and brings stranded windows to the primary.
+The lifetime limit is 4,095 additions per desktop.
+
+`needs_frame`, `render` and `present` serve the original single-clock
+loop. For independent refresh clocks use the three per-output methods
+together, with one logical BGRA vector per head.
+
+```blood
+if desk.output_needs_frame(number)? {
+    desk.render_output(number,mut pixels)?
+    // This headless backend accepts the pixels immediately.
+    desk.present_output(mut host,number)?
+}
+```
+
+Render and acknowledge the same scene before processing more events or
+changing layout. On rejection skip the acknowledgement and try again.
+These methods compare visible surface identities, order, positions and
+commit revisions with the last accepted frame for each head. They draw
+a full snapshot when needed. Power-off suppresses demand and returns an
+empty vector. Power-on forces a repaint. A callback belongs to its
+surface and completes once on the first intersecting head to present it.
+A removed head returns `.Closed`. Layers, maximize and fullscreen use
+the primary work area. The example desktop presents one software output.
+
+The compositor handles XDG move and resize requests during the issuing
+client's pointer grab. The serial must match the held press.
+After accepting the operation, the compositor sends pointer leave,
+consumes motion and buttons and recalculates focus on final release.
+Raising a toplevel brings its linked descendants above it in their
+existing relative order. This applies to imported XDG parents too. Resize
+configures honor the selected edges and size hints. An XDG minimize
+request removes the window from the scene. The shell can call
+`minimize(surface,false)` to restore it and `maximize(mut host,surface,on)`
+to change its maximized state.
+
+For privileged protocols, authenticate a connected client in the shell
+first. Each call to `desk.grant(mut host,client,access)?` publishes a
+separate global for that live client only. Keep the returned global to
+withdraw it later. Existing bindings survive global removal. Disconnect
+the client to revoke existing rights. The example enables none of these
+grants.
+
+- `.Windows` provides zwlr_foreign_toplevel_manager_v1 v2. It lists
+  mapped toplevels, updates title, app ID and state, and accepts requests
+  to activate, minimize, maximize, fullscreen or close them. Taskbar
+  rectangles are hints. Both the task handle and wl_surface report output membership.
+- `.Outputs` provides zwlr_output_manager_v1 v1. A configuration includes
+  every head once. Test validates without applying. Apply commits the
+  layout together. Stale serials receive cancelled. Each output has one
+  fixed mode. The primary stays enabled at the origin. Secondary heads
+  can be repositioned and disabled. Custom modes and changes to scale or
+  transform fail the configuration.
+- `.Power` provides zwlr_output_power_manager_v1 v1 for the virtual backend.
+  Power affects output pixels and hit testing. It does not switch a
+  physical panel.
+- `.Export` and `.Import` provide xdg-foreign-v2. Share the opaque handle
+  outside Wayland. A mapped toplevel can become the parent of another
+  client's toplevel. Destruction, unmapping or revocation clears the link.
+- `.Clipboard` provides ext-data-control-v1. It can read and replace the
+  clipboard without keyboard focus. Primary selection is independent.
+  Grant this capability only to a trusted clipboard manager. Both
+  transfers use checked MIME offers and descriptor forwarding.
+
+The [two-client integration test](../tests/compositor/management.blood)
+exercises these grants, removal, stale configurations and focus changes
+under a 64-descriptor process limit. To test ext-data-control with
+independent programs, run `WL_CLIPBOARD_TEST=1 tests/compositor.sh`
+with wl-clipboard 2.3.0. The [fixture](../tests/control.sh) creates
+private displays for the clipboard and primary selection. It uses its
+own runtime directory and never connects to the active desktop.

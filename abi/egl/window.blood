@@ -1,0 +1,83 @@
+namespace wleglabi
+
+// The Linux x86-64 v3 layout is shared with the EGL driver. The driver
+// owns the attached dimensions, private data and callbacks. Preserve them
+// across resize and do not touch the allocation after calling resize.
+@derive(Copy)
+@repr(C)
+priv struct Window {
+    version: u64 = 3
+    width: i32 = 0
+    height: i32 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+    attached_width: i32 = 0
+    attached_height: i32 = 0
+    driver: u64 = 0
+    resize: u64 = 0
+    destroy: u64 = 0
+    surface: u64 = 0
+}
+
+priv extern service Memory {
+    fn allocate(count: u64, bytes: u64) -> u64 = "calloc"
+    fn free(address: u64) = "free"
+    fn read(mut out: Window, address: u64, size: u64) -> u64 = "memcpy"
+    fn write(address: u64, value: Window, size: u64) -> u64 = "memcpy"
+    fn put(address: u64, @ptr value: [i32], size: u64) -> u64 = "memcpy"
+}
+
+priv extern service Driver {
+    @indirect fn resized(callback: u64, window: u64, data: u64)
+    @indirect fn destroyed(callback: u64, data: u64)
+}
+
+@export("wl_egl_window_create")
+pub fn create(surface: u64, width: i32, height: i32) -> u64 needs { Memory } {
+    if width <= 0 || height <= 0 { return 0 }
+    let ptr = Memory.allocate(1,64)
+    if ptr != 0 {
+        let _ = Memory.write(ptr,Window { surface, width, height },64)
+    }
+    ptr
+}
+
+@export("wl_egl_window_get_attached_size")
+pub fn attached(ptr: u64, width: u64, height: u64) needs { Memory } {
+    if ptr == 0 { return }
+    let win = Window {}
+    let _ = Memory.read(mut win,ptr,64)
+    if width != 0 { let _ = Memory.put(width,[win.attached_width],4) }
+    if height != 0 { let _ = Memory.put(height,[win.attached_height],4) }
+}
+
+@export("wl_egl_window_resize")
+pub fn resize(ptr: u64, width: i32, height: i32, dx: i32, dy: i32) {
+    if ptr == 0 || width <= 0 || height <= 0 { return }
+    provide { Memory } {
+        let win = Window {}
+        let _ = Memory.read(mut win,ptr,64)
+        // Only the four pending dimensions/offsets belong to this call.
+        let _ = Memory.put(ptr+8,[width,height,dx,dy],16)
+        if win.resize != 0 {
+            provide { std.Unsafe } {
+                provide { Driver } { Driver.resized(win.resize,ptr,win.driver) }
+            }
+        }
+    }
+}
+
+@export("wl_egl_window_destroy")
+pub fn destroy(ptr: u64) {
+    if ptr == 0 { return }
+    provide { Memory } {
+        let win = Window {}
+        let _ = Memory.read(mut win,ptr,64)
+        if win.destroy != 0 {
+            provide { std.Unsafe } {
+                provide { Driver } { Driver.destroyed(win.destroy,win.driver) }
+            }
+        }
+        Memory.free(ptr)
+    }
+}

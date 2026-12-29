@@ -40,6 +40,7 @@ pub struct ShmSwapchain {
     priv bytes: u64
     priv width: i32
     priv height: i32
+    priv pixel: u64
     priv stride: i32
 }
 
@@ -78,6 +79,7 @@ priv fn release_mapping(mut c: Connection, slot: u64) needs { Native } {
 pub fn Connection.create_shm_swapchain(mut c: Connection, shm: Proxy, width: i32, height: i32, stride: i32,
     format: wl_shm_enum_format_Type, count: u32 = 2) -> ShmSwapchain needs { Native } fails { Error } {
     let bytes = frame_size(c,shm,width,height,stride,format)?
+    let pixel = pixel_size(width,height,stride,wl_shm_enum_format_to_wire(format))?
     if count < 2 || count > 3 || bytes*count.to_u64() > 2147483647 { fail .Argument }
     let total = bytes*count.to_u64()
     let raw_fd = create_memory_file([],MEMFD_ALLOW_SEALING)?
@@ -99,7 +101,7 @@ pub fn Connection.create_shm_swapchain(mut c: Connection, shm: Proxy, width: i32
         let offset = (bytes*i).to_i32()
         buffers.push(wl_shm_pool_request_create_buffer_construct(mut c,pool,offset,width,height,stride,format)?)
     }
-    ShmSwapchain { file, mapping, mapping_gen, buffers: move buffers, bytes, width, height, stride }
+    ShmSwapchain { file, mapping, mapping_gen, buffers: move buffers, pixel, bytes, width, height, stride }
 }
 
 /// True when at least one swapchain buffer is free to render into immediately.
@@ -112,6 +114,33 @@ pub fn Connection.shm_ready(c: Connection, chain: ShmSwapchain) -> bool fails { 
     false
 }
 
+// Damage is relative to the previous commit, not the last use of this slot.
+// A zero right edge means clean. Fresh slots start with the entire image stale.
+@derive(Copy)
+priv struct Dirty { x: u64 = 0, y: u64 = 0, right: u64 = 0, bottom: u64 = 0 }
+
+priv fn merge_damage(a: Dirty, b: Dirty) -> Dirty {
+    if a.right == 0 { return b }
+    Dirty { x: std.num.min(a.x,b.x), y: std.num.min(a.y,b.y),
+        right: std.num.max(a.right,b.right), bottom: std.num.max(a.bottom,b.bottom) }
+}
+
+priv fn upload(addr: u64, chain: ShmSwapchain, pixels: [u8], area: Dirty) needs { Native } {
+    let stride = chain.stride.to_u64()
+    if area.x == 0 && area.right == chain.width.to_u64() {
+        let start = area.y*stride
+        let _ = Native.write_bytes(addr+start,pixels[start..area.bottom*stride],(area.bottom-area.y)*stride)
+        return
+    }
+    let n = (area.right-area.x)*chain.pixel
+    for row in area.y..area.bottom {
+        let start = row*stride+area.x*chain.pixel
+        let _ = Native.write_bytes(addr+start,pixels[start..start+n],n)
+    }
+}
+
+/// Supply a complete image and a rectangle covering all changes since the
+/// previous successful submit. On backpressure, accumulate damage until retry.
 /// Attach, damage a checked sub-rectangle and commit one frame to a v4+ surface.
 /// False means all buffers are in flight.
 pub fn Connection.present_shm_damaged(mut c: Connection, chain: ShmSwapchain, surface: Proxy, pixels: [u8],
@@ -126,10 +155,22 @@ pub fn Connection.present_shm_damaged(mut c: Connection, chain: ShmSwapchain, su
         let buffer = chain.buffers[i]
         let slot = checked(c,buffer)?
         if c.objects[slot].in_flight { continue }
-        let _ = Native.write_bytes(base+chain.bytes*i,pixels,pixels.len())
+        let delta = Dirty { x: x.to_u64(), y: y.to_u64(), right: (x+width).to_u64(), bottom: (y+height).to_u64() }
+        let mapping = c.mappings[chain.mapping].clone()
+        if mapping.surface != .Some(surface) {
+            mapping.surface = .Some(surface)
+            mapping.stale = [Dirty { right: chain.width.to_u64(), bottom: chain.height.to_u64() }; 3]
+        }
+        for j in 0..chain.buffers.len() { mapping.stale[j] = merge_damage(mapping.stale[j],delta) }
+        upload(base+chain.bytes*i,chain,pixels,mapping.stale[i])
+        // The attach invalidates every mapping for this surface. Restore
+        // this history only after the complete sequence succeeds.
+        c.mappings[chain.mapping].surface = .None
         wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
         wl_surface_request_damage_buffer_send(mut c,surface,x,y,width,height)?
         wl_surface_request_commit_send(mut c,surface)?
+        mapping.stale[i] = Dirty {}
+        c.mappings[chain.mapping] = move mapping
         c.objects[slot].in_flight = true
         return true
     }

@@ -91,7 +91,8 @@ priv fn bind_manager(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Res
     let group = wlserver.ext_workspace_manager_v1_event_workspace_group_spawn(mut host,id)?
     let m = Manager { id, group, active: d.active }
     wlserver.ext_workspace_group_handle_v1_event_capabilities_send(mut host,group,.Unknown(0))?
-    for output in d.outputs {
+    for binding in d.outputs {
+        let output = binding.id
         if output.client == id.client && host.alive(output) {
             wlserver.ext_workspace_group_handle_v1_event_output_enter_send(mut host,group,output)?
         }

@@ -14,6 +14,7 @@
 static struct wl_display *display;
 static struct wl_resource *wm, *surface, *role, *top, *callback, *attached, *busy;
 static const int widths[] = { 320, 641 }, heights[] = { 180, 361 };
+static int cancel_frame;
 static unsigned frames, acks, pongs, damaged, detached, destroyed;
 
 static void configure(void) {
@@ -56,9 +57,12 @@ static void commit(struct wl_client *client, struct wl_resource *resource) {
     busy = attached;
     assert(frames < 2 && pongs == 1 && acks == frames+1 && damaged == acks && callback);
     check_pixels();
-    wl_callback_send_done(callback, ++frames);
-    wl_resource_destroy(callback);
-    callback = NULL;
+    frames++;
+    if (!cancel_frame || frames == 1) {
+        wl_callback_send_done(callback, frames);
+        wl_resource_destroy(callback);
+        callback = NULL;
+    }
     if (frames == 1) configure();
     else xdg_toplevel_send_close(top);
 }
@@ -87,6 +91,11 @@ static void destroy(struct wl_client *c, struct wl_resource *r) {
     assert(c && detached && destroyed < 4 && r == order[destroyed]);
     if (r == surface) {
         assert(busy);
+        if (cancel_frame) {
+            assert(callback);
+            wl_resource_destroy(callback);
+            callback = NULL;
+        }
         xdg_wm_base_send_ping(wm, 43);
     }
     if (r == wm) assert(pongs == 2 && !busy);
@@ -167,7 +176,8 @@ static void disconnect_client(struct wl_listener *l, void *data) {
 
 int main(int argc, char **argv) {
     int fd[2], status;
-    assert(argc == 2 && socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    cancel_frame = argc == 3 && strcmp(argv[2], "--cancel-frame") == 0;
+    assert((argc == 2 || cancel_frame) && socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {

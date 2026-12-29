@@ -1,0 +1,45 @@
+namespace native_window
+
+priv fn once() needs { wlnative.Native, std.sys.Env, std.sys.Stdio } fails { wlnative.Error, std.sys.IoError } {
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+    let path = if name.starts_with("/") { name } else { "$dir/$name" }
+    let win = wlwindow.NativeWindow.open(path,"Native window",wlwindow.Size { width: 640, height: 360 })?
+    defer win.close()
+    let submitted = false
+    while !win.closed() {
+        win.poll(500)?
+        if !win.ready() { continue }
+        if submitted { win.request_close()?; continue }
+        let size = win.size()
+        assert win.present(draw(size.width.to_u64(),size.height.to_u64()))?
+        std.sys.Stdio.write_out("frame ${size.width}x${size.height} XRGB8888\n")?
+        submitted = true
+    }
+    assert submitted
+    std.sys.Stdio.write_out("buffers released, window closed\n")?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlnative.Error, std.sys.IoError } {
+    provide { wlnative.Native } {
+        if (std.sys.Env.arg(0) ?? "") == "--once" { once()?; return }
+        let fd = std.num.parse_u64(std.sys.Env.var("WAYLAND_SOCKET") ?? "") ?? 0
+        assert fd >= 3
+        let c = wlnative.Connection.open_fd(std.os.from_raw(fd.to_i32()),.Client)?
+        let win = wlwindow.NativeWindow.from_connection(move c,"Native window",wlwindow.Size { width: 640, height: 360 })?
+        defer win.close()
+        let previous: i32 = 0
+        let count: u32 = 0
+        while !win.closed() {
+            win.poll(500)?
+            let size = win.size()
+            if !win.ready() || size.width == previous { continue }
+            assert (try win.present([])) is .Err(.Argument)
+            assert win.present(draw(size.width.to_u64(),size.height.to_u64()))?
+            assert !win.ready()
+            previous = size.width
+            count += 1
+        }
+        assert count == 2 && previous == 641
+    }
+}

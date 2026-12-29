@@ -49,7 +49,7 @@ files=("$core" "$protocols/stable/xdg-shell/xdg-shell.xml" "$protocols/staging/e
 if [[ ${ALL_PROTOCOLS:-0} == 1 ]]; then
     mkdir "$tmp/legacy"
     echo 'Package { name: "wlgen" }' > "$tmp/legacy/package.blood"
-    files=("$core" "$protocols"/*/*/*.xml tests/echo.xml)
+    files=("$core" "$protocols"/*/*/*.xml protocols/wlr-*.xml tests/echo.xml)
 fi
 interfaces=0
 messages=0
@@ -267,6 +267,7 @@ build_consumer bench tests/bench typed-bench client-bench
 SDK_SERVER="$tmp/blood-compositor" SDK_CLIENT="$tmp/typed-bench" NATIVE_CAGE="$headless" NATIVE_WESTON="$weston" tests/native.sh "$profile"
 tests/compositor.sh "$profile"
 if [[ $profile == --release ]]; then
+    examples/headless-scale.sh "$profile"
     tests/window-sdk.sh "$profile"
     PROBE="$tmp/probe" SUNSET="$tmp/sunset" tests/sdk.sh "$profile"
     if command -v python3 >/dev/null; then

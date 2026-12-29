@@ -1,0 +1,210 @@
+namespace wlcompositor
+
+/// Logical desktop coordinates. The primary head is always number zero.
+@derive(Copy, Eq)
+pub struct Head {
+    pub number: u32
+    pub mode: Output
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub enabled: bool = true
+    pub powered: bool = true
+}
+
+priv struct Monitor {
+    head: Head
+    global: wlserver.Global
+    repaint: bool = true
+    presented: Vec<(wlserver.Resource,Rect,u64)> = []
+}
+priv struct Binding {
+    id: wlserver.Resource
+    number: u32
+    entered: Vec<wlserver.Resource> = []
+    tasks: Vec<wlserver.Resource> = []
+}
+@derive(Copy) priv struct Power { id: wlserver.Resource, number: u32 }
+
+priv fn extent(h: Head) -> Rect {
+    if !h.enabled || !h.powered { return Rect {} }
+    Rect { x: h.x, y: h.y, width: h.mode.width, height: h.mode.height }
+}
+
+pub fn Desktop.heads(d: Desktop) -> Vec<Head> { [m.head for m in d.monitors] }
+
+priv fn monitor(d: Desktop, number: u32) -> u64 fails { wlserver.Error } {
+    for i in 0..d.monitors.len() { if d.monitors[i].head.number == number { return i } }
+    fail .Closed
+}
+
+pub fn Desktop.add_output(mut d: Desktop, mut host: wlserver.Server, mode: Output, x: i32, y: i32) -> u32 needs { wlserver.Native } fails { wlserver.Error } {
+    if !output_valid(mode) || x != coord(x) || y != coord(y) { fail .Argument }
+    if d.monitors.len() >= 16 || d.next_head >= 4096 { fail .Memory }
+    let number = d.next_head
+    d.next_head += 1
+    let global = host.publish(wlserver.wl_output_interface(),3)?
+    d.monitors.push(Monitor { head: Head { mode, number, x, y }, global })
+    outputs_changed(mut d,mut host)?
+    number
+}
+
+pub fn Desktop.remove_output(mut d: Desktop, mut host: wlserver.Server, number: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    if number == 0 { fail .Argument }
+    let i = monitor(d,number)?
+    host.remove(d.monitors[i].global)?
+    for b in d.outputs {
+        if b.number != number || !host.alive(b.id) { continue }
+        for id in b.entered {
+            if host.alive(id) { wlserver.wl_surface_event_leave_send(mut host,id,b.id)? }
+        }
+        for task in b.tasks {
+            if host.alive(task) {
+                wlserver.zwlr_foreign_toplevel_handle_v1_event_output_leave_send(mut host,task,b.id)?
+                wlserver.zwlr_foreign_toplevel_handle_v1_event_done_send(mut host,task)?
+            }
+        }
+        for m in d.managers {
+            if m.id.client == b.id.client && host.alive(m.group) && host.alive(m.id) {
+                wlserver.ext_workspace_group_handle_v1_event_output_leave_send(mut host,m.group,b.id)?
+                wlserver.ext_workspace_manager_v1_event_done_send(mut host,m.id)?
+            }
+        }
+    }
+    for power in d.powers {
+        if power.number == number && host.alive(power.id) { wlserver.zwlr_output_power_v1_event_failed_send(mut host,power.id)? }
+    }
+    d.powers.retain { p => p.number != number }
+    d.outputs.retain { b => b.number != number }
+    d.monitors.retain { m => m.head.number != number }
+    let primary = bounds(d.config)
+    for s in mut d.surfaces {
+        if s.role == .Toplevel && !d.monitors.any({ m => !clipped(s.layout,extent(m.head)).empty() }) {
+            s.layout.x = primary.x
+            s.layout.y = primary.y
+        }
+    }
+    outputs_changed(mut d,mut host)?
+}
+
+pub fn Desktop.power(mut d: Desktop, mut host: wlserver.Server, number: u32, on: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    let i = monitor(d,number)?
+    if d.monitors[i].head.powered == on { return }
+    d.monitors[i].head.powered = on
+    for p in d.powers {
+        if p.number == number && host.alive(p.id) {
+            wlserver.zwlr_output_power_v1_event_mode_send(mut host,p.id,if on { .Entry_on } else { .Entry_off })?
+        }
+    }
+    d.monitors[i].repaint = true
+    if number == 0 { d.dirty = bounds(d.config) }
+}
+
+priv fn power_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.zwlr_output_power_manager_v1_decode_request(host,e)? is .Some(.GetOutputPower { arg_id, arg_output }) {
+        // The peer can destroy the child before this batch reaches us.
+        if !host.alive(arg_id) { return }
+        for b in d.outputs {
+            if b.id != arg_output { continue }
+            let h = d.monitors[monitor(d,b.number)?].head
+            d.powers.push(Power { id: arg_id, number: b.number })
+            wlserver.zwlr_output_power_v1_event_mode_send(mut host,arg_id,if h.powered { .Entry_on } else { .Entry_off })?
+            return
+        }
+        wlserver.zwlr_output_power_v1_event_failed_send(mut host,arg_id)?
+    } else if wlserver.zwlr_output_power_v1_decode_request(host,e)? is .Some(.SetMode { arg_mode }) {
+        let value = wlserver.zwlr_output_power_v1_enum_mode_to_wire(arg_mode)
+        if value > 1 { fail .Protocol }
+        let number = for p in d.powers { if p.id == id { break p.number } } else { return }
+        d.power(mut host,number,value == 1)?
+    }
+}
+
+priv fn membership(mut d: Desktop, mut host: wlserver.Server, nodes: Vec<Node>) needs { wlserver.Native } fails { wlserver.Error } {
+    for b in mut d.outputs {
+        if !host.alive(b.id) { continue }
+        let screen = for m in d.monitors { if m.head.number == b.number { break extent(m.head) } } else { continue }
+        // The observer binds its own wl_output, even for another client's window.
+        let tasks: Vec<wlserver.Resource> = []
+        for h in d.handles {
+            if h.state.is_none() || h.id.client != b.id.client || !host.alive(h.id) { continue }
+            let surface = for s in d.surfaces { if s.mapping == h.mapping { break s.id } } else { continue }
+            let visible = nodes.any({ n => n.surface == surface && !clipped(n.area,screen).empty() })
+            if visible { tasks.push(h.id) }
+            if visible == b.tasks.contains(h.id) { continue }
+            if visible { wlserver.zwlr_foreign_toplevel_handle_v1_event_output_enter_send(mut host,h.id,b.id)? }
+            else { wlserver.zwlr_foreign_toplevel_handle_v1_event_output_leave_send(mut host,h.id,b.id)? }
+            wlserver.zwlr_foreign_toplevel_handle_v1_event_done_send(mut host,h.id)?
+        }
+        b.tasks = move tasks
+        let next: Vec<wlserver.Resource> = []
+        for node in nodes {
+            let id = node.surface
+            if id.client != b.id.client || clipped(node.area,screen).empty() || !host.alive(id) { continue }
+            if !b.entered.contains(id) { wlserver.wl_surface_event_enter_send(mut host,id,b.id)? }
+            next.push(id)
+        }
+        for id in b.entered {
+            if !next.contains(id) && host.alive(id) { wlserver.wl_surface_event_leave_send(mut host,id,b.id)? }
+        }
+        b.entered = move next
+    }
+}
+
+/// Full logical frame for an independent software output. Does not consume
+/// primary damage. A powered-off head supplies no pixels.
+pub fn Desktop.render_output(d: Desktop, number: u32, mut pixels: Vec<u8>) fails { wlserver.Error } {
+    let screen = extent(d.monitors[monitor(d,number)?].head)
+    if screen.empty() { pixels.clear(); return }
+    let stride = screen.width.to_u64()*4
+    let size = stride*screen.height.to_u64()
+    if pixels.len() != size { pixels = Vec.zeroed_u8(size) }
+    let frame = Rect { width: screen.width, height: screen.height }
+    clear_region(mut pixels,frame,stride,d.policy.background)
+    for node in d.scene() {
+        let i = index_of(d,node.surface)?
+        let area = node.area
+        area.x -= screen.x
+        area.y -= screen.y
+        paint(d.surfaces[i].image,d.surfaces[i].state,area,frame,stride,mut pixels)
+    }
+}
+
+/// Use with render_output and present_output for independently paced outputs.
+/// A hidden or unpowered output never asks the backend to draw.
+pub fn Desktop.output_needs_frame(d: Desktop, number: u32) -> bool fails { wlserver.Error } {
+    let m = d.monitors[monitor(d,number)?]
+    let screen = extent(m.head)
+    if screen.empty() { return false }
+    if m.repaint { return true }
+    let n: u64 = 0
+    for node in d.scene() {
+        if clipped(node.area,screen).empty() { continue }
+        if n == m.presented.len() { return true }
+        let s = d.surfaces[index_of(d,node.surface)?]
+        let (surface,area,revision) = m.presented[n]
+        if !s.frames.is_empty() || s.id != surface || node.area != area || s.revision != revision {
+            return true
+        }
+        n += 1
+    }
+    n != m.presented.len()
+}
+
+/// Acknowledge the current scene immediately after the backend accepts
+/// this output. A callback spanning outputs completes on the first one.
+pub fn Desktop.present_output(mut d: Desktop, mut host: wlserver.Server, number: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    let i = monitor(d,number)?
+    let screen = extent(d.monitors[i].head)
+    if screen.empty() { return }
+    let time = now_ms()
+    let next: Vec<(wlserver.Resource,Rect,u64)> = []
+    for node in d.scene() {
+        if clipped(node.area,screen).empty() { continue }
+        let j = index_of(d,node.surface)?
+        next.push((node.surface,node.area,d.surfaces[j].revision))
+        complete_frames(mut d.surfaces[j],mut host,time)?
+    }
+    d.monitors[i].presented = move next
+    d.monitors[i].repaint = false
+    host.flush()
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "scale_host"
+    entry: "scale_host.main"
+    deps: [Dep { name: "wlcompositor" }, Dep { name: "wlserver", allow_ffi: true }]
+}

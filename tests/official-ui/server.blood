@@ -1,0 +1,38 @@
+namespace uihost
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 240, height: 120 },
+            wlcompositor.Policy { width: 240, height: 120, scale_120: 150 })?
+        let socket = host.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        let pixels: Vec<u8> = []
+        let frames: u32 = 0
+        loop {
+            desk.dispatch(mut host,500)?
+            assert desk.rejections() == 0
+            if frames > 0 && desk.client_count() == 0 { break }
+            let nodes = desk.scene()
+            if nodes.is_empty() || !desk.frame_pending(nodes[0].surface)? { continue }
+            let id = nodes[0].surface
+            let (width,height) = desk.buffer_size(id)?
+            assert width == 300 && height == 150
+            let _ = desk.render(mut pixels)
+            // Sample outside the label. The second point enters the button
+            // only when its actual layout expands from 96 to 160 points.
+            assert pixels[(4*240+4)*4+2] == 220
+            assert pixels[(4*240+130)*4+2] == (if frames == 0 { 16 } else { 220 })
+            if frames == 0 {
+                desk.motion(mut host,80,16)?
+                desk.button(mut host,272,true)?
+                desk.button(mut host,272,false)?
+            } else { desk.close_window(mut host,id)? }
+            desk.present(mut host)?
+            frames += 1
+        }
+        assert frames == 2
+        std.sys.Stdio.write_out("two 300x150 SHM frames at 125% verified by wlcompositor\n")?
+    }
+}

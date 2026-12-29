@@ -47,11 +47,23 @@ pub fn App.titlebar_click(mut app: App, id: u64, x: i32, y: i32, serial: u32) ->
 pub fn App.unwatch(mut app: App, fd: i32)
 pub fn App.watch(mut app: App, fd: i32, mask: i16 = std.os.POLLIN) fails { wlgen.Error }
 pub fn App.window(mut app: App, move options: Options) -> u64 needs { wlgen.Native } fails { wlgen.Error }
+pub fn NativeWindow.close(move w: NativeWindow) needs { wlnative.Native }
+pub fn NativeWindow.closed(w: NativeWindow) -> bool
+pub fn NativeWindow.from_connection(move c: wlnative.Connection, title: str, size: Size) -> NativeWindow needs { wlnative.Native } fails { wlnative.Error }
+pub fn NativeWindow.logical_size(w: NativeWindow) -> Size
+pub fn NativeWindow.open(path: str, title: str, size: Size) -> NativeWindow needs { wlnative.Native } fails { wlnative.Error }
+pub fn NativeWindow.poll(mut w: NativeWindow, ms: u32) needs { wlnative.Native } fails { wlnative.Error }
+pub fn NativeWindow.present(mut w: NativeWindow, pixels: [u8]) -> bool needs { wlnative.Native } fails { wlnative.Error }
+pub fn NativeWindow.ready(w: NativeWindow) -> bool
+pub fn NativeWindow.request_close(mut w: NativeWindow) needs { wlnative.Native } fails { wlnative.Error }
+pub fn NativeWindow.scale_120(w: NativeWindow) -> u32
+pub fn NativeWindow.size(w: NativeWindow) -> Size
 pub fn Workspaces.activate(s: Workspaces, mut c: wlgen.Connection, index: u64) -> bool needs { wlgen.Native } fails { wlgen.Error }
 pub fn Workspaces.handle(mut s: Workspaces, mut c: wlgen.Connection, e: wlgen.Event) -> bool needs { wlgen.Native } fails { wlgen.Error }
 pub fn Workspaces.items(s: Workspaces) -> [Workspace]
 pub fn Workspaces.open(mut c: wlgen.Connection) -> Workspaces needs { wlgen.Native } fails { wlgen.Error }
 pub linear struct App
+pub linear struct NativeWindow
 pub struct Options
 pub struct Size
 pub struct Workspace
@@ -140,10 +152,13 @@ pub struct Rect
 ## wlcompositor
 
 ```text
+pub enum Access
 pub enum Gesture
 pub enum Role
+pub fn Desktop.add_output(mut d: Desktop, mut host: wlserver.Server, mode: Output, x: i32, y: i32) -> u32 needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.app_id(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error }
 pub fn Desktop.axis(d: Desktop, mut host: wlserver.Server, axis: u32, value: i32) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.buffer_size(d: Desktop, id: wlserver.Resource) -> (i32,i32) fails { wlserver.Error }
 pub fn Desktop.button(mut d: Desktop, mut host: wlserver.Server, button: u32, down: bool) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.client_count(d: Desktop) -> u64
 pub fn Desktop.close_window(d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error }
@@ -153,28 +168,41 @@ pub fn Desktop.dialog_parent(d: Desktop, id: wlserver.Resource) -> Option<wlserv
 pub fn Desktop.dispatch(mut d: Desktop, mut host: wlserver.Server, timeout_ms: u32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.focus(mut d: Desktop, mut host: wlserver.Server, target: Option<wlserver.Resource>) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.focused(d: Desktop) -> Option<wlserver.Resource>
+pub fn Desktop.frame_pending(d: Desktop, id: wlserver.Resource) -> bool fails { wlserver.Error }
 pub fn Desktop.gesture_begin(mut d: Desktop, mut h: wlserver.Server, kind: Gesture, fingers: u32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.gesture_end(mut d: Desktop, mut h: wlserver.Server, cancelled: bool) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.gesture_update(d: Desktop, mut h: wlserver.Server, kind: Gesture, dx: i32, dy: i32, scale: i32 = 256, rotation: i32 = 0) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.grant(d: Desktop, mut host: wlserver.Server, client: wlserver.Client, access: Access) -> wlserver.Global needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.handle(mut d: Desktop, mut host: wlserver.Server, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.heads(d: Desktop) -> Vec<Head>
 pub fn Desktop.hit(d: Desktop, x: i32, y: i32) -> Option<Node>
 pub fn Desktop.invalidate(mut d: Desktop)
 pub fn Desktop.key(mut d: Desktop, mut host: wlserver.Server, key: u32, down: bool) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.maximize(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, maximized: bool) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.minimize(mut d: Desktop, id: wlserver.Resource, minimized: bool) fails { wlserver.Error }
 pub fn Desktop.modal(d: Desktop, id: wlserver.Resource) -> bool fails { wlserver.Error }
 pub fn Desktop.motion(mut d: Desktop, mut host: wlserver.Server, x: i32, y: i32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.needs_frame(d: Desktop) -> bool
 pub fn Desktop.open(mut host: wlserver.Server, output: Output, policy: Policy, limits: Limits = Limits {}) -> Desktop needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.output(d: Desktop) -> Output
+pub fn Desktop.output_needs_frame(d: Desktop, number: u32) -> bool fails { wlserver.Error }
+pub fn Desktop.parent(d: Desktop, surface: wlserver.Resource) -> Option<wlserver.Resource> fails { wlserver.Error }
 pub fn Desktop.place(mut d: Desktop, id: wlserver.Resource, x: i32, y: i32) fails { wlserver.Error }
+pub fn Desktop.power(mut d: Desktop, mut host: wlserver.Server, number: u32, on: bool) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.prefer_scale(mut d: Desktop, mut host: wlserver.Server, scale_120: u32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.present(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error }
+pub fn Desktop.present_output(mut d: Desktop, mut host: wlserver.Server, number: u32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.raise(mut d: Desktop, id: wlserver.Resource) fails { wlserver.Error }
 pub fn Desktop.refresh(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.rejections(d: Desktop) -> u64
+pub fn Desktop.remove_output(mut d: Desktop, mut host: wlserver.Server, number: u32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.render(mut d: Desktop, mut pixels: Vec<u8>) -> Rect
+pub fn Desktop.render_output(d: Desktop, number: u32, mut pixels: Vec<u8>) fails { wlserver.Error }
 pub fn Desktop.resize(mut d: Desktop, mut host: wlserver.Server, output: Output) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.resize_window(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, width: i32, height: i32) needs { wlserver.Native } fails { wlserver.Error }
 pub fn Desktop.scene(d: Desktop) -> Vec<Node>
 pub fn Desktop.send_to(mut d: Desktop, id: wlserver.Resource, workspace: u32) fails { wlserver.Error }
+pub fn Desktop.surface_bytes(d: Desktop, id: wlserver.Resource) -> [u8] fails { wlserver.Error }
 pub fn Desktop.switch_to(mut d: Desktop, workspace: u32)
 pub fn Desktop.tag(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error }
 pub fn Desktop.title(d: Desktop, id: wlserver.Resource) -> str fails { wlserver.Error }
@@ -184,6 +212,7 @@ pub fn Policy.initial(p: Policy, area: Rect, ordinal: u64) -> Rect
 pub fn Rect.contains(r: Rect, x: i32, y: i32) -> bool
 pub fn Rect.empty(r: Rect) -> bool
 pub struct Desktop
+pub struct Head
 pub struct Limits
 pub struct Node
 pub struct Output
@@ -267,6 +296,9 @@ pub extern service Native
 pub fn Connection.adopt_fd(mut c: Connection, move file: std.os.Fd) -> Descriptor needs { Native } fails { Error }
 pub fn Connection.alive(c: Connection, obj: Object) -> bool
 pub fn Connection.bind(mut c: Connection, registry: Object, id: u32, name: str, ceiling: u32) -> Object needs { Native } fails { Error }
+pub fn Connection.buffered_bytes(c: Connection) -> u64
+pub fn Connection.buffered_fds(c: Connection) -> u64
+pub fn Connection.cancel_frame(mut c: Connection, callback: Object) fails { Error }
 pub fn Connection.close(move c: Connection) needs { Native }
 pub fn Connection.close_fd(mut c: Connection, handle: Descriptor) needs { Native } fails { Error }
 pub fn Connection.connect(path: str) -> Connection needs { Native } fails { Error }
@@ -280,15 +312,21 @@ pub fn Connection.globals(c: Connection, registry: Object) -> Vec<Global> fails 
 pub fn Connection.interface_name(c: Connection, obj: Object) -> str fails { Error }
 pub fn Connection.open_fd(move socket: std.os.Fd, role: Role) -> Connection needs { Native } fails { Error }
 pub fn Connection.pending_bytes(c: Connection) -> u64
+pub fn Connection.pending_fds(c: Connection) -> u64
 pub fn Connection.pending_into(mut c: Connection, mut args: Vec<Value>) -> Option<(Object,u32)> needs { Native } fails { Error }
 pub fn Connection.poll_fd(c: Connection) -> i32
+pub fn Connection.read_ready(mut c: Connection, budget: u64) -> u64 needs { Native } fails { Error }
 pub fn Connection.refill(mut c: Connection, timeout_ms: u32) -> bool needs { Native } fails { Error }
+pub fn Connection.refill_blocking(mut c: Connection) -> bool needs { Native } fails { Error }
 pub fn Connection.send(mut c: Connection, target: Object, opcode: u32, args: Vec<Value>) needs { Native } fails { Error }
 pub fn Connection.send_args(mut c: Connection, target: Object, opcode: u32, args: [Value]) needs { Native } fails { Error }
 pub fn Connection.send_packed(mut c: Connection, target: Object, opcode: u32, words: [u32], data: [u8]) fails { Error }
+pub fn Connection.snapshot(mut c: Connection, bytes: [u8]) -> Descriptor needs { Native } fails { Error }
 pub fn Connection.take_fd(mut c: Connection, handle: Descriptor) -> std.os.Fd fails { Error }
 pub fn Connection.take_packed(mut c: Connection, target: Object, opcode: u32, mut words: [u32], mut payload: std.bytes.Bytes) needs { Native } fails { Error }
+pub fn Connection.update_snapshot(c: Connection, handle: Descriptor, bytes: [u8]) needs { Native } fails { Error }
 pub fn Connection.wants_write(c: Connection) -> bool
+pub fn Connection.write_ready(mut c: Connection, budget: u64) -> u64 needs { Native } fails { Error }
 pub fn Listener.accept(listener: Listener) -> Connection needs { Native } fails { Error }
 pub fn Listener.close(move listener: Listener) needs { Native }
 pub fn Listener.open(path: str) -> Listener needs { Native } fails { Error }
@@ -351,7 +389,7 @@ pub fn Connection.read_pipe(c: Connection, file: Descriptor, mut data: [u8]) -> 
 pub fn Connection.registry_revision(c: Connection) -> u64
 pub fn Connection.roundtrip(mut c: Connection, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error }
 pub fn Connection.roundtrip_queue(mut c: Connection, q: EventQueue, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error }
-pub fn Connection.send(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>) needs { Native } fails { Error }
+pub fn Connection.send(mut c: Connection, target: Proxy, op: u32, args: [Value]) needs { Native } fails { Error }
 pub fn Connection.send_args(mut c: Connection, target: Proxy, op: u32, args: [Value]) needs { Native } fails { Error }
 pub fn Connection.set_event_limit(mut c: Connection, limit: u32) needs { Native } fails { Error }
 pub fn Connection.set_queue(mut c: Connection, proxy: Proxy, queue: Option<EventQueue>) needs { Native } fails { Error }
@@ -421,12 +459,14 @@ pub fn Server.disconnect(mut s: Server, client: Client) needs { Native } fails {
 pub fn Server.dispatch(mut s: Server, timeout_ms: u32) -> Vec<Event> needs { Native } fails { Error }
 pub fn Server.dispatch_into(mut s: Server, timeout_ms: u32, mut batch: Batch) needs { Native } fails { Error }
 pub fn Server.dmabuf_table(mut s: Server, formats: [DmabufFormat]) -> (Descriptor,u32) needs { Native } fails { Error }
+pub fn Server.export_token(s: Server) -> str needs { Native } fails { Error }
 pub fn Server.flush(mut s: Server) needs { Native }
 pub fn Server.has_pending(s: Server) -> bool needs { Native }
 pub fn Server.interface_name(s: Server, resource: Resource) -> str fails { Error }
 pub fn Server.is_failed(s: Server) -> bool
 pub fn Server.listen_auto(mut s: Server) -> str needs { Native } fails { Error }
 pub fn Server.listen_named(mut s: Server, name: str) needs { Native } fails { Error }
+pub fn Server.map_sealed_pool(mut s: Server, buffer: Resource) -> bool needs { Native } fails { Error }
 pub fn Server.memory_file(mut c: Server, data: [u8]) -> Descriptor needs { Native } fails { Error }
 pub fn Server.next_serial(mut s: Server) -> u32 needs { Native }
 pub fn Server.open() -> Server needs { Native } fails { Error }
@@ -439,7 +479,7 @@ pub fn Server.read_pixels(s: Server, b: ShmBuffer, x: u32, y: u32, mut bytes: [u
 pub fn Server.read_rect(s: Server, b: ShmBuffer, x: u32, y: u32, width: u32, height: u32, mut bytes: [u8]) needs { Native } fails { Error }
 pub fn Server.remove(mut s: Server, g: Global) needs { Native } fails { Error }
 pub fn Server.remove_source(mut s: Server, source: Source) needs { Native } fails { Error }
-pub fn Server.send(mut s: Server, target: Resource, opcode: u32, args: Vec<Value>) needs { Native } fails { Error }
+pub fn Server.send(mut s: Server, target: Resource, opcode: u32, args: [Value]) needs { Native } fails { Error }
 pub fn Server.set_request_limit(mut s: Server, limit: u32) needs { Native } fails { Error }
 pub fn Server.set_trace_limit(mut c: Server, limit: u32)
 pub fn Server.shm_buffer(s: Server, file: Descriptor, pool_size: i32, offset: i32, width: i32, height: i32, stride: i32, format: u32) -> ShmBuffer fails { Error }

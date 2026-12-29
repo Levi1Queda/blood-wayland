@@ -19,6 +19,8 @@ LOCK = Path("bwl.lock")
 TEMPLATES = {"client": "inspect", "server": "echo-server", "window": "window",
              "app": "hello", "panel": "panel", "compositor": "desktop"}
 LAYER = ROOT / "protocols/wlr-layer-shell-unstable-v1.xml"
+BUNDLED = sorted(LAYER.parent.glob("wlr-*.xml"))
+TOOLCHAIN = re.search(r'toolchain:\s*"([^"]+)"', (ROOT / "workspace.blood").read_text())[1]
 VERSION = re.search(r'version:\s*"([^"]+)"', (ROOT / "scan/package.blood").read_text())[1]
 
 
@@ -72,7 +74,7 @@ def installed():
     base = Path(read("pkg-config", "--variable=pkgdatadir", "wayland-protocols"))
     if not base.is_absolute():
         raise ValueError("invalid wayland-protocols data directory")
-    return {"core": core(), LAYER.stem: LAYER,
+    return {"core": core(), **{p.stem: p for p in BUNDLED},
             **{p.stem: p for p in sorted(base.glob("*/*/*.xml"))}}
 
 
@@ -218,7 +220,7 @@ def lockfile(data, files, locked):
         library = installed()
         defaults = sdk_protocols()
         dependencies = [{"name": key, "sha256": digest(library[key].read_bytes())}
-                        for key in ("core", *defaults, LAYER.stem)]
+                        for key in ("core", *defaults, *(p.stem for p in BUNDLED))]
     inputs = [{"name": os.path.relpath(p) if n.endswith(".xml") else n,
                "sha256": digest(p.read_bytes())} for n, p in zip(data["protocols"], files)]
     content = encoded({"format": 1, "sdk": VERSION, "generator": sources("scan"),
@@ -429,8 +431,8 @@ def doctor(args):
     else:
         for name, value in checks.items():
             print(f"{name}: {value or 'missing'}")
-        if "0.0.23" not in (checks["blood"] or ""):
-            print("The workspace pins Blood 0.0.23")
+        if TOOLCHAIN not in (checks["blood"] or ""):
+            print(f"The workspace pins Blood {TOOLCHAIN}")
     return int(not all(checks.values()))
 
 

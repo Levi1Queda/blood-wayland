@@ -2,11 +2,16 @@
 
 [![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
 
-**0.1.4 · Desktop Ready** is the latest development preview of the
-Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
+**blood-wayland 0.1.5 · Native Performance** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
 Open windows, handle input, build a nested compositor or generate just the
 bindings for a custom protocol. libwayland remains the default transport.
 The runtime distributes Blood source, with C confined to test peers.
+
+[Release notes](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.5) · [Migration guide](docs/MIGRATION.md)
+
+The [0.1.5 changes](CHANGELOG.md) include an opt-in [native window](docs/NATIVE.md#experimental-native-window),
+[virtual outputs and private desktop controls](docs/COMPOSITOR.md#virtual-outputs-and-private-controls),
+and a [six-way benchmark](docs/PERFORMANCE.md).
 
 ![Actual nested Blood Desktop running Panel, Paint, Notes and Wpet](docs/showcase/desktop.gif)
 
@@ -16,12 +21,21 @@ desktop and [Wpet](https://github.com/Levi1Queda/Wpet) use this SDK.
 
 ## Quick start
 
-Use Blood 0.0.23, Clang 16+, Git, Bash, pkg-config, the Wayland client and
-server development files and wayland-protocols. The workspace retains its
-0.0.23 pin. With [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
-already on PATH, set `export BLOOD_TOOLCHAIN=local` for this shell. The
+Use [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+Clang 16+, Git, Bash, pkg-config, the Wayland client and server development
+files and wayland-protocols. The workspace pins Blood 0.0.26. The
 optional bwl front end uses Python 3's standard library. Run these commands
-inside this checkout. Choose a new project directory.
+inside this checkout.
+
+Try fractional scaling without a running desktop or GPU. A native client
+sends five frames at 125%, 150% and 100%. A private compositor checks the
+pixels before and after composition.
+
+```sh
+./examples/headless-scale.sh
+```
+
+To create a windowed app, choose a new project directory.
 
 ```sh
 ./bwl doctor
@@ -65,16 +79,37 @@ SHM pixels and the window prints `frame 640x360 XRGB8888` followed by
 ## Choose a layer
 
 - [wlwindow and wlinput](docs/APPS.md) manage xdg-shell, frame callbacks, multiple windows, a first seat, timers, external descriptors and opt-in text transfers. Use [wlrender](render/) for software pixels and [wlxkb](input/xkb/) for optional layout and compose handling.
-- [wlcompositor](docs/COMPOSITOR.md) layers surface transactions, a scene, focus, clipboard and configurable policy over wlserver. [Blood Desktop](examples/desktop/) runs headless or nested in 177 Blood lines. One software output, no DRM/KMS session control.
+- [wlcompositor](docs/COMPOSITOR.md) layers surface transactions, a scene, focus, clipboard and configurable policy over wlserver. [Blood Desktop](examples/desktop/) runs headless or nested in 177 Blood lines. The demo uses one software output. Embedded desktops can add virtual outputs. There is no DRM/KMS session control.
 - [wlegl](docs/EGL.md) supports offscreen GLES and GPU buffer experiments. The visible Cube uses SHM readback. [wldmabuf](render/dmabuf/) and explicit fences have a separate device test.
 - [wlgen and wlserver](docs/BINDINGS.md) expose generated calls, typed decoders, bounded queues and reusable event batches. [wlnative](docs/NATIVE.md) is an experimental independent transport with a separate API.
 - [bwl](docs/DEVTOOLS.md) creates six template types, builds, inspects and traces its own connection. [wl-scan](docs/SCANNER.md) checks XML, generates documentation, selects interfaces and compares protocol revisions.
 
-[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [0.1.3 migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [Roadmap](ROADMAP-0.1.4.md) · [Changelog](CHANGELOG.md)
+[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.5 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
+
+## Integration experiments
+
+[Run the official UI, EGL ABI and multi-output checks](docs/EXPERIMENTS.md).
+The UI test sends a Wayland click to a Blood button and checks the changed
+pixels. A separate Linux x86-64 experiment runs one C executable against
+the four window functions of libwayland-egl. Both stay outside the
+default SDK packages.
+
+## Test a native client without a display
+
+```sh
+./examples/headless-scale.sh --release
+```
+
+The [native client](examples/scale_client/main.blood) runs without
+libwayland linkage. The [software compositor](examples/scale_host/main.blood)
+uses libwayland-server. It checks the submitted and composed pixels across
+five frames, three scales and a window resize. For direct protocol work,
+[drive reads and writes separately](docs/NATIVE.md#drive-reads-and-writes-separately)
+with byte budgets and owned messages.
 
 ## Build the Wayland scanner
 
-The [workspace.blood](workspace.blood) builds the standalone `wl-scan` program. Its [package manifest](scan/package.blood) selects [scan.main](scan/main.blood). The [parser](scan/xml.blood) reads protocol XML and the [emitter](scan/emit.blood) writes Blood source. From the repository root, run these commands with Blood 0.0.23 and Clang 16+.
+The [workspace.blood](workspace.blood) builds the standalone `wl-scan` program. Its [package manifest](scan/package.blood) selects [scan.main](scan/main.blood). The [parser](scan/xml.blood) reads protocol XML and the [emitter](scan/emit.blood) writes Blood source. From the repository root, run these commands with Blood 0.0.26 and Clang 16+.
 
 ```sh
 blood check

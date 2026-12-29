@@ -1,0 +1,89 @@
+namespace wlcompositor
+
+// No global is advertised by default. The shell authenticates each recipient.
+// Removing the returned global prevents discovery, not use of an existing bind.
+@derive(Copy)
+pub enum Access { Windows, Outputs, Power, Export, Import, Clipboard }
+
+pub fn Desktop.grant(d: Desktop, mut host: wlserver.Server, client: wlserver.Client, access: Access) -> wlserver.Global needs { wlserver.Native } fails { wlserver.Error } {
+    if !d.clients.any({ p => p.id == client }) { fail .Closed }
+    match access {
+        .Windows => host.publish_for(client,wlserver.zwlr_foreign_toplevel_manager_v1_interface(),2)?
+        .Outputs => host.publish_for(client,wlserver.zwlr_output_manager_v1_interface(),1)?
+        .Power => host.publish_for(client,wlserver.zwlr_output_power_manager_v1_interface(),1)?
+        .Export => host.publish_for(client,wlserver.zxdg_exporter_v2_interface(),1)?
+        .Import => host.publish_for(client,wlserver.zxdg_importer_v2_interface(),1)?
+        .Clipboard => {
+            if !d.policy.clipboard { fail .Argument }
+            host.publish_for(client,wlserver.ext_data_control_manager_v1_interface(),1)?
+        }
+    }
+}
+
+priv struct Export {
+    id: wlserver.Resource
+    surface: wlserver.Resource
+    token: str
+    mapping: u64
+}
+priv struct Import { id: wlserver.Resource, export: wlserver.Resource }
+
+pub fn Desktop.parent(d: Desktop, surface: wlserver.Resource) -> Option<wlserver.Resource> fails { wlserver.Error } {
+    d.surfaces[index_of(d,surface)?].parent
+}
+
+priv fn sharing_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.zxdg_exporter_v2_decode_request(host,e)? is .Some(.ExportToplevel { arg_id, arg_surface }) {
+        let i = index_of(d,arg_surface)?
+        let mapping = d.surfaces[i].mapping
+        if mapping == 0 || d.surfaces[i].role != .Toplevel { fail .Protocol }
+        let token = host.export_token()?
+        if host.alive(arg_id) {
+            wlserver.zxdg_exported_v2_event_handle_send(mut host,arg_id,token.clone())?
+            d.exports.push(Export { id: arg_id, surface: arg_surface, mapping, token: move token })
+        }
+    } else if wlserver.zxdg_importer_v2_decode_request(host,e)? is .Some(.ImportToplevel { arg_id, arg_handle }) {
+        if !host.alive(arg_id) { return }
+        for item in d.exports {
+            if item.token == arg_handle && host.alive(item.id) {
+                d.imports.push(Import { id: arg_id, export: item.id })
+                return
+            }
+        }
+        wlserver.zxdg_imported_v2_event_destroyed_send(mut host,arg_id)?
+    } else if wlserver.zxdg_imported_v2_decode_request(host,e)? is .Some(.SetParentOf { arg_surface }) {
+        let export = for item in d.imports { if item.id == id { break item.export } } else { return }
+        let parent = for item in d.exports { if item.id == export { break item.surface } } else { return }
+        if !host.alive(export) || !host.alive(parent) { return }
+        let i = index_of(d,arg_surface)?
+        if d.surfaces[i].role != .Toplevel { fail .Protocol }
+        d.surfaces[i].parent = .None
+        link_parent(mut d,i,parent,true)?
+        d.surfaces[i].imported = .Some(id)
+    }
+}
+
+priv fn sync_sharing(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    let exports = std.mem.take(mut d.exports)
+    for item in move exports {
+        if host.alive(item.id) && d.surfaces.any({ s => s.mapping == item.mapping && s.id == item.surface }) {
+            d.exports.push(move item)
+        }
+    }
+    let imports = std.mem.take(mut d.imports)
+    for item in move imports {
+        if host.alive(item.id) {
+            if d.exports.any({ x => x.id == item.export }) {
+                d.imports.push(move item)
+                continue
+            }
+            wlserver.zxdg_imported_v2_event_destroyed_send(mut host,item.id)?
+        }
+        for s in mut d.surfaces {
+            if s.imported == .Some(item.id) {
+                s.parent = .None
+                s.imported = .None
+            }
+        }
+    }
+}

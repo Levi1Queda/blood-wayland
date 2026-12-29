@@ -183,3 +183,54 @@ test "reject a repeated terminal event even before delete_id" {
         assert result is .Err(.Protocol)
     }
 }
+
+test "sync callbacks cannot be cancelled by a bare delete_id" {
+    provide { Sys, wlnative.Native } {
+        let ends = sockets()
+        defer { let _ = Sys.close(ends[1]) }
+        let c = wlnative.Connection.open_fd(std.os.from_raw(ends[0]),.Client)?
+        defer c.close()
+        let display = c.display()
+        let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+        raw(ends[1],[1,(12 << 16) | wlnative.wl_display_event_delete_id_opcode,sync.id])
+        assert (try c.dispatch(100)) is .Err(.Protocol)
+    }
+}
+
+test "only retire a cancelled frame after surface destruction and recycle after acknowledgement" {
+    provide { Sys, wlnative.Native } {
+        let ends = sockets()
+        let c = wlnative.Connection.open_fd(std.os.from_raw(ends[0]),.Client)?
+        defer c.close()
+        let s = wlnative.Connection.open_fd(std.os.from_raw(ends[1]),.Server)?
+        defer s.close()
+        let display = c.display()
+        let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+        assert c.flush()?
+        let reg = created(next(mut s)?)?
+        s.send(reg,wlnative.wl_registry_event_global_opcode,[.Uint(1),.Text("wl_compositor"),.Uint(4)])?
+        assert s.flush()? && next(mut c)?.source == registry
+        let comp = c.bind(registry,1,"wl_compositor",4)?
+        let surf = c.construct(comp,wlnative.wl_compositor_request_create_surface_opcode,[])?
+        let frame = c.construct(surf,wlnative.wl_surface_request_frame_opcode,[])?
+        assert c.flush()?
+        let _ = next(mut s)?
+        let peer = created(next(mut s)?)?
+        let callback = created(next(mut s)?)?
+        assert (try s.cancel_frame(callback)) is .Err(.Argument)
+        c.send(surf,wlnative.wl_surface_request_destroy_opcode,[])?
+        assert c.flush()? && next(mut s)?.source == peer
+        assert s.flush()?
+        check_delete(mut c,surf)?
+        let fresh = c.construct(comp,wlnative.wl_compositor_request_create_surface_opcode,[])?
+        assert fresh.id == surf.id && c.flush()?
+        let _ = next(mut s)?
+        s.cancel_frame(callback)?
+        assert (try s.cancel_frame(callback)) is .Err(.Closed)
+        assert s.flush()?
+        check_delete(mut c,frame)?
+        assert !c.alive(frame) && c.alive(fresh)
+        let next_frame = c.construct(fresh,wlnative.wl_surface_request_frame_opcode,[])?
+        assert next_frame.id == frame.id && next_frame != frame
+    }
+}

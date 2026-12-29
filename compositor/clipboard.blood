@@ -21,6 +21,9 @@ priv struct Clipboard {
     tickets: Vec<Ticket> = []
     sources: Vec<DataSource> = []
     devices: Vec<Device> = []
+    primary: Option<wlserver.Resource> = .None
+    controls: Vec<wlserver.Resource> = []
+    control_offers: Vec<ControlOffer> = []
     active: Option<wlserver.Resource> = .None
     offers: Vec<wlserver.Resource> = []
 }
@@ -90,11 +93,7 @@ priv fn set_selection(mut d: Desktop, mut host: wlserver.Server, device: wlserve
         if !found { fail .Protocol }
     }
     d.clip.tickets.clear()
-    if d.clip.active is .Some(old) {
-        if host.alive(old) { wlserver.wl_data_source_event_cancelled_send(mut host,old)? }
-    }
-    d.clip.active = source
-    selection_changed(mut d,mut host)?
+    replace_selection(mut d,mut host,source,false)?
 }
 
 priv fn add_type(mut clip: Clipboard, id: wlserver.Resource, mime: str) fails { wlserver.Error } {
@@ -117,12 +116,7 @@ priv fn add_type(mut clip: Clipboard, id: wlserver.Resource, mime: str) fails { 
 priv fn receive(d: Desktop, mut host: wlserver.Server, offer: wlserver.Resource, mime: str, fd: wlserver.Descriptor) needs { wlserver.Native } fails { wlserver.Error } {
     let .Some(id) = d.clip.active else { return }
     if !d.clip.offers.contains(offer) || !focused_client(d,host,offer.client) || !host.alive(id) { return }
-    for source in d.clip.sources {
-        if source.id == id && source.types.contains(mime) {
-            wlserver.wl_data_source_event_send_send(mut host,id,mime.clone(),fd)?
-            return
-        }
-    }
+    forward_selection(d.clip,mut host,id,mime,fd)?
 }
 
 priv fn data_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
@@ -152,8 +146,8 @@ priv fn drop_clipboard_resource(mut d: Desktop, mut host: wlserver.Server, id: w
     d.clip.devices.retain { dev => dev.id != id }
     d.clip.sources.retain { source => source.id != id }
     d.clip.offers.retain { offer => offer != id }
-    if d.clip.active == .Some(id) {
-        d.clip.active = .None
-        selection_changed(mut d,mut host)?
-    }
+    d.clip.controls.retain { dev => dev != id }
+    d.clip.control_offers.retain { o => o.id != id && o.device != id }
+    if d.clip.active == .Some(id) { replace_selection(mut d,mut host,.None,false)? }
+    if d.clip.primary == .Some(id) { replace_selection(mut d,mut host,.None,true)? }
 }

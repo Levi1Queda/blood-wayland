@@ -75,6 +75,7 @@ priv fn configure(mut d: Desktop, mut host: wlserver.Server, i: u64) needs { wls
                 if s.max_w > 0 { box.width = std.num.min(s.max_w,box.width) }
                 if s.max_h > 0 { box.height = std.num.min(s.max_h,box.height) }
             }
+            if d.grab is .Some(g) && g.id == d.surfaces[i].id && g.edges != 0 { states.push_u32_le(3) }
             if d.keyboard == .Some(d.surfaces[i].id) { states.push_u32_le(4) }
             d.surfaces[i].layout = box
             wlserver.xdg_toplevel_event_configure_send(mut host,role,box.width,box.height,states.into_vec())?
@@ -153,6 +154,7 @@ priv fn top_request(mut d: Desktop, mut host: wlserver.Server, i: u64, req: wlse
     let was_large = full || maxed
     match req {
         .SetParent { arg_parent } => {
+            d.surfaces[i].imported = .None
             d.surfaces[i].parent = .None
             if arg_parent is .Some(parent) {
                 let j = role_index(d,parent)?
@@ -178,6 +180,13 @@ priv fn top_request(mut d: Desktop, mut host: wlserver.Server, i: u64, req: wlse
             d.surfaces[i].max_w = arg_width
             d.surfaces[i].max_h = arg_height
         }
+        .Move { arg_seat, arg_serial } => begin_grab(mut d,mut host,i,arg_seat,arg_serial,0)?
+        .Resize { arg_seat, arg_serial, arg_edges } => {
+            let edges = wlserver.xdg_toplevel_enum_resize_edge_to_wire(arg_edges)
+            if edges == 0 { return }
+            begin_grab(mut d,mut host,i,arg_seat,arg_serial,edges)?
+        }
+        .SetMinimized => d.surfaces[i].minimized = true
         .SetFullscreen { .. } => full = true
         .UnsetFullscreen => full = false
         .SetMaximized => maxed = true

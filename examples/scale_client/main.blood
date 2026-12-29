@@ -1,0 +1,27 @@
+namespace scale_client
+
+// Paint distinct corner markers and a serial in every frame.
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlnative.Error, std.sys.IoError } {
+    provide { wlnative.Native } {
+        let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+        let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+        let window = wlwindow.NativeWindow.open("$dir/$name","Scale test",wlwindow.Size { width: 640, height: 360 })?
+        defer window.close()
+        let frames: u32 = 0
+        while !window.closed() {
+            window.poll(1000)?
+            if !window.ready() || frames == 5 { continue }
+            let size = window.size()
+            let logical = window.logical_size()
+            let scale = window.scale_120()
+            let length = size.width.to_u64()*size.height.to_u64()*4
+            let pixels = Vec.zeroed_u8(length)
+            pixels[0] = 10+frames.to_u8()
+            pixels[length-2] = 240
+            assert window.present(pixels)?
+            std.sys.Stdio.write_out("scale $scale/120  ${logical.width}x${logical.height} -> ${size.width}x${size.height}\n")?
+            frames += 1
+        }
+        assert frames == 5
+    }
+}

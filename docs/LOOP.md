@@ -38,6 +38,18 @@ let submitted = conn.present_shm(chain,surface,pixels)?
 
 A successful call queues attach, full buffer damage and commit. Flush or dispatch to send the requests. If every buffer is busy, the call returns false before writing pixels or queuing requests. Retry after dispatching `wl_buffer.release` on the queue inherited from `wl_shm`. A frame callback controls pacing. Only a buffer release permits reuse.
 
+For partial updates call `present_shm_damaged` with the complete image
+and a nonempty rectangle covering every changed pixel since the last
+successful submission. Each slot receives a full image on first use.
+While it is busy the connection accumulates a bounding rectangle of
+missed changes. Reusing the slot copies that region, accounting for
+pixel format and stride. Keep pending damage after a false result.
+
+Alternating swapchains on one surface or attaching a buffer manually
+invalidates the old damage history. The next upload restores a complete
+image for each newly selected slot. Supply the complete current image
+even for a small damage rectangle.
+
 Leave buffer attachments and destruction to the swapchain. Create a new chain on resize and retire the old one with `destroy_shm_swapchain`. The connection also reclaims outstanding buffers and files at close. [Out-of-order release test](../tests/multi/shm.blood)
 
 ## 0.1.4 borrowed FDs and reusable batches

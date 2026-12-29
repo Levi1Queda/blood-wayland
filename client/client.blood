@@ -29,7 +29,9 @@ pub struct Event {
     in_flight: bool = false
 }
 
-@derive(Copy) priv struct Mapping {
+priv struct Mapping {
+    surface: Option<Proxy> = .None
+    stale: [Dirty; 3] = [Dirty {}; 3]
     addr: u64
     size: u64
     generation: u64

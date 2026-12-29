@@ -25,7 +25,7 @@ priv fn server() needs { wlnative.Native } fails { wlnative.Error } {
             }
         }
         let .Some((source,opcode)) = s.pending_into(mut args)? else {
-            if !s.refill(2000)? { fail .Transport }
+            if !s.refill_blocking()? { fail .Transport }
             continue
         }
         if echo == .Some(source) {
@@ -77,7 +77,7 @@ priv fn run(mut c: wlnative.Connection, proxy: wlnative.Object, batch: u32, coun
                 .Err(err) => fail err
             }
             let .Some((source,opcode)) = c.pending_into(mut args)? else {
-                if !c.refill(2000)? { fail .Transport }
+                if !c.refill_blocking()? { fail .Transport }
                 continue
             }
             if source == c.display() && opcode == wlnative.wl_display_event_delete_id_opcode { continue }

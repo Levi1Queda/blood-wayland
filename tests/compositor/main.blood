@@ -376,7 +376,8 @@ priv fn run() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wl
     assert closed
 }
 
-pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
-    provide { wlserver.Native, wlgen.Native } { run()?; extensions()?; restricted()? }
-    std.sys.Stdio.write_out("wlcompositor: two toplevels, subsurface cache, popup, overlay, output, seat, clipboard, workspaces, foreign handles, tags, dialogs and isolation passed\n")?
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    if (std.sys.Env.arg(0) ?? "") == "--control" { provide { wlserver.Native } { serve_control()? }; return }
+    provide { wlserver.Native, wlgen.Native } { run()?; extensions()?; restricted()?; management()? }
+    std.sys.Stdio.write_out("wlcompositor: two toplevels, subsurface cache, popup, overlay, output, seat, clipboard, workspaces, foreign handles, tags, dialogs, output hotplug, power, task control, XDG sharing, data control, move, resize and isolation passed\n")?
 }

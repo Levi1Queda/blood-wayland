@@ -1,0 +1,63 @@
+namespace wlcompositor
+
+priv struct Grab {
+    id: wlserver.Resource
+    edges: u32
+    x: i32
+    y: i32
+    start: Rect
+}
+
+priv fn begin_grab(mut d: Desktop, mut host: wlserver.Server, i: u64, seat: wlserver.Resource, serial: u32, edges: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    let s = d.surfaces[i]
+    if d.press != .Some(serial) || d.buttons.is_empty() || d.grab.is_some() || s.maximized || s.fullscreen { return }
+    if !d.clip.inputs.any({ input => input.seat == seat && d.pointers.contains(input.id) }) { return }
+    let .Some(pointer) = d.pointer else { return }
+    let .Some(node) = node_for(d.scene(),pointer) else { return }
+    if node.root != s.id { return }
+    if edges > 10 || (edges & 3) == 3 { fail .Protocol }
+    leave_pointer(mut d,mut host)?
+    d.grab = .Some(Grab { id: s.id, edges, x: d.x, y: d.y, start: s.layout })
+    d.press = .None
+}
+
+priv fn dimension(value: i32, low: i32, high: i32) -> i32 {
+    let minimum = std.num.max(1i32,low)
+    let maximum = if high == 0 { MAX_SIDE } else { std.num.clamp(high,minimum,MAX_SIDE) }
+    std.num.clamp(value,minimum,maximum)
+}
+
+priv fn drag(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    let .Some(g) = d.grab else { return }
+    let .Ok(i) = try index_of(d,g.id) else { d.grab = .None; return }
+    let dx = d.x-g.x
+    let dy = d.y-g.y
+    let r = g.start
+    if g.edges == 0 { d.place(g.id,coord(r.x+dx),coord(r.y+dy))?; return }
+    let s = d.surfaces[i]
+    if (g.edges & 12) != 0 {
+        let left = (g.edges & 4) != 0
+        r.width = dimension(r.width+(if left { -dx } else { dx }),s.min_w,s.max_w)
+        if left { r.x = coord(r.x+g.start.width-r.width) }
+    }
+    if (g.edges & 3) != 0 {
+        let top = (g.edges & 1) != 0
+        r.height = dimension(r.height+(if top { -dy } else { dy }),s.min_h,s.max_h)
+        if top { r.y = coord(r.y+g.start.height-r.height) }
+    }
+    if r == s.layout || s.serials.len() >= 62 { return }
+    d.surfaces[i].layout = r
+    configure(mut d,mut host,i)?
+}
+
+pub fn Desktop.minimize(mut d: Desktop, id: wlserver.Resource, minimized: bool) fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    if d.surfaces[i].role != .Toplevel { fail .Argument }
+    d.surfaces[i].minimized = minimized
+}
+
+pub fn Desktop.maximize(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, maximized: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    let i = index_of(d,id)?
+    if d.surfaces[i].role != .Toplevel { fail .Argument }
+    top_request(mut d,mut host,i,if maximized { .SetMaximized } else { .UnsetMaximized })?
+}

@@ -117,7 +117,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { wlgen.Err
         app.enable_clipboard()?
         let doc = Document {}
         if sample {
-            insert_text(mut doc,"Diário de bordo\n\nRecife, 27 de dezembro\n\nA maré sobe ao pôr do sol.\nCafé, ação e coração.\n\nBlood Wayland  /  0.1.4\n")
+            insert_text(mut doc,"Diário de bordo\n\nRecife, 27 de dezembro\n\nA maré sobe ao pôr do sol.\nCafé, ação e coração.\n\nBlood Wayland  /  0.1.5\n")
             doc.status = "UTF-8"
         }
         let dirty = true

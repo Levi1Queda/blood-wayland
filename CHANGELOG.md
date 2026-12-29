@@ -2,6 +2,26 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## [0.1.5] - 2026-12-28 · Native Performance
+
+- Add independent byte-budgeted reads and writes, with progress counts and descriptor queue sizes.
+- Add a native-only window build, reusable SHM, fractional scaling and committed viewport state. Test five frames from two clients on one headless compositor.
+- Add an optional [native XDG window](docs/NATIVE.md#experimental-native-window) with SHM snapshots, resize and frame pacing.
+- Send bytes directly when no descriptors are queued. Add explicit blocking refill for trusted peers with an external deadline. Existing timed dispatch keeps its deadline.
+- Accept borrowed slices in client and server sends. Reuse dispatch storage in the compositor and example echo server.
+- Track damage per swapchain slot. Add optional read-only mappings for trusted fixed-size sealed pools.
+- Add [virtual outputs, private protocol grants and desktop controls](docs/COMPOSITOR.md#virtual-outputs-and-private-controls), including interactive move and resize.
+- Add the [six-way comparison](docs/PERFORMANCE.md), dynamic-library compatibility checks and a two-hour soak preset. Update the workspace to Blood 0.0.26. Retain the 0.0.23 and 0.0.25 CI jobs.
+- Add [isolated experiments](docs/EXPERIMENTS.md) for the official ui engine and the four libwayland-egl window exports. Track frame demand and presentation per virtual output.
+
+### Fixed
+
+- Refresh the full image when switching swapchains or returning from a manual attachment.
+- Retire frame callbacks cancelled during surface destruction without relaxing sync callback checks.
+- Keep a connection alive if the client destroys a new power control in the same batch. Suspend redraw requests on sleeping outputs.
+- Keep transient children above their parent. Transfer pointer focus to the compositor during interactive move and resize.
+- Accept the 0.1.5 sample folder directly in `benchmarks/report.py`.
+
 ## [0.1.4] - 2026-12-28
 
 ### Added
@@ -86,6 +106,7 @@ First public developer preview.
 - Tested on Fedora Linux x86-64, Blood 0.0.23, libwayland-client/server 1.26.0, wayland-protocols 1.50. See [TESTING](docs/TESTING.md).
 - API is a 0.x preview and may change between minor releases.
 
+[0.1.5]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.5
 [0.1.4]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.2

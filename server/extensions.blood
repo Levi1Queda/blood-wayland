@@ -125,3 +125,11 @@ pub fn Server.remove_source(mut s: Server, source: Source) needs { Native } fail
     unregister(s.sources[slot])
     s.sources[slot].ptr = 0
 }
+
+/// Opaque cross-client handles must not be derived from predictable IDs.
+pub fn Server.export_token(s: Server) -> str needs { Native } fails { Error } {
+    if s.failed { fail .Closed }
+    let words: [u64; 2] = [0; 2]
+    if Native.entropy(mut words,16,0) != 16 { fail .Transport }
+    "${words[0]}-${words[1]}"
+}

@@ -6,11 +6,11 @@ The Blood packages call the same system libraries as a C application. The compar
 
 The official `wayland-scanner` produces C headers and protocol metadata. The [Blood scanner](../scan/emit.blood) generates Blood definitions, argument builders, decoders and optional runtime descriptors. Its catalog connects references across XML files. The scanner itself only needs the Blood standard library. The assembled packages need the corresponding libwayland shared library.
 
-The [verification script](../tests/verify.sh) feeds the same files to both scanners. On Fedora 45 with wayland-protocols 1.50 the corpus included core, 58 installed protocol XMLs and the local echo fixture. The [comparison](../tests/protocol.awk) checks all three Blood output modes against the metadata from `wayland-scanner -s private-code`.
+The [verification script](../tests/verify.sh) feeds the same files to both scanners. On Fedora 45 with wayland-protocols 1.50 the corpus included core, 58 installed protocol XMLs, four [bundled wlr protocols](../protocols/README.md) and the local echo fixture. The [comparison](../tests/protocol.awk) checks all three Blood output modes against the metadata from `wayland-scanner -s private-code`.
 
-- 191 interface declarations matched by name and version.
-- 928 messages matched by name, direction, opcode, signature and interface references for each argument.
-- 59 copyright notices matched after whitespace normalization. The local echo fixture has no notice.
+- 202 interface declarations matched by name and version.
+- 1,003 messages matched by name, direction, opcode, signature and interface references for each argument.
+- 63 copyright notices matched after whitespace normalization. The local echo fixture has no notice.
 
 The official scanner's strict mode performs DTD validation. The Blood scanner understands the supported Wayland XML vocabulary and has no DTD validator. Use trusted XML. The comparison covers the listed fields and files. Runtime tests use a smaller set of protocols.
 
@@ -18,11 +18,11 @@ The official scanner's strict mode performs DTD validation. The Blood scanner un
 
 **Client.** [wlgen](../client/client.blood) owns the connection, registry, proxies and received file descriptors. It negotiates versions, validates requests and returns copied values with a bounded wait. It also exposes [poll integration](LOOP.md), native event queues, socket adoption and protocol error details. The [C client API](https://wayland.freedesktop.org/docs/html/apb.html) supports coordinated readers across threads. The Blood connection has a single reader and owns its queues until shutdown.
 
-**Server.** [wlserver](../server/server.blood) supports multiple clients, socket pairs, automatic socket naming, globals, resource generations, typed constructors, event delivery and integration with an external loop. [Server integration](SERVER.md) covers peer credentials, private globals, protocol errors, timers, signals and descriptor sources. The SHM reader supports two packed formats. The [C server API](https://wayland.freedesktop.org/docs/html/apc.html) also provides arbitrary global filters, native SHM mappings and protocol logging.
+**Server.** [wlserver](../server/server.blood) supports multiple clients, socket pairs, automatic socket naming, globals, resource generations, typed constructors, event delivery and integration with an external loop. [Server integration](SERVER.md) covers peer credentials, private globals, protocol errors, timers, signals and descriptor sources. The SHM reader supports five packed formats with optional sealed-pool mappings. The [C server API](https://wayland.freedesktop.org/docs/html/apc.html) also provides arbitrary global filters, native SHM mappings and protocol logging.
 
 **Lifetime and ordering.** C callbacks can respond immediately using borrowed arguments. Blood copies incoming data during callbacks and returns a batch. A later request in that batch can already have destroyed the target or an object argument. Check both before replying. A display sync callback can arrive before an application reply. Clients should wait for the expected event.
 
-**Native imports.** With `nm` available, [tests/compare.sh](../tests/compare.sh) checks that each declared Wayland function is present in its system library. The client imports 22 of 63 exported `wl_*` functions and the server 41 of 124 on this machine. These are counts of directly used symbols. They include shared utilities and alternative C entry points. One generic marshal call serves many generated requests, so these numbers cannot express protocol coverage.
+**Native imports.** With `nm` available, [tests/compare.sh](../tests/compare.sh) checks that each declared Wayland function is present in its system library. The client imports 22 of 63 exported `wl_*` functions and the server 42 of 124 on this machine. These are counts of directly used symbols. They include shared utilities and alternative C entry points. One generic marshal call serves many generated requests, so these numbers cannot express protocol coverage.
 
 ## 0.1.0 preparation measurements
 

@@ -111,6 +111,14 @@ priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], constr
         record(mut c.trace,.Request,target.schema,0,Native.object_id(obj.ptr),target.version,op,m,args)
     }
     let ptr = Native.request(obj.ptr,op,ty,target.version,flags,words)
+    // Every attachment replaces the basis for partial uploads, including
+    // a manual attach or detach. present_shm_damaged restores only its own
+    // mapping after the matching commit succeeds.
+    if op == wl_surface_request_attach_opcode && api.name == "wl_surface" {
+        for mapping in mut c.mappings {
+            if mapping.surface == .Some(target) { mapping.surface = .None }
+        }
+    }
     if flags == 1 { forget(mut c,slot) }
     if construct { return .Some(track(mut c,ptr,child,target.version)?) }
     .None
@@ -121,7 +129,7 @@ pub fn Connection.construct(mut c: Connection, target: Proxy, op: u32, args: Vec
     child
 }
 
-pub fn Connection.send(mut c: Connection, target: Proxy, op: u32, args: Vec<Value>) needs { Native } fails { Error } {
+pub fn Connection.send(mut c: Connection, target: Proxy, op: u32, args: [Value]) needs { Native } fails { Error } {
     let _ = marshal(mut c,target,op,args,false)?
 }
 

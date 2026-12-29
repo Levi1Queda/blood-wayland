@@ -1,0 +1,214 @@
+namespace wlcompositor
+
+// One fixed mode per virtual head. The primary stays enabled at (0,0).
+priv struct Settings {
+    managers: Vec<DisplayManager> = []
+    changes: Vec<Change> = []
+}
+priv struct DisplayManager {
+    id: wlserver.Resource
+    serial: u32
+    heads: Vec<Published> = []
+}
+priv struct Published {
+    id: wlserver.Resource
+    mode: wlserver.Resource
+    number: u32
+    output: Output
+}
+priv struct Change {
+    id: wlserver.Resource
+    owner: wlserver.Resource
+    serial: u32
+    used: bool = false
+    valid: bool = true
+    children: Vec<wlserver.Resource> = []
+    rows: Vec<Plan> = []
+}
+priv struct Plan {
+    id: Option<wlserver.Resource>
+    mode: wlserver.Resource
+    head: Head
+    fields: u32 = 0
+}
+
+priv fn send_heads(mut d: Desktop, mut host: wlserver.Server, mut m: DisplayManager) needs { wlserver.Native } fails { wlserver.Error } {
+    // Keep head and mode IDs stable across position/enable changes. Retire
+    // obsolete resources only after publishing replacements to avoid reuse
+    // while a client still has the original ID in its pending event batch.
+    let previous = std.mem.take(mut m.heads)
+    m.serial = host.next_serial()
+    for i in 0..d.monitors.len() {
+        let h = d.monitors[i].head
+        let o = h.mode
+        let (id,mode) = for old in previous {
+            if old.number == h.number && old.output == o { break (old.id,old.mode) }
+        } else {
+            charge(mut d,m.id.client)?
+            charge(mut d,m.id.client)?
+            let id = wlserver.zwlr_output_manager_v1_event_head_spawn(mut host,m.id)?
+            wlserver.zwlr_output_head_v1_event_name_send(mut host,id,"BLOOD-${h.number}")?
+            wlserver.zwlr_output_head_v1_event_description_send(mut host,id,"Virtual display ${h.number}")?
+            let mode = wlserver.zwlr_output_head_v1_event_mode_spawn(mut host,id)?
+            let w = if o.transform%2 == 0 { o.width } else { o.height }
+            let height = if o.transform%2 == 0 { o.height } else { o.width }
+            wlserver.zwlr_output_mode_v1_event_size_send(mut host,mode,w*o.scale,height*o.scale)?
+            wlserver.zwlr_output_mode_v1_event_refresh_send(mut host,mode,60000)?
+            wlserver.zwlr_output_mode_v1_event_preferred_send(mut host,mode)?
+            (id,mode)
+        }
+        wlserver.zwlr_output_head_v1_event_enabled_send(mut host,id,if h.enabled { 1 } else { 0 })?
+        if h.enabled {
+            wlserver.zwlr_output_head_v1_event_current_mode_send(mut host,id,mode)?
+            wlserver.zwlr_output_head_v1_event_position_send(mut host,id,h.x,h.y)?
+            wlserver.zwlr_output_head_v1_event_scale_send(mut host,id,o.scale*256)?
+            wlserver.zwlr_output_head_v1_event_transform_send(mut host,id,wlserver.wl_output_enum_transform_from_wire(o.transform))?
+        }
+        m.heads.push(Published { id, mode, number: h.number, output: o })
+    }
+    for old in previous {
+        if !m.heads.any({ h => h.id == old.id }) { finish_head(mut host,old)? }
+    }
+    wlserver.zwlr_output_manager_v1_event_done_send(mut host,m.id,m.serial)?
+}
+
+priv fn finish_head(mut host: wlserver.Server, old: Published) needs { wlserver.Native } fails { wlserver.Error } {
+    if host.alive(old.mode) {
+        wlserver.zwlr_output_mode_v1_event_finished_send(mut host,old.mode)?
+    }
+    if host.alive(old.id) {
+        wlserver.zwlr_output_head_v1_event_finished_send(mut host,old.id)?
+    }
+}
+
+priv fn bind_settings(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    let manager = DisplayManager { id, serial: 0 }
+    send_heads(mut d,mut host,mut manager)?
+    d.settings.managers.push(move manager)
+}
+
+priv fn outputs_changed(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    d.invalidate()
+    for b in d.outputs {
+        output_events(mut host,b.id,d.monitors[monitor(d,b.number)?].head)?
+    }
+    let managers = std.mem.take(mut d.settings.managers)
+    for m in mut managers {
+        if host.alive(m.id) && (try send_heads(mut d,mut host,mut m)).is_err() { reject(mut d,mut host,m.id.client) }
+    }
+    d.settings.managers = move managers
+}
+
+priv fn drop_settings(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    for change in d.settings.changes {
+        if change.id == id {
+            for child in change.children {
+                if host.alive(child) { host.destroy(child)? }
+            }
+        }
+    }
+    d.settings.changes.retain { c => c.id != id }
+    d.settings.managers.retain { m => m.id != id }
+}
+
+priv fn change_head(mut change: Change, managers: Vec<DisplayManager>, monitors: Vec<Monitor>, head: wlserver.Resource, child: Option<wlserver.Resource>) fails { wlserver.Error } {
+    for m in managers {
+        if m.id != change.owner || m.serial != change.serial { continue }
+        for h in m.heads {
+            if h.id != head { continue }
+            if change.rows.any({ row => row.head.number == h.number }) { fail .Protocol }
+            for screen in monitors {
+                if screen.head.number != h.number { continue }
+                let next = screen.head
+                next.enabled = child.is_some()
+                change.rows.push(Plan { id: child, head: next, mode: h.mode })
+                return
+            }
+        }
+        fail .Protocol
+    }
+    change.valid = false
+}
+
+priv fn settings_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.zwlr_output_manager_v1_decode_request(host,e)? is .Some(req) {
+        match req {
+            .CreateConfiguration { arg_id, arg_serial } => d.settings.changes.push(Change { id: arg_id, owner: id, serial: arg_serial })
+            .Stop => {
+                for m in d.settings.managers {
+                    if m.id == id { for head in m.heads { finish_head(mut host,head)? } }
+                }
+                wlserver.zwlr_output_manager_v1_event_finished_send(mut host,id)?
+            }
+        }
+        return
+    }
+    if wlserver.zwlr_output_configuration_head_v1_decode_request(host,e)? is .Some(req) {
+        for c in mut d.settings.changes {
+            let idx = for j in 0..c.rows.len() { if c.rows[j].id == .Some(id) { break j } } else { continue }
+            let r = c.rows[idx].clone()
+            if c.used { fail .Protocol }
+            let flag = match req {
+                .SetPosition { arg_x, arg_y } => {
+                    if arg_x != coord(arg_x) || arg_y != coord(arg_y) { c.valid = false }
+                    r.head.x = arg_x
+                    r.head.y = arg_y
+                    1u32
+                }
+                .SetMode { arg_mode } => { if arg_mode != r.mode { fail .Protocol }; 2u32 }
+                .SetCustomMode { .. } => { c.valid = false; 2u32 }
+                .SetTransform { arg_transform } => {
+                    if wlserver.wl_output_enum_transform_to_wire(arg_transform) != r.head.mode.transform { c.valid = false }
+                    4u32
+                }
+                .SetScale { arg_scale } => { if arg_scale != r.head.mode.scale*256 { c.valid = false }; 8u32 }
+            }
+            if (flag & r.fields) != 0 { fail .Protocol }
+            r.fields = r.fields | flag
+            c.rows[idx] = move r
+            return
+        }
+        return
+    }
+    let .Some(req) = wlserver.zwlr_output_configuration_v1_decode_request(host,e)? else { return }
+    let idx = for i in 0..d.settings.changes.len() { if d.settings.changes[i].id == id { break i } } else { fail .Protocol }
+    if req is .Destroy { return }
+    if d.settings.changes[idx].used { fail .Protocol }
+    match req {
+        .EnableHead { arg_id, arg_head } => {
+            // Even a stale configuration owns all its client-created children.
+            d.settings.changes[idx].children.push(arg_id)
+            change_head(mut d.settings.changes[idx],d.settings.managers,d.monitors,arg_head,.Some(arg_id))?
+            return
+        }
+        .DisableHead { arg_head } => {
+            change_head(mut d.settings.changes[idx],d.settings.managers,d.monitors,arg_head,.None)?
+            return
+        }
+        _ => ()
+    }
+    d.settings.changes[idx].used = true
+    let c = d.settings.changes[idx]
+    if !d.settings.managers.any({ m => m.id == c.owner && m.serial == c.serial }) {
+        wlserver.zwlr_output_configuration_v1_event_cancelled_send(mut host,id)?
+        return
+    }
+    if c.rows.len() != d.monitors.len() { fail .Protocol }
+    if !c.valid || c.rows.any({ r => r.head.number == 0 && (!r.head.enabled || r.head.x != 0 || r.head.y != 0) }) {
+        wlserver.zwlr_output_configuration_v1_event_failed_send(mut host,id)?
+        return
+    }
+    if req is .Apply {
+        for row in c.rows {
+            for m in mut d.monitors {
+                if m.head.number == row.head.number {
+                    m.head.enabled = row.head.enabled
+                    m.head.x = row.head.x
+                    m.head.y = row.head.y
+                }
+            }
+        }
+        outputs_changed(mut d,mut host)?
+    }
+    wlserver.zwlr_output_configuration_v1_event_succeeded_send(mut host,id)?
+}

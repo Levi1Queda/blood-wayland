@@ -1,3 +1,89 @@
+# Native Performance • 0.1.5 development measurements
+
+Fedora 45 x86-64, Ryzen 5 PRO 4650U, logical CPU 8, Blood 0.0.23
+(304e45c1) release, GCC 16.2.1, libwayland 1.26.0. Local measurements on
+28 December 2026. The host also ran a reconnect test on CPU 0. Compilers
+shared the host during both the echo and frame series. Use `python3 benchmarks/report.py`
+to verify the sample counts and recompute these medians. Run
+`python3 benchmarks/report.py docs/perf/0.1.5` for only this series.
+An explicit directory containing echo.tsv can be outside this checkout.
+
+## Six implementations in one run
+
+Each [echo sample](perf/0.1.5/echo.tsv) used two processes and a private
+socket pair. All 36 client/server pairings ran in nine rotations with one
+and 32 requests outstanding. Each client checked 1,024 warmup replies and
+8,192 measured replies for a serial and the text `wayland`. The 648 samples
+cover 5,971,968 verified replies including warmup. Matched pairs follow,
+in microseconds per reply. The second column measures amortized throughput.
+
+| Pair | One in flight | 32 in flight |
+| --- | ---: | ---: |
+| Native packed | 14.411 | 0.542 |
+| ribelo/bwl aa7d38f | 15.584 | 0.609 |
+| Bloodland accc40d | 17.112 | 0.721 |
+| C libwayland | 20.297 | 1.684 |
+| libwayland-blood 62082a1 | 21.281 | 2.156 |
+| SDK via libwayland | 22.196 | 1.884 |
+
+Native led bwl in 8/9 individual and 6/9 batched rounds. Against Bloodland the
+counts were 8/9 and 9/9. The native and bwl adapters use
+blocking reads on the launcher's trusted socket with a 12-second external
+deadline. Native retains checked packed encoders and decoders. Its normal
+timed dispatch, the experimental window API and the other peers use
+different paths. The bwl adapter implements the three custom messages by
+hand. Measurements concern this protocol only. The SDK server example now
+reuses event batches. The default client still receives owned batches.
+The default SDK remains slower than C in both columns. These measurements
+use the blocking path. See the [independent I/O test](NATIVE.md#drive-reads-and-writes-separately)
+for the separate nonblocking API and the [scale study](INTEROP.md#native-client-scaling)
+for window behavior.
+
+[Allocation series](perf/0.1.5/scale.tsv) on the single-thread scale
+fixture with owned dispatch counted 16,896 Blood heap allocations per
+8,192 replies in each of 42 samples, down 32.65% from the
+[0.1.4 fixture](perf/desktop/dispatch.tsv). Borrowed send arguments avoid
+one temporary vector per call. The count excludes native allocations.
+
+## Frame delivery
+
+[180 measurements](perf/0.1.5/frames.tsv) across nine rotations.
+Each sample averages 16 frames at 1080p or four at 4K after two warmups.
+The client starts with an existing image. Every path includes attachment,
+commit, a complete server read, pixel checks, release and client dispatch.
+
+| 3840 × 2160, milliseconds per frame | XRGB8888 | ARGB8888 |
+| --- | ---: | ---: |
+| Full upload, pread | 19.156 | 19.846 |
+| 64 × 64 damage, pread | 12.979 | 13.598 |
+| Full upload, sealed pool mapping | 13.499 | 14.439 |
+
+The optional sealed path met 16.67 ms in 8/9 XRGB and 6/9 ARGB round
+averages. The slowest were 25.859 and 27.207 ms. This is a transfer
+test with copies on both sides. It excludes rasterization, physical
+presentation and GPU scanout. A steady 60 Hz desktop remains unverified.
+
+## Reproduce 0.1.5
+
+Use local Git checkouts at `$PEERS/bwl`, `$PEERS/port` and
+`$PEERS/land` containing the [pinned commits](INTEROP.md).
+Use Blood 0.0.23 and a CPU allowed by the local scheduler. The adapters
+build in temporary directories and may fetch their locked XML packages.
+
+```sh
+MATRIX_PEERS="$PEERS" ABI_PORT="$PEERS/port" BENCH_ROUNDS=9 \
+    taskset -c 8 tests/interop.sh --current --bench "$PEERS/bwl" >run.log
+sed -n '/^round/,$p' run.log >echo.tsv
+BENCH_CPU=8 tests/bench.sh scale shm
+BENCH_CPU=0 tests/bench.sh soak
+```
+
+The soak preset runs four clients at a time for two hours. Override
+`STRESS_SECONDS` and `STRESS_CLIENTS` for shorter checks. Each wave
+checks replies, reconnects and samples server RSS and descriptor counts.
+
+---
+
 # Desktop Ready measurements
 
 Development snapshots on 2026-12-27, based on 56b598d plus the local

@@ -8,7 +8,7 @@ runtime when compiled. See [generated API and ownership](BINDINGS.md) and
 
 ## Scan a protocol
 
-Run these commands from the SDK checkout with Blood 0.0.23 and Clang 16+.
+Run these commands from the SDK checkout with Blood 0.0.26 and Clang 16+.
 
 ```sh
 (cd scan && blood build scan.main --release -o ../wl-scan)
@@ -138,7 +138,7 @@ Pass `WL_SCAN=/absolute/path/to/wl-scan` to reuse a matching build.
 The corpus check needs the system XML, pkg-config and wayland-scanner.
 On Blood 0.0.23, Wayland 1.26.0 and wayland-protocols 1.50, 24 scanner
 tests passed. Raw, client and server output matched reference metadata
-for 60 files, 191 interfaces, 928 messages and 59 notices. Two runs of
+for 64 files, 202 interfaces, 1,003 messages and 63 notices. Two runs of
 each mode produced identical bytes. The test also built and ran a generated
 bitfield consumer and checked the combined core and stable/staging catalog.
 These counts describe metadata coverage. Live protocol coverage is narrower.

@@ -36,6 +36,13 @@ deliberately:
 
 The unsafe exception is isolated to tests and opt-in extensions:
 
+- `abi/egl/window.blood` is an isolated experiment built only by the
+  EGL ABI runner. Its exported C functions assume valid driver pointers
+  and the version 3 window layout on Linux x86-64. The two indirect calls
+  invoke the driver-provided resize and destroy hooks. Never load this
+  test library into the desktop session or install it system-wide.
+  `tests/official-ui.sh` builds the upstream UI package, including native
+  code, in a temporary workspace from the pinned Blood revision.
 - `tests/libwayland-blood/main_tests.blood` is a benchmark-only adapter for the
   external `libwayland-blood` port. Its API exposes `wayland.Native` as
   `std.Unsafe`, `wayland.C` and `wayland.Call`, so the adapter must provide

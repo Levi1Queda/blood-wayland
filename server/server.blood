@@ -41,6 +41,7 @@ pub linear struct Server {
     priv globals: Vec<Publication>
     priv files: Vec<FileSlot>
     priv free_files: Vec<u64> = []
+    priv mapped_bytes: u64 = 0
     priv pools: Map<u64,Pool> = Map.new()
     priv buffers: Map<u64,TrackedBuffer> = Map.new()
     priv failed: bool
@@ -73,7 +74,7 @@ pub fn Server.open() -> Server needs { Native } fails { Error } {
 }
 
 pub fn Server.close(move s: Server) needs { Native } {
-    let Server { display, queue, globals, files, types, sources, .. } = move s
+    let Server { display, queue, globals, files, types, sources, pools, .. } = move s
     store_words(queue+32,[1u64])
     Native.unlink(queue+QUEUE_WORDS*8)
     for row in sources { if row.ptr != 0 { unregister(row) } }
@@ -83,6 +84,9 @@ pub fn Server.close(move s: Server) needs { Native } {
         Native.free(g.data)
     }
     Native.destroy(display)
+    for key in pools.keys_view() {
+        if pools.get_view(key) is .Some(pool) && pool.addr != 0 { let _ = Native.munmap(pool.addr,pool.size.to_u64()) }
+    }
     free_queue(queue)
     for file in files { if file.fd >= 0 { let _ = Native.close_fd(file.fd) } }
     release(types.storage)
@@ -281,7 +285,7 @@ priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: boo
 }
 
 /// Queue an event for this client's resource. Flush after a batch of replies.
-pub fn Server.send(mut s: Server, target: Resource, opcode: u32, args: Vec<Value>) needs { Native } fails { Error } {
+pub fn Server.send(mut s: Server, target: Resource, opcode: u32, args: [Value]) needs { Native } fails { Error } {
     let _ = emit(mut s,target,opcode,args,false)?
 }
 

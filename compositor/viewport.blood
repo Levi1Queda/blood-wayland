@@ -1,0 +1,83 @@
+namespace wlcompositor
+
+// Source coordinates are signed 24.8 values after transform and buffer scale.
+// A destination is in integer surface units. Both latch at surface commit.
+@derive(Copy, Eq)
+priv struct Viewport { source: Rect = Rect {}, destination: Rect = Rect {} }
+
+priv fn viewport_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.wp_viewporter_decode_request(host,e)? is .Some(.GetViewport { arg_id, arg_surface }) {
+        let i = index_of(d,arg_surface)?
+        if d.surfaces[i].viewport.is_some() { fail .Protocol }
+        d.surfaces[i].viewport = .Some(arg_id)
+    } else if wlserver.wp_fractional_scale_manager_v1_decode_request(host,e)? is .Some(.GetFractionalScale { arg_id, arg_surface }) {
+        let i = index_of(d,arg_surface)?
+        if d.surfaces[i].fractional.is_some() { fail .Protocol }
+        d.surfaces[i].fractional = .Some(arg_id)
+        if host.alive(arg_id) { wlserver.wp_fractional_scale_v1_event_preferred_scale_send(mut host,arg_id,d.policy.scale_120)? }
+    } else if wlserver.wp_viewport_decode_request(host,e)? is .Some(req) {
+        if req is .Destroy { return }
+        let i = for j in 0..d.surfaces.len() {
+            if d.surfaces[j].viewport == .Some(id) { break j }
+        } else { fail .Protocol }
+        match req {
+            .SetSource { arg_x, arg_y, arg_width, arg_height } => {
+                let src = Rect { x: arg_x, y: arg_y, width: arg_width, height: arg_height }
+                if arg_x == -256 && arg_y == -256 && arg_width == -256 && arg_height == -256 {
+                    src = Rect {}
+                } else if arg_x < 0 || arg_y < 0 || src.empty() { fail .Protocol }
+                d.surfaces[i].pending.state.view.source = src
+            }
+            .SetDestination { arg_width, arg_height } => {
+                let dst = Rect { width: arg_width, height: arg_height }
+                if arg_width == -1 && arg_height == -1 { dst = Rect {} }
+                else if dst.empty() || arg_width > MAX_SIDE || arg_height > MAX_SIDE { fail .Protocol }
+                d.surfaces[i].pending.state.view.destination = dst
+            }
+            .Destroy => ()
+        }
+    }
+}
+
+/// Change the preferred scale for all subscribed surfaces, in 120ths.
+/// A policy with scale_120 zero does not advertise either extension.
+pub fn Desktop.prefer_scale(mut d: Desktop, mut host: wlserver.Server, scale_120: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    if d.policy.scale_120 == 0 { fail .Unsupported }
+    if scale_120 < 120 || scale_120 > 960 { fail .Argument }
+    if d.policy.scale_120 == scale_120 { return }
+    d.policy.scale_120 = scale_120
+    for s in d.surfaces {
+        if s.fractional is .Some(id) && host.alive(id) {
+            wlserver.wp_fractional_scale_v1_event_preferred_scale_send(mut host,id,scale_120)?
+        }
+    }
+}
+
+priv fn validate_view(image: Image, state: State) fails { wlserver.Error } {
+    let src = state.view.source
+    if src.empty() { return }
+    if state.view.destination.empty() && (src.width%256 != 0 || src.height%256 != 0) { fail .Protocol }
+    if image.width == 0 { return }
+    let size = unscaled(image,state)
+    if src.x.to_i64()+src.width.to_i64() > size.width.to_i64()*256
+        || src.y.to_i64()+src.height.to_i64() > size.height.to_i64()*256 { fail .Protocol }
+}
+
+// Sample at the destination pixel center. Bound the intermediate products
+// with i64 even for an 8192-pixel surface and arbitrary fixed-point crops.
+priv fn texel(x: i32, span: i32, start: i32, length: i32, scale: i32) -> i32 {
+    let offset = (2*x+1).to_i64()*length.to_i64()*scale.to_i64()/(span*2).to_i64()
+    ((start.to_i64()*scale.to_i64()+offset)/256).to_i32()
+}
+
+priv fn view_sample(image: Image, state: State, area: Rect, x: i32, y: i32) -> u64 {
+    let src = state.view.source
+    if src.empty() {
+        if state.view.destination.empty() { return sample(image,state.scale,state.transform,x,y) }
+        let size = unscaled(image,state)
+        src = Rect { width: size.width*256, height: size.height*256 }
+    }
+    let u = texel(x,area.width,src.x,src.width,state.scale)
+    let v = texel(y,area.height,src.y,src.height,state.scale)
+    sample(image,1,state.transform,u,v)
+}

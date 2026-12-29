@@ -76,7 +76,27 @@ priv fn pointer_enter(d: Desktop, mut host: wlserver.Server, p: wlserver.Resourc
     pointer_frame(mut host,p)?
 }
 
+priv fn leave_pointer(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    d.gesture_end(mut host,true)?
+    if d.pointer is .Some(old) && host.alive(old) {
+        let serial = host.next_serial()
+        for p in d.pointers {
+            if p.client == old.client && host.alive(p) {
+                wlserver.wl_pointer_event_leave_send(mut host,p,serial,old)?
+                pointer_frame(mut host,p)?
+            }
+        }
+    }
+    d.pointer = .None
+}
+
 priv fn update_pointer(mut d: Desktop, mut host: wlserver.Server, motion: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    if d.grab is .Some(g) {
+        if host.alive(g.id) && node_for(d.scene(),g.id).is_some() { return }
+        d.grab = .None
+        d.buttons.clear()
+        d.press = .None
+    }
     let target = if d.pointer is .Some(grab) && !d.buttons.is_empty() { node_for(d.scene(),grab) } else { d.hit(d.x,d.y) }
     let id: Option<wlserver.Resource> = if target is .Some(hit) { .Some(hit.surface) } else { .None }
     if d.pointer == id {
@@ -90,17 +110,10 @@ priv fn update_pointer(mut d: Desktop, mut host: wlserver.Server, motion: bool) 
         }
         return
     }
-    d.gesture_end(mut host,true)?
-    if d.pointer is .Some(old) && host.alive(old) {
-        let serial = host.next_serial()
-        for p in d.pointers {
-            if p.client == old.client && host.alive(p) {
-                wlserver.wl_pointer_event_leave_send(mut host,p,serial,old)?
-                pointer_frame(mut host,p)?
-            }
-        }
-    }
+    leave_pointer(mut d,mut host)?
     d.pointer = id
+    d.press = .None
+    d.grab = .None
     d.buttons.clear()
     if target is .Some(node) {
         for p in d.pointers { pointer_enter(d,mut host,p,node)? }
@@ -110,13 +123,24 @@ priv fn update_pointer(mut d: Desktop, mut host: wlserver.Server, motion: bool) 
 pub fn Desktop.motion(mut d: Desktop, mut host: wlserver.Server, x: i32, y: i32) needs { wlserver.Native } fails { wlserver.Error } {
     d.x = coord(x)
     d.y = coord(y)
+    drag(mut d,mut host)?
     update_pointer(mut d,mut host,true)?
 }
 
 pub fn Desktop.button(mut d: Desktop, mut host: wlserver.Server, button: u32, down: bool) needs { wlserver.Native } fails { wlserver.Error } {
     update_pointer(mut d,mut host,false)?
-    let .Some(id) = d.pointer else { return }
     if d.buttons.contains(button) == down { return }
+    if d.grab is .Some(g) {
+        if down { d.buttons.push(button) }
+        else { d.buttons.retain { b => b != button } }
+        if d.buttons.is_empty() {
+            d.grab = .None
+            if g.edges != 0 && (try index_of(d,g.id)) is .Ok(i) { configure(mut d,mut host,i)? }
+            update_pointer(mut d,mut host,false)?
+        }
+        return
+    }
+    let .Some(id) = d.pointer else { return }
     if down {
         if d.buttons.is_empty() && d.policy.raise_on_click {
             if node_for(d.scene(),id) is .Some(node) {
@@ -127,6 +151,7 @@ pub fn Desktop.button(mut d: Desktop, mut host: wlserver.Server, button: u32, do
         d.buttons.push(button)
     } else { d.buttons.retain { b => b != button } }
     let serial = host.next_serial()
+    if down { d.press = .Some(serial) }
     for p in d.pointers {
         if p.client == id.client && host.alive(p) {
             if d.keyboard is .Some(focus) && focus.client == id.client { remember(mut d.clip,p,serial) }
@@ -134,7 +159,10 @@ pub fn Desktop.button(mut d: Desktop, mut host: wlserver.Server, button: u32, do
             pointer_frame(mut host,p)?
         }
     }
-    if d.buttons.is_empty() { update_pointer(mut d,mut host,false)? }
+    if d.buttons.is_empty() {
+        d.press = .None
+        update_pointer(mut d,mut host,false)?
+    }
 }
 
 /// Wayland axis 0 is vertical, 1 horizontal. The value is signed 24.8 fixed.

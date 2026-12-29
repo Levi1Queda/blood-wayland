@@ -20,7 +20,7 @@ after the native dispatcher has returned.
 
 The v0.1.3 tag predates the mapped and sealed swapchain, input validation
 and registry helpers on main. Compare benchmarks against both where
-possible. See [roadmap](../ROADMAP-0.1.4.md) for evidence versus design goals.
+possible. See the [0.1.5 verification log](RELEASE.md) for tested paths and limitations.
 
 ## Package boundaries
 
@@ -32,6 +32,9 @@ wlcompositor depends on wlserver alone. The nested example connects
 wlcompositor to wlwindow. The XKB and EGL services are separate options.
 wldmabuf uses a wlgen bundle assembled with the two Linux XML extensions.
 wlnative consumes scanner metadata and operates on private Unix sockets.
+Setting `SDK_NATIVE_WINDOW=1` adds the native window API to wlwindow and
+enables its dependency on this transport. The ordinary App stays on wlgen.
+`SDK_NATIVE_WINDOW=only` omits the libwayland client packages entirely.
 
 The compositor accepts policy changes before refresh, exposes scene and
 damage snapshots and separates rendering from presentation. A future

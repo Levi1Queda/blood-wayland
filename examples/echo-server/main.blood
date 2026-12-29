@@ -40,9 +40,10 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, std.s
             let socket = server.listen_auto()?
             std.sys.Stdio.write_out("$socket\n")?
         }
+        let batch = wlserver.Batch.new()
         loop {
-            let batch = server.dispatch(1000)?
-            for ev in batch {
+            server.dispatch_into(1000,mut batch)?
+            for ev in batch.events() {
                 match ev {
                     .Bound { global: g, resource } => {
                         assert g == global

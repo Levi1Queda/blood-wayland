@@ -3,9 +3,9 @@ namespace wlcompositor
 // Only a new mapping can advance the cursor. Destroying a handle never
 // causes it to be re-created, even if the window changes its properties.
 @derive(Copy)
-priv struct Watcher { id: wlserver.Resource, seen: u64 = 0 }
+priv struct Watcher { id: wlserver.Resource, seen: u64 = 0, management: bool = false }
 @derive(Copy)
-priv struct Foreign { id: wlserver.Resource, mapping: u64 }
+priv struct Foreign { id: wlserver.Resource, mapping: u64, state: Option<u32> = .None }
 
 priv fn properties(mut host: wlserver.Server, id: wlserver.Resource, s: Surface) needs { wlserver.Native } fails { wlserver.Error } {
     wlserver.ext_foreign_toplevel_handle_v1_event_title_send(mut host,id,s.title.clone())?
@@ -18,6 +18,13 @@ priv fn announce_windows(mut d: Desktop, mut host: wlserver.Server, list: Watche
         let mapping = d.surfaces[i].mapping
         if mapping <= list.seen || !host.alive(d.surfaces[i].id) { continue }
         charge(mut d,list.id.client)?
+        if list.management {
+            let id = wlserver.zwlr_foreign_toplevel_manager_v1_event_toplevel_spawn(mut host,list.id)?
+            let flags = task_flags(d.surfaces[i],d.keyboard)
+            task_properties(mut host,id,d.surfaces[i],flags)?
+            d.handles.push(Foreign { id, mapping, state: .Some(flags) })
+            continue
+        }
         let id = wlserver.ext_foreign_toplevel_list_v1_event_toplevel_spawn(mut host,list.id)?
         wlserver.ext_foreign_toplevel_handle_v1_event_identifier_send(mut host,id,"blood-$mapping")?
         properties(mut host,id,d.surfaces[i])?
@@ -29,12 +36,18 @@ priv fn sync_foreign(mut d: Desktop, mut host: wlserver.Server) needs { wlserver
     let handles = std.mem.take(mut d.handles)
     for h in handles {
         if !host.alive(h.id) { continue }
+        let state = h.state
         let found = for s in d.surfaces {
             if s.mapping != h.mapping { continue }
-            if s.metadata_changed { properties(mut host,h.id,s)? }
+            if h.state is .Some(old) {
+                let flags = task_flags(s,d.keyboard)
+                if s.metadata_changed || old != flags { task_properties(mut host,h.id,s,flags)? }
+                state = .Some(flags)
+            } else if s.metadata_changed { properties(mut host,h.id,s)? }
             break true
         } else { false }
-        if found { d.handles.push(h) }
+        if found { d.handles.push(Foreign { state, ..h }) }
+        else if h.state.is_some() { wlserver.zwlr_foreign_toplevel_handle_v1_event_closed_send(mut host,h.id)? }
         else { wlserver.ext_foreign_toplevel_handle_v1_event_closed_send(mut host,h.id)? }
     }
     for s in mut d.surfaces { s.metadata_changed = false }
@@ -45,5 +58,56 @@ priv fn sync_foreign(mut d: Desktop, mut host: wlserver.Server) needs { wlserver
         if (try announce_windows(mut d,mut host,list)).is_err() {
             reject(mut d,mut host,list.id.client)
         } else { d.lists[i].seen = d.generation }
+    }
+}
+
+priv fn task_flags(s: Surface, focus: Option<wlserver.Resource>) -> u32 {
+    let flags: u32 = 0
+    if s.maximized { flags += 1 }
+    if s.minimized { flags += 2 }
+    if focus == .Some(s.id) { flags += 4 }
+    if s.fullscreen { flags += 8 }
+    flags
+}
+
+priv fn task_properties(mut host: wlserver.Server, id: wlserver.Resource, s: Surface, flags: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    wlserver.zwlr_foreign_toplevel_handle_v1_event_title_send(mut host,id,s.title.clone())?
+    wlserver.zwlr_foreign_toplevel_handle_v1_event_app_id_send(mut host,id,s.app_id.clone())?
+    let states = std.bytes.Bytes.new()
+    for n in 0..4u32 {
+        if n == 3 && id.version < 2 { continue }
+        if (flags & (1u32 << n)) != 0 { states.push_u32_le(n) }
+    }
+    wlserver.zwlr_foreign_toplevel_handle_v1_event_state_send(mut host,id,states.into_vec())?
+    wlserver.zwlr_foreign_toplevel_handle_v1_event_done_send(mut host,id)?
+}
+
+priv fn task_request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    if wlserver.zwlr_foreign_toplevel_manager_v1_decode_request(host,e)? is .Some(.Stop) {
+        d.lists.retain { l => l.id != id }
+        wlserver.zwlr_foreign_toplevel_manager_v1_event_finished_send(mut host,id)?
+        return
+    }
+    let .Some(req) = wlserver.zwlr_foreign_toplevel_handle_v1_decode_request(host,e)? else { return }
+    let mapping = for h in d.handles { if h.id == id && h.state.is_some() { break h.mapping } } else { return }
+    let i = for j in 0..d.surfaces.len() { if d.surfaces[j].mapping == mapping { break j } } else { return }
+    let target = d.surfaces[i].id
+    match req {
+        .SetMaximized => d.maximize(mut host,target,true)?
+        .UnsetMaximized => d.maximize(mut host,target,false)?
+        .SetMinimized => d.minimize(target,true)?
+        .UnsetMinimized => d.minimize(target,false)?
+        .SetFullscreen { .. } => top_request(mut d,mut host,i,.SetFullscreen { arg_output: .None })?
+        .UnsetFullscreen => top_request(mut d,mut host,i,.UnsetFullscreen)?
+        .Activate { .. } => {
+            d.minimize(target,false)?
+            let workspace = d.surfaces[i].workspace
+            d.switch_to(workspace)
+            d.raise(target)?
+            d.focus(mut host,.Some(target))?
+        }
+        .Close => d.close_window(mut host,target)?
+        .SetRectangle { arg_width, arg_height, .. } => { if arg_width < 0 || arg_height < 0 { fail .Protocol } }
+        .Destroy => ()
     }
 }

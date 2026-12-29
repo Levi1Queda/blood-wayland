@@ -91,7 +91,7 @@ priv fn enqueue(mut c: Connection, target: Object, opcode: u32, args: [Value], c
     errdefer discard(copies)
     if c.state.role is .Server { c.terminal = core_event(mut c.state,target,opcode,args)? }
     c.outgoing.append_copy(copies)
-    if p.created is .Some(obj) { register(mut c.state,obj,true) }
+    if p.created is .Some(obj) { register(mut c.state,obj,true,target,opcode) }
     if p.destructor { retire(mut c.state,target,mut c.tx,false) }
     p.created
 }
@@ -202,7 +202,7 @@ priv fn pending(mut c: Connection, mut args: Vec<Value>) -> Option<(Object,u32)>
     let .Some(decoded) = decode(c.state,c.rx.view_range(c.consumed,c.rx.len()),mut c.files,mut c.incoming,c.tx.len(),mut args)? else { return .None }
     let Decoded { source, opcode, size, created, destructor } = move decoded
     if c.state.role is .Client { c.terminal = core_event(mut c.state,source,opcode,args)? }
-    if created is .Some(obj) { register(mut c.state,obj,false) }
+    if created is .Some(obj) { register(mut c.state,obj,false,source,opcode) }
     if destructor { retire(mut c.state,source,mut c.tx,true) }
     c.consumed += size
     .Some((source,opcode))

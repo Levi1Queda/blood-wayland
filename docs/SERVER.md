@@ -38,3 +38,16 @@ Core libwayland requests and destruction callbacks are outside this count.
 Use the compositor image, surface, client and resource limits as well.
 Use `wlserver.Batch.new()` with `dispatch_into` for reusable event storage.
 The same alive and descriptor rules apply.
+
+## Optional sealed pool reads
+
+For a trusted client using fixed-size memfd buffers, call
+`host.map_sealed_pool(buffer)?` after tracking the buffer. A true result
+selects a read-only shared mapping for that pool. The server checks
+F_SEAL_SHRINK and F_SEAL_GROW, probes the declared end and limits all
+mappings to 256 MiB per display. A false result leaves pread active.
+The pool cannot be resized after mapping. Release events and server
+shutdown unmap the storage. Existing `read_rect` and `read_pixels` still
+copy into owned memory. File seals constrain size only. Pixels can change
+during a read and there is no SIGBUS recovery. Use the default pread
+path for untrusted clients.

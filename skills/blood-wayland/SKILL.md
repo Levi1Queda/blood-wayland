@@ -6,11 +6,11 @@ license: MIT
 
 # Wayland development in Blood
 
-Use the project's existing SDK revision when available. The examples below target the 0.1.4 Desktop Ready release. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
+Use the project's existing SDK revision when available. The examples below target the 0.1.5 Native Performance release. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
 
 ## Verify the environment
 
-Check `blood --version`, `clang --version` and `pkg-config --modversion wayland-client wayland-server wayland-protocols`. The example needs Bash, Git, Clang 16+ and Wayland development files. The scanner pins Blood 0.0.23. With 0.0.25 on PATH, set `export BLOOD_TOOLCHAIN=local` for this shell.
+Check `blood --version`, `clang --version` and `pkg-config --modversion wayland-client wayland-server wayland-protocols`. The example needs Bash, Git, Clang 16+ and Wayland development files. The scanner pins Blood 0.0.26.
 
 ```sh
 ./bwl doctor

@@ -57,7 +57,7 @@ priv fn copy_buffer(d: Desktop, mut host: wlserver.Server, buffer: wlserver.Reso
 priv fn stage(mut s: Surface, move image: Image) fails { wlserver.Error } {
     let p = std.mem.replace(mut s.pending,Pending {})
     s.pending.state = p.state.clone()
-    let changed = p.state.scale != s.state.scale || p.state.transform != s.state.transform
+    let changed = p.state.view != s.state.view || p.state.scale != s.state.scale || p.state.transform != s.state.transform
     if p.attached {
         s.cache.image = move image
         s.cache.attached = true
@@ -66,6 +66,7 @@ priv fn stage(mut s: Surface, move image: Image) fails { wlserver.Error } {
     }
     let source = if s.cache.attached { s.cache.image } else { s.image }
     if source.width%p.state.scale != 0 || source.height%p.state.scale != 0 { fail .Protocol }
+    validate_view(source,p.state)?
     let extent = dimensions(source,p.state)
     let full = changed || p.buffer_damage || (p.attached && p.damage.empty())
     let damage = if full { extent } else { clipped(p.damage,extent) }
@@ -86,6 +87,7 @@ priv fn apply_cache(mut s: Surface) {
         }
     }
     s.state = move cache.state
+    if !cache.damage.empty() || cache.attached { s.revision += 1 }
     s.damage = union_rect(s.damage,cache.damage)
     s.frames.append_move(move cache.frames)
 }
@@ -138,9 +140,9 @@ priv fn apply_tree(mut d: Desktop, i: u64, forced: bool) {
     }
 }
 
-priv fn link_parent(mut d: Desktop, i: u64, parent: wlserver.Resource) fails { wlserver.Error } {
+priv fn link_parent(mut d: Desktop, i: u64, parent: wlserver.Resource, shared: bool = false) fails { wlserver.Error } {
     let id = d.surfaces[i].id
-    if id.client != parent.client || d.surfaces[i].parent.is_some() { fail .Protocol }
+    if (!shared && id.client != parent.client) || d.surfaces[i].parent.is_some() { fail .Protocol }
     let ancestor = parent
     loop {
         if ancestor == id { fail .Protocol }
@@ -149,6 +151,7 @@ priv fn link_parent(mut d: Desktop, i: u64, parent: wlserver.Resource) fails { w
         ancestor = next
     }
     d.surfaces[i].parent = .Some(parent)
+    if d.surfaces[i].role == .Toplevel { d.raise(id)? }
 }
 
 priv fn new_subsurface(mut d: Desktop, object: wlserver.Resource, id: wlserver.Resource, parent: wlserver.Resource) fails { wlserver.Error } {
@@ -213,6 +216,7 @@ priv fn commit(mut d: Desktop, mut host: wlserver.Server, i: u64) needs { wlserv
     if !d.surfaces[i].initial {
         configure(mut d,mut host,i)?
     } else if mapped && d.surfaces[i].image.width == 0 {
+        d.surfaces[i].minimized = false
         d.surfaces[i].mapping = 0
         d.surfaces[i].initial = false
         d.surfaces[i].configured = false

@@ -12,13 +12,12 @@ fi
 base=$(pkg-config --variable=pkgdatadir wayland-protocols)
 export SDK_EXTRA_XML
 SDK_EXTRA_XML=$(printf '%s\n' "$base/stable/linux-dmabuf/linux-dmabuf-v1.xml" "$base/unstable/linux-explicit-synchronization/linux-explicit-synchronization-unstable-v1.xml")
-SDK_SECURITY_CONTEXT=1 scripts/sdk.sh "$tmp/work" >&2
+SDK_NATIVE_WINDOW=1 SDK_SECURITY_CONTEXT=1 scripts/sdk.sh "$tmp/work" >&2
 cp -r input/xkb "$tmp/work/wlxkb"
 cp -r render/egl "$tmp/work/wlegl"
 cp -r render/dmabuf "$tmp/work/wldmabuf"
-./assemble.sh --native "$tmp/work/wlnative"
 cd "$tmp/work"
-sed -i 's/members: \[/members: ["wlxkb","wlegl","wldmabuf","wlnative",/' workspace.blood
+sed -i 's/members: \[/members: ["wlxkb","wlegl","wldmabuf",/' workspace.blood
 blood pkg lock >&2
 cat <<'MD'
 # SDK signature index
@@ -38,7 +37,10 @@ for package in wlwindow wlinput wlxkb wlrender wlcompositor wlext wlegl wldmabuf
         case $file in */package.blood|*/protocol_*|*/catalog.blood|*_tests.blood) continue ;; esac
         paths+=("$file")
     done
-    blood map --sig "${paths[@]}" | sed -n 's/^  pub /pub /p' | LC_ALL=C sort -u
+    # Newer compilers qualify declarations. The heading already names the
+    # package, so normalize only the leading declaration, never its arguments.
+    blood map --sig "${paths[@]}" | sed -n 's/^  pub /pub /p' |
+        sed -E "s/^(pub (linear |extern )?[a-z]+) $package[.]/\1 /" | LC_ALL=C sort -u
     printf '```\n'
     if [[ $package != wlserver ]]; then echo; fi
 done

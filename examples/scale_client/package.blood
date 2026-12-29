@@ -1,0 +1,5 @@
+Package {
+    name: "scale_client"
+    entry: "scale_client.main"
+    deps: [Dep { name: "wlwindow", allow_ffi: true }, Dep { name: "wlnative", allow_ffi: true }]
+}

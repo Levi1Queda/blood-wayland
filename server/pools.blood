@@ -6,6 +6,7 @@ priv struct Pool {
     resource: Resource
     file: Descriptor
     size: i32
+    addr: u64 = 0
     buffers: u64 = 0
     retired: bool = false
 }
@@ -27,6 +28,10 @@ priv fn release_shm(mut s: Server, r: Resource) needs { Native } fails { Error }
     }
     if pool.retired && pool.buffers == 0 {
         let _ = s.pools.remove(key)
+        if pool.addr != 0 {
+            let _ = Native.munmap(pool.addr,pool.size.to_u64())
+            s.mapped_bytes -= pool.size.to_u64()
+        }
         s.close_fd(pool.file)?
     } else {
         s.pools.insert(key,move pool)
@@ -55,7 +60,7 @@ pub fn Server.track_shm(mut s: Server, event: Event) needs { Native } fails { Er
     if pool.retired || pool.resource != target { fail .Closed }
     match request {
         .Resize { arg_size } => {
-            if arg_size <= pool.size { fail .Argument }
+            if pool.addr != 0 || arg_size <= pool.size { fail .Argument }
             pool.size = arg_size
         }
         .CreateBuffer { arg_id, arg_offset, arg_width, arg_height, arg_stride, arg_format } => {
@@ -78,4 +83,30 @@ pub fn Server.shm_layout(s: Server, buffer: Resource) -> ShmBuffer fails { Error
     let .Some(row) = s.buffers.get_view(buffer.serial) else { fail .Closed }
     if row.resource != buffer { fail .Closed }
     row.layout
+}
+
+/// Opt in for one trusted, fixed-size memfd pool. Refuse mutable extents,
+/// undersized files and mappings above a 256 MiB aggregate budget. Ordinary
+/// pools continue using pread. No mapped address escapes the server.
+pub fn Server.map_sealed_pool(mut s: Server, buffer: Resource) -> bool needs { Native } fails { Error } {
+    if s.failed || buffer.client.owner != s.opened { fail .Closed }
+    let .Some(row) = s.buffers.get_view(buffer.serial) else { fail .Closed }
+    if row.resource != buffer { fail .Closed }
+    let key = row.pool
+    let .Some(pool) = s.pools.lookup(key) else { fail .Closed }
+    if pool.addr != 0 { return true }
+    let n = pool.size.to_u64()
+    if s.mapped_bytes+n > 268435456 { return false }
+    let fd = file_number(s,pool.file)?
+    let seals = Native.fcntl(fd,1034,0) // F_GET_SEALS
+    if seals < 0 || (seals & 6) != 6 { return false } // F_SEAL_SHRINK and F_SEAL_GROW
+    let last: [u8; 1] = [0]
+    if s.read_at(pool.file,n-1,mut last)? != 1 { return false }
+    let addr = Native.mmap(0,n,1,1,fd,0) // PROT_READ, MAP_SHARED
+    if addr == 18446744073709551615 { return false }
+    if addr == 0 { let _ = Native.munmap(addr,n); return false }
+    pool.addr = addr
+    s.mapped_bytes += n
+    s.pools.insert(key,move pool)
+    true
 }

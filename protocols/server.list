@@ -4,3 +4,7 @@ staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
 staging/xdg-dialog/xdg-dialog-v1.xml
 staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml
 unstable/pointer-gestures/pointer-gestures-unstable-v1.xml
+unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
+staging/ext-data-control/ext-data-control-v1.xml
+stable/viewporter/viewporter.xml
+staging/fractional-scale/fractional-scale-v1.xml

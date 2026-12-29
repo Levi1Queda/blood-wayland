@@ -1,6 +1,14 @@
 namespace wlcompositor
 
 priv fn dimensions(image: Image, state: State) -> Rect {
+    if image.width == 0 { return Rect {} }
+    if !state.view.destination.empty() { return state.view.destination }
+    let src = state.view.source
+    if !src.empty() { return Rect { width: src.width/256, height: src.height/256 } }
+    unscaled(image,state)
+}
+
+priv fn unscaled(image: Image, state: State) -> Rect {
     let w = image.width/state.scale
     let h = image.height/state.scale
     if state.transform%2 == 1 { return Rect { width: h, height: w } }
@@ -51,7 +59,7 @@ pub fn Desktop.scene(d: Desktop) -> Vec<Node> {
         for id in d.z {
             let .Ok(i) = try index_of(d,id) else { continue }
             let s = d.surfaces[i]
-            if s.role == .Toplevel && level == 2 && s.workspace == d.active {
+            if s.role == .Toplevel && !s.minimized && level == 2 && s.workspace == d.active {
                 add_tree(d,i,id,s.layout.x-s.state.geometry.x,s.layout.y-s.state.geometry.y,mut nodes)
             } else if s.role == .Layer {
                 let l = s.state.layer
@@ -65,7 +73,7 @@ pub fn Desktop.scene(d: Desktop) -> Vec<Node> {
 }
 
 pub fn Desktop.hit(d: Desktop, x: i32, y: i32) -> Option<Node> {
-    if !bounds(d.config).contains(x,y) { return .None }
+    if !d.monitors.any({ m => extent(m.head).contains(x,y) }) { return .None }
     let nodes = d.scene()
     for n in 0..nodes.len() {
         let node = nodes[nodes.len()-n-1]
@@ -93,10 +101,23 @@ priv fn changes(d: Desktop, nodes: Vec<Node>) -> Rect {
     dirty
 }
 
-pub fn Desktop.damage(d: Desktop) -> Rect { changes(d,d.scene()) }
+pub fn Desktop.damage(d: Desktop) -> Rect {
+    if !d.monitors[0].head.powered { return Rect {} }
+    changes(d,d.scene())
+}
 
 pub fn Desktop.needs_frame(d: Desktop) -> bool {
+    if !d.monitors.any({ m => m.head.enabled && m.head.powered }) { return false }
     !d.damage().empty() || d.surfaces.any({ s => !s.frames.is_empty() })
 }
 
-pub fn Desktop.invalidate(mut d: Desktop) { d.dirty = bounds(d.config) }
+pub fn Desktop.invalidate(mut d: Desktop) {
+    d.dirty = bounds(d.config)
+    for m in mut d.monitors { m.repaint = true }
+}
+
+/// True for an applied frame callback, excluding uncommitted and cached
+/// requests. A repaint caused solely by moving a window has no new callback.
+pub fn Desktop.frame_pending(d: Desktop, id: wlserver.Resource) -> bool fails { wlserver.Error } {
+    !d.surfaces[index_of(d,id)?].frames.is_empty()
+}

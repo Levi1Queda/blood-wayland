@@ -90,6 +90,7 @@ run_scanner() {
 for section in "${sections[@]}"; do
     case $section in
         echo) run_echo ;;
+        soak) STRESS_SECONDS=${STRESS_SECONDS:-7200} STRESS_CLIENTS=${STRESS_CLIENTS:-4} "${prefix[@]}" ./tests/compare.sh --stress ;;
         stress) "${prefix[@]}" ./tests/compare.sh --stress ;;
         scale|alloc|shm) run_local "$section" ;;
         scanner) run_scanner ;;

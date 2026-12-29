@@ -48,3 +48,23 @@ test "rotated and mirrored scaled buffer samples" {
         }
     }
 }
+
+test "fractional viewport maps centers after transform, validates crops and handles null" {
+    let image = Image { width: 4, height: 6 }
+    let state = State { transform: 1, scale: 2, view: Viewport {
+        source: Rect { x: 128, width: 640, height: 512 }, destination: Rect { width: 5, height: 3 }
+    } }
+    validate_view(image,state)?
+    let area = dimensions(image,state)
+    assert area.width == 5 && area.height == 3 && dimensions(Image {},state).empty()
+    assert view_sample(image,state,area,0,0) == sample(image,1,1,1,0)
+    assert view_sample(image,state,area,4,2) == sample(image,1,1,5,3)
+    state.view.source.x += 1
+    assert (try validate_view(image,state)) is .Err(.Protocol)
+    state.view.source.x = 0
+    state.view.destination = Rect {}
+    assert (try validate_view(image,state)) is .Err(.Protocol)
+    state.view.source.width = 256
+    validate_view(image,state)?
+    assert dimensions(image,state) == Rect { width: 1, height: 2 }
+}

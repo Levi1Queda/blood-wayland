@@ -14,7 +14,7 @@ for arg in "$@"; do
     case $arg in
         --current)
             current=1
-            revision=8cb28ae2479d22597f7a5affc6ea8beaed7bc5a2
+            revision=aa7d38f68448aaf0fcc33115183c6bf0edb7e929
             extra=(compositor_{outputs,seat_ext,security,surface_ext,toplevels,workspaces}.blood
                    protocols_ext_types.blood world_types.blood)
             ;;
@@ -37,6 +37,15 @@ if [[ $peer == --fetch ]]; then
     git init -q --object-format=sha1 "$peer"
     git -C "$peer" fetch -q --no-tags --depth=1 https://github.com/ribelo/bwl.git "$revision"
 fi
+land=
+port=
+if [[ -n ${MATRIX_PEERS:-} ]]; then
+    (( bench )) || usage
+    land=$(realpath -e "$MATRIX_PEERS/land")
+    port=$(realpath -e "$MATRIX_PEERS/port")
+    unset BLOOD_RT_SCRUB
+    . tests/bench/peers.sh
+fi
 mkdir "$tmp/bwl"
 # Use the upstream transport and runtime verbatim. Omit its XML tool and
 # test suite, which have additional package dependencies.
@@ -51,6 +60,10 @@ git -C "$peer" archive "$revision" LICENSE package.blood c proto \
         cp "$root/tests/interop/$role.blood" main.blood
         blood build bwl.main --release -o "$tmp/bwl-$role"
     done
+    if (( current )); then
+        cp "$root/tests/interop/scale.blood" main.blood
+        blood build bwl.main --release -o "$tmp/bwl-scale"
+    fi
     if (( bench )); then
         cp "$root/tests/bwl-peer/echo.blood" main.blood
         blood build bwl.main --release -o "$tmp/bwl-echo"
@@ -97,6 +110,12 @@ timeout -k 2 15 tests/blood-pair.sh "$tmp/server" "$tmp/bwl-client" | tee "$tmp/
 grep -qx 'bwl: frame and close verified' "$tmp/reverse"
 grep -qx 'Blood compositor: 640x360, SHM pixels and close verified' "$tmp/reverse"
 
+if (( current )); then
+    BWL_SCALE_CLIENT="$tmp/bwl-scale" examples/headless-scale.sh --release
+fi
+if [[ -n ${ABI_PORT:-} ]]; then
+    tests/bench/abi.sh "$tmp" "$(realpath -e "$ABI_PORT")"
+fi
 if (( bench )); then
     for role in client server; do
         wayland-scanner -s "$role-header" < tests/echo.xml >"$tmp/echo-$role.h"
@@ -117,11 +136,18 @@ if (( bench )); then
     labels=(C SDK Native bwl)
     clients=(C ./echo-client ./native-echo ./bwl-echo)
     servers=(C ./echo-server ./native-echo ./bwl-echo)
+    if [[ -n $land ]]; then
+        labels+=(Bloodland Port)
+        clients+=(./land/echo ./port/echo)
+        servers+=(./land/echo ./port/echo)
+    fi
+    n=${#labels[@]}
+    pairs=$((n*n))
     for ((round=1; round<=rounds; round++)); do
-        for ((offset=0; offset<16; offset++)); do
-            pair=$(( (round-1+offset)%16 ))
-            client=$((pair%4))
-            server=$((pair/4))
+        for ((offset=0; offset<pairs; offset++)); do
+            pair=$(( ((round-1)*(n-1)+offset)%pairs ))
+            client=$((pair%n))
+            server=$((pair/n))
             for batch in 1 32; do
                 measure "${clients[client]}" "${servers[server]}" "${labels[client]}" "${labels[server]}"
             done

@@ -28,6 +28,7 @@ priv struct Image {
 }
 
 priv struct State {
+    view: Viewport = Viewport {}
     scale: i32 = 1
     transform: u32 = 0
     input: Option<Vec<Patch>> = .None
@@ -63,11 +64,15 @@ priv struct Cache {
 }
 
 priv struct Surface {
+    revision: u64 = 0
+    viewport: Option<wlserver.Resource> = .None
+    fractional: Option<wlserver.Resource> = .None
     id: wlserver.Resource
     role: Role = .None
     xdg: Option<wlserver.Resource> = .None
     object: Option<wlserver.Resource> = .None
     parent: Option<wlserver.Resource> = .None
+    imported: Option<wlserver.Resource> = .None
     title: str = ""
     tag: str = ""
     description: str = ""
@@ -100,7 +105,7 @@ priv struct Surface {
     image: Image = Image {}
     frames: Vec<wlserver.Resource> = []
     damage: Rect = Rect {}
-    entered: bool = false
+    minimized: bool = false
 }
 
 priv struct Area { id: wlserver.Resource, parts: Vec<Patch> = [] }
@@ -108,6 +113,7 @@ priv struct Rule { id: wlserver.Resource, value: Position = Position {} }
 @derive(Copy) priv struct Peer { id: wlserver.Client, resources: u64 = 0 }
 
 pub struct Desktop {
+    priv batch: wlserver.Batch = wlserver.Batch.new()
     priv config: Output
     priv policy: Policy
     priv limits: Limits
@@ -115,7 +121,11 @@ pub struct Desktop {
     priv surfaces: Vec<Surface> = []
     priv regions: Vec<Area> = []
     priv positions: Vec<Rule> = []
-    priv outputs: Vec<wlserver.Resource> = []
+    priv outputs: Vec<Binding> = []
+    priv monitors: Vec<Monitor>
+    priv powers: Vec<Power> = []
+    priv next_head: u32 = 1
+    priv settings: Settings = Settings {}
     priv pointers: Vec<wlserver.Resource> = []
     priv subscriptions: Vec<Subscription> = []
     priv keyboards: Vec<wlserver.Resource> = []
@@ -123,11 +133,15 @@ pub struct Desktop {
     priv active: u32 = 0
     priv managers: Vec<Manager> = []
     priv lists: Vec<Watcher> = []
+    priv exports: Vec<Export> = []
+    priv imports: Vec<Import> = []
     priv handles: Vec<Foreign> = []
     priv generation: u64 = 0
     priv switched: bool = false
     priv pointer: Option<wlserver.Resource> = .None
     priv keyboard: Option<wlserver.Resource> = .None
+    priv grab: Option<Grab> = .None
+    priv press: Option<u32> = .None
     priv buttons: Vec<u32> = []
     priv clip: Clipboard = Clipboard {}
     priv keys: Vec<u32> = []
@@ -141,6 +155,11 @@ pub struct Desktop {
 
 pub fn Desktop.open(mut host: wlserver.Server, output: Output, policy: Policy, limits: Limits = Limits {}) -> Desktop needs { wlserver.Native } fails { wlserver.Error } {
     if !output_valid(output) || limits.surfaces > 128 || limits.clients > 128 || limits.resources > 4096 { fail .Argument }
+    if policy.scale_120 != 0 {
+        if policy.scale_120 < 120 || policy.scale_120 > 960 { fail .Argument }
+        let _ = host.publish(wlserver.wp_viewporter_interface(),1)?
+        let _ = host.publish(wlserver.wp_fractional_scale_manager_v1_interface(),1)?
+    }
     let _ = host.publish(wlserver.wl_compositor_interface(),4)?
     let _ = host.publish(wlserver.wl_subcompositor_interface(),1)?
     let _ = host.publish(wlserver.wl_shm_interface(),1)?
@@ -148,13 +167,13 @@ pub fn Desktop.open(mut host: wlserver.Server, output: Output, policy: Policy, l
     let _ = host.publish(wlserver.zwlr_layer_shell_v1_interface(),4)?
     let _ = host.publish(wlserver.wl_seat_interface(),5)?
     if policy.gestures { let _ = host.publish(wlserver.zwp_pointer_gestures_v1_interface(),3)? }
-    let _ = host.publish(wlserver.wl_output_interface(),3)?
+    let primary = host.publish(wlserver.wl_output_interface(),3)?
     if policy.workspaces { let _ = host.publish(wlserver.ext_workspace_manager_v1_interface(),1)? }
     if policy.foreign_toplevels { let _ = host.publish(wlserver.ext_foreign_toplevel_list_v1_interface(),1)? }
     if policy.dialogs { let _ = host.publish(wlserver.xdg_wm_dialog_v1_interface(),1)? }
     if policy.tags { let _ = host.publish(wlserver.xdg_toplevel_tag_manager_v1_interface(),1)? }
     if policy.clipboard { let _ = host.publish(wlserver.wl_data_device_manager_interface(),1)? }
-    Desktop { config: output, policy, limits, dirty: bounds(output) }
+    Desktop { monitors: [Monitor { head: Head { number: 0, mode: output }, global: primary }], config: output, policy, limits, dirty: bounds(output) }
 }
 
 pub fn Desktop.output(d: Desktop) -> Output { d.config }
@@ -192,8 +211,19 @@ pub fn Desktop.place(mut d: Desktop, id: wlserver.Resource, x: i32, y: i32) fail
 
 pub fn Desktop.raise(mut d: Desktop, id: wlserver.Resource) fails { wlserver.Error } {
     if !d.z.contains(id) { fail .Argument }
-    d.z.retain { r => r != id }
-    d.z.push(id)
+    // Parent links are acyclic. Keep each family in parent-first order
+    // on link and raise, preserving relative order among siblings.
+    let family: Vec<wlserver.Resource> = [id]
+    for other in d.z {
+        if other == id { continue }
+        let .Ok(i) = try index_of(d,other) else { continue }
+        let s = d.surfaces[i]
+        if s.role == .Toplevel && s.parent is .Some(p) && family.contains(p) {
+            family.push(other)
+        }
+    }
+    d.z.retain { r => !family.contains(r) }
+    d.z.append_move(move family)
 }
 
 pub fn Desktop.switch_to(mut d: Desktop, workspace: u32) {

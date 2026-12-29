@@ -1,6 +1,8 @@
 """Offline documentation, sample and generated site checks."""
 from html.parser import HTMLParser
+import csv
 import json
+from statistics import median
 from pathlib import Path
 import re
 import subprocess
@@ -36,10 +38,41 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, root / "scripts/build-site.py", site], check=True)
     pages = list(site.rglob("*.html"))
     for source in pages:
+        html = source.read_text()
+        for metadata in re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.S):
+            json.loads(metadata)
         parser = Page()
         parser.source = source
         parser.feed(source.read_text())
         parser.close()
+    comparison = (site / "wayland-libraries/index.html").read_text()
+    version = re.search(r'version: "([0-9.]+)"', (root / "scan/package.blood").read_text())[1]
+    assert f'"softwareVersion": "{version}"' in (site / 'index.html').read_text()
+    assert f'--branch v{version} ' in comparison
+    assert 'examples/headless-scale.sh' in comparison and 'read_ready(' in comparison and 'write_ready(' in comparison
+    log = (root / "docs/perf" / version / "windows.log").read_text()
+    sizes = re.findall(r"^buffer (\d+x\d+)$", log, re.M)
+    assert len(sizes) == 10 and log.count("five frames verified before and after composition") == 2
+    for scale, frame in ((125, 0), (150, 2), (100, 4)):
+        panel = comparison.split(f'class="scale-view at{scale}">', 1)[1].split("<p>", 1)[0]
+        expected = [sizes[i].replace("x", " × ") for i in (frame, frame + 5)]
+        assert re.findall(r"<span>(.*?)</span>", panel) == expected
+        assert f'id="s{scale}"' in comparison and f'for="s{scale}"' in comparison
+    with (root / "docs/perf" / version / "echo.tsv").open() as data:
+        rows = list(csv.DictReader(data, delimiter="\t"))
+    # The 0.1.5 report must work independently of any legacy TSV files.
+    report = subprocess.check_output([sys.executable, root / "benchmarks/report.py",
+                                      root / "docs/perf" / version], text=True)
+    assert "32 Native " in report and "owned allocation range" in report
+    peers = {r["client"] for r in rows}
+    assert len(rows) == 648 and len(peers) == 6
+    for peer in peers:
+        for batch in ("1", "32"):
+            values = [int(r["echo_ns_8192"]) / 8192000 for r in rows
+                      if r["client"] == r["server"] == peer and r["batch"] == batch]
+            assert len(values) == 9
+            row = re.search(fr'<tr data-peer="{peer}">(.*?)</tr>', comparison)[1]
+            assert re.findall(r"<td>(.*?)</td>", row)[int(batch == "32")] == f"{median(values):.3f}"
     sitemap = etree.parse(site / "sitemap.xml")
     assert len(sitemap.findall("{*}url")) == len(pages)
     assert json.loads((root / "context7.json").read_text())["projectTitle"] == "blood-wayland"

@@ -1,0 +1,18 @@
+scale 150/120  321x181 -> 401x226
+scale 150/120  321x181 -> 401x226
+scale 180/120  321x181 -> 482x272
+scale 180/120  321x181 -> 482x272
+scale 120/120  640x360 -> 640x360
+buffer 401x226
+buffer 401x226
+buffer 482x272
+buffer 482x272
+buffer 640x360
+five frames verified before and after composition
+bwl WaylandWindow on the same compositor
+buffer 321x181
+buffer 321x181
+buffer 321x181
+buffer 321x181
+buffer 640x360
+five frames verified before and after composition

@@ -113,3 +113,104 @@ The [native echo adapter](../tests/native-bench/main.blood) exercises this
 pattern against three independent peers. The [regression fixture](../tests/native/packed_tests.blood)
 checks invalid UTF-8, a failed typed send, Unicode batches, teardown,
 fallback and stale handles. See [measurements](PERFORMANCE.md).
+
+## Cancelled frame callbacks
+
+A server that has processed a surface destructor can retire an outstanding
+frame callback with `cancel_frame(callback)?`. Flush the resulting delete_id
+before the peer recycles the ID. The client accepts this implicit retirement
+only for a frame belonging to the destroyed surface generation. A sync
+callback still requires done. The independent window test covers both
+normal completion and cancellation with the last buffer still held.
+
+## Drive reads and writes separately
+
+Watch the borrowed `poll_fd()` with the application's reactor. On
+readability, `read_ready(4096)?` takes at most 4 KiB into the receive
+queue. It never flushes a queued request. On writability,
+`write_ready(1024)?` sends at most 1 KiB and never reads. Both methods
+work on the client and server. Each performs at most one nonblocking
+socket operation, capped at 16 KiB even for a larger budget. A zero
+budget is a no-op. A zero result also covers interruption, backpressure
+or an empty transmit queue. End of stream is an error.
+
+```blood
+if readable { let _ = conn.read_ready(4096)? }
+if writable { let _ = conn.write_ready(1024)? }
+```
+
+Check `buffered_bytes()` and `buffered_fds()` for unread input and
+`pending_bytes()` and `pending_fds()` for unsent output. A byte count
+can represent a partial message. The first successful write transfers
+the queued descriptors. Their count can fall to zero while unsent bytes
+remain. A received descriptor stays buffered until its complete message
+is decoded. Use `dispatch_pending()` or `pending_into` to drain frames
+before sleeping. If decoding needs space to acknowledge a destructor,
+drain output and retry. Watch writable readiness only while
+`wants_write()`. With edge-triggered polling reschedule work yourself
+after hitting a budget, or keep draining until no progress is possible.
+
+The [reactor test](../tests/native/reactor_tests.blood) checks a byte at
+a time, every split of a 24-byte message, text ownership across reads and
+an FD sent with the first byte. `tests/native.sh --release` runs it
+without an active desktop.
+
+## Experimental native window
+
+Use `SDK_NATIVE_WINDOW=only scripts/sdk.sh --client-only ./app scale_client`
+to build just the native window packages and the sample client. Build it
+inside `app` with `blood build scale_client.main --release -o ./client`.
+This variant omits wlgen, wlinput and the default App. Both native
+executables in the standalone example and integration tests are checked
+with ldd. Header installation and XML discovery are separate from runtime
+linkage.
+
+To expose both window APIs together set `SDK_NATIVE_WINDOW=1` when
+calling `scripts/sdk.sh`. This adds the
+existing wlnative package to wlwindow and includes the
+[NativeWindow implementation](../window/native/window.blood).
+Give the application direct dependencies on wlwindow and wlnative with
+`allow_ffi: true`. Use `provide { wlnative.Native }`. The default App
+and its connection remain unchanged.
+
+```blood
+let win = wlwindow.NativeWindow.open(path,"Demo",wlwindow.Size { width: 640, height: 360 })?
+defer win.close()
+while !win.closed() {
+    win.poll(1000)?
+    if !win.ready() { continue }
+    let size = win.size()
+    let pixels = Vec.zeroed_u8((size.width*size.height*4).to_u64())
+    let _ = win.present(pixels)?
+}
+```
+
+Use an absolute Unix socket path, or pass a fresh client connection to
+`from_connection`. Poll processes one event at a time. The window handles
+ping, configure, acknowledgement, frame callbacks, up to three pending
+buffer releases and XDG close. A server-requested close or a call to
+`request_close()` detaches the surface. Keep polling until `closed()`
+to drain releases. A caller can always tear down with `close`.
+The client retains up to three XRGB8888 buffers. It reuses a matching
+memfd only after release. A new size retires unused storage and leaves
+busy buffers alone. The lower-level `update_snapshot` accepts only a
+same-length image and a live descriptor created by `snapshot`. The caller
+is responsible for waiting for release before writing.
+
+When the server offers both viewporter and fractional-scale-v1, use
+`logical_size()` for layout, `scale_120()` for the preferred scale in
+120ths and `size()` for the pixel dimensions required by `present`.
+Dimensions round to the nearest pixel, ties upward. The limit is 8192
+per side. The default scale is 120. Run
+[`./examples/headless-scale.sh`](../examples/headless-scale.sh) to test
+a scale transition and a resize without a current display or GPU.
+This single-toplevel experiment has no input, popups or clipboard support. The [independent C peer](../tests/native.sh) checks
+two frame sizes and a delayed release. The same test executable uses
+`NativeWindow.open` and client-initiated shutdown on a private Cage output
+with `NATIVE_CAGE=1 tests/native.sh --dev`.
+
+The transport now sends from the byte queue directly when it has no
+outgoing descriptors. `refill_blocking()` is reserved for a trusted
+blocking socket under an external timeout. It may wait indefinitely.
+Use `refill(ms)` for general applications. Descriptor handling, schema
+checks and ownership rules apply in both paths.

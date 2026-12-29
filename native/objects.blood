@@ -15,6 +15,9 @@ priv struct Objects {
     types: Protocol
     recent: Option<Object> = .None
     live: Map<u32,Object> = Map.new()
+    // A surface may lose its outstanding frame callbacks without done.
+    // Track full parent generations so a recycled surface ID cannot match.
+    frame_parents: Map<u32,Object> = Map.new()
     pending: Set<u32> = Set.new()
     globals: Vec<Announcement> = []
     // For server-side checks, track the last byte of each queued delete_id.
@@ -122,7 +125,11 @@ priv fn child(state: Objects, parent: Object, field: Field, id: u32, args: [Valu
     Object { id, schema, version, owner: parent.owner, generation: state.generation }
 }
 
-priv fn register(mut state: Objects, obj: Object, outgoing: bool) {
+priv fn register(mut state: Objects, obj: Object, outgoing: bool, parent: Object, opcode: u32) {
+    if opcode == wl_surface_request_frame_opcode && state.types.schemas[parent.schema].name == "wl_surface"
+        && state.types.schemas[obj.schema].name == "wl_callback" {
+        state.frame_parents.insert(obj.id,parent)
+    }
     if obj.id == state.next_client { state.next_client += 1 }
     else if obj.id == state.next_server { state.next_server += 1 }
     else if outgoing { let _ = state.reusable.pop() ?? 0u32 }
@@ -133,6 +140,7 @@ priv fn register(mut state: Objects, obj: Object, outgoing: bool) {
 
 priv fn retire(mut state: Objects, target: Object, mut tx: std.bytes.Bytes, incoming: bool) {
     if state.recent == .Some(target) { state.recent = .None }
+    if !state.frame_parents.is_empty() { let _ = state.frame_parents.remove(target.id) }
     if target.id < SERVER_ID_START && state.role is .Client {
         // Events already in flight can refer to a locally destroyed object
         // until delete_id. An incoming terminal event ends even that grace.
@@ -160,7 +168,14 @@ priv fn core_event(mut state: Objects, target: Object, opcode: u32, args: [Value
         if opcode == wl_display_event_error_opcode { return true }
         if state.role is .Server { fail .Argument }
         let .Uint(id) = args[0] else { fail .Argument }
-        if !state.pending.contains(id) { fail .Argument }
+        if !state.pending.contains(id) {
+            // Only acknowledge an implicit cancellation after the associated
+            // wl_surface has been destroyed. A sync callback still needs done.
+            let .Some(parent) = state.frame_parents.lookup(id) else { fail .Argument }
+            if (try checked(state,parent)).is_ok() { fail .Argument }
+            let _ = state.frame_parents.remove(id)
+            if state.recent is .Some(obj) && obj.id == id { state.recent = .None }
+        }
         let _ = state.pending.remove(id)
         let _ = state.live.remove(id)
         state.reusable.push(id)
@@ -185,4 +200,16 @@ priv fn core_event(mut state: Objects, target: Object, opcode: u32, args: [Value
         }
     }
     false
+}
+
+/// Retire a frame callback after its surface has gone away, without sending
+/// done. As with normal retirement, flush the queued delete_id before reuse.
+pub fn Connection.cancel_frame(mut c: Connection, callback: Object) fails { Error } {
+    if c.failed || c.terminal { fail .Closed }
+    if c.state.role != .Server { fail .Argument }
+    checked(c.state,callback)?
+    let .Some(parent) = c.state.frame_parents.lookup(callback.id) else { fail .Argument }
+    if (try checked(c.state,parent)).is_ok() { fail .Argument }
+    if c.tx.len()+12 > QUEUE_BYTES { fail .WouldBlock }
+    retire(mut c.state,callback,mut c.tx,false)
 }

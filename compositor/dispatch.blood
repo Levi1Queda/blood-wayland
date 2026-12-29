@@ -1,10 +1,11 @@
 namespace wlcompositor
 
-priv fn output_events(mut host: wlserver.Server, id: wlserver.Resource, o: Output) needs { wlserver.Native } fails { wlserver.Error } {
+priv fn output_events(mut host: wlserver.Server, id: wlserver.Resource, head: Head) needs { wlserver.Native } fails { wlserver.Error } {
     if !host.alive(id) { return }
+    let o = head.mode
     let w = if o.transform%2 == 0 { o.width } else { o.height }
     let h = if o.transform%2 == 0 { o.height } else { o.width }
-    wlserver.wl_output_event_geometry_send(mut host,id,0,0,0,0,.Entry_unknown,"Blood","Virtual",wlserver.wl_output_enum_transform_from_wire(o.transform))?
+    wlserver.wl_output_event_geometry_send(mut host,id,head.x,head.y,0,0,.Entry_unknown,"Blood","Virtual",wlserver.wl_output_enum_transform_from_wire(o.transform))?
     wlserver.wl_output_event_mode_send(mut host,id,.Entry_current,w*o.scale,h*o.scale,60000)?
     if id.version >= 2 {
         wlserver.wl_output_event_scale_send(mut host,id,o.scale)?
@@ -16,8 +17,8 @@ pub fn Desktop.resize(mut d: Desktop, mut host: wlserver.Server, output: Output)
     if !output_valid(output) { fail .Argument }
     if d.config == output { return }
     d.config = output
-    d.invalidate()
-    for id in d.outputs { output_events(mut host,id,output)? }
+    d.monitors[0].head.mode = output
+    outputs_changed(mut d,mut host)?
     for i in 0..d.surfaces.len() {
         if d.surfaces[i].initial && (d.surfaces[i].role == .Layer || d.surfaces[i].fullscreen || d.surfaces[i].maximized) {
             if (try configure(mut d,mut host,i)) is .Err(reason) {
@@ -29,10 +30,11 @@ pub fn Desktop.resize(mut d: Desktop, mut host: wlserver.Server, output: Output)
     }
 }
 
-priv fn bound(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+priv fn bound(mut d: Desktop, mut host: wlserver.Server, global: wlserver.Global, id: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
     if !host.alive(id) { return }
     match host.interface_name(id)? {
         "ext_workspace_manager_v1" => bind_manager(mut d,mut host,id)?
+        "zwlr_foreign_toplevel_manager_v1" => d.lists.push(Watcher { id, management: true })
         "ext_foreign_toplevel_list_v1" => d.lists.push(Watcher { id })
         "wl_output" => {
             for m in d.managers {
@@ -41,14 +43,15 @@ priv fn bound(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource) 
                     wlserver.ext_workspace_manager_v1_event_done_send(mut host,m.id)?
                 }
             }
-            output_events(mut host,id,d.config)?
-            d.outputs.push(id)
-            for s in d.surfaces {
-                if s.entered && id.client == s.id.client && host.alive(s.id) {
-                    wlserver.wl_surface_event_enter_send(mut host,s.id,id)?
+            for m in d.monitors {
+                if m.global == global {
+                    output_events(mut host,id,m.head)?
+                    d.outputs.push(Binding { id, number: m.head.number })
+                    break
                 }
             }
         }
+        "zwlr_output_manager_v1" => bind_settings(mut d,mut host,id)?
         "wl_shm" => {
             wlserver.wl_shm_event_format_send(mut host,id,.Entry_argb8888)?
             wlserver.wl_shm_event_format_send(mut host,id,.Entry_xrgb8888)?
@@ -72,13 +75,20 @@ priv fn released(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resourc
     for m in mut d.managers { m.spaces.retain { w => w.id != id } }
     d.regions.retain { r => r.id != id }
     d.positions.retain { r => r.id != id }
-    d.outputs.retain { r => r != id }
+    d.outputs.retain { b => b.id != id }
+    d.powers.retain { p => p.id != id }
+    drop_settings(mut d,mut host,id)?
     d.keyboards.retain { r => r != id }
     d.subscriptions.retain { s => s.id != id && s.pointer != id }
     d.pointers.retain { r => r != id }
     d.z.retain { r => r != id }
     let unlink = id
     for s in mut d.surfaces {
+        if s.viewport == .Some(id) {
+            s.viewport = .None
+            s.pending.state.view = Viewport {}
+        }
+        if s.fractional == .Some(id) { s.fractional = .None }
         if s.id == id {
             for frame in s.frames { if host.alive(frame) { host.destroy(frame)? } }
             for frame in s.pending.frames { if host.alive(frame) { host.destroy(frame)? } }
@@ -140,6 +150,10 @@ priv fn creates(name: str, op: u32) -> bool {
         "xdg_wm_dialog_v1" => op == wlserver.xdg_wm_dialog_v1_request_get_xdg_dialog_opcode
         "wl_compositor" | "wl_data_device_manager" => op <= 1
         "wl_shm" | "wl_shm_pool" | "zwlr_layer_shell_v1" => op == 0
+        "zwlr_output_power_manager_v1" | "zwlr_output_manager_v1" | "zwlr_output_configuration_v1" => op == 0
+        "wp_viewporter" | "wp_fractional_scale_manager_v1" => op == 1
+        "zxdg_exporter_v2" | "zxdg_importer_v2" => op == 1
+        "ext_data_control_manager_v1" => op <= 1
         "wl_surface" => op == wlserver.wl_surface_request_frame_opcode
         "wl_seat" => op <= 2
         "wl_subcompositor" => op == wlserver.wl_subcompositor_request_get_subsurface_opcode
@@ -151,6 +165,12 @@ priv fn creates(name: str, op: u32) -> bool {
 priv fn request(mut d: Desktop, mut host: wlserver.Server, id: wlserver.Resource, op: u32, e: wlserver.Event) needs { wlserver.Native } fails { wlserver.Error } {
     let name = host.interface_name(id)?
     if creates(name,op) { charge(mut d,id.client)? }
+    if name.starts_with("wp_viewport") || name.starts_with("wp_fractional_scale_") { viewport_request(mut d,mut host,id,e)?; return }
+    if name.starts_with("ext_data_control_") { control_request(mut d,mut host,id,e)?; return }
+    if name.starts_with("zxdg_") { sharing_request(mut d,mut host,id,e)?; return }
+    if name.starts_with("zwlr_foreign_") { task_request(mut d,mut host,id,e)?; return }
+    if name.starts_with("zwlr_output_power_") { power_request(mut d,mut host,id,e)?; return }
+    if name.starts_with("zwlr_output_") { settings_request(mut d,mut host,id,e)?; return }
     if name == "zwp_pointer_gestures_v1" { subscribe(mut d,host,e)?; return }
     if name.starts_with("ext_") || name == "xdg_toplevel_tag_manager_v1" || name == "xdg_wm_dialog_v1" || name == "xdg_dialog_v1" {
         desktop_request(mut d,mut host,id,e)?
@@ -202,8 +222,8 @@ pub fn Desktop.handle(mut d: Desktop, mut host: wlserver.Server, e: wlserver.Eve
             else { d.clients.push(Peer { id: client }) }
         }
         .Disconnected(client) => d.clients.retain { p => p.id != client }
-        .Bound { resource, .. } => {
-            if (try charge(mut d,resource.client)).is_err() || (try bound(mut d,mut host,resource)).is_err() {
+        .Bound { resource, global } => {
+            if (try charge(mut d,resource.client)).is_err() || (try bound(mut d,mut host,global,resource)).is_err() {
                 reject(mut d,mut host,resource.client)
             }
         }
@@ -211,7 +231,8 @@ pub fn Desktop.handle(mut d: Desktop, mut host: wlserver.Server, e: wlserver.Eve
             if d.clients.any({ p => p.id == target.client }) && (try request(mut d,mut host,target,opcode,e)).is_err() {
                 reject(mut d,mut host,target.client)
             }
-            if opcode == wlserver.wl_data_offer_request_receive_opcode && host.interface_name(target)? == "wl_data_offer" {
+            if (opcode == wlserver.wl_data_offer_request_receive_opcode && host.interface_name(target)? == "wl_data_offer")
+                || (opcode == wlserver.ext_data_control_offer_v1_request_receive_opcode && host.interface_name(target)? == "ext_data_control_offer_v1") {
                 for arg in args { if arg is .Fd(fd) { host.close_fd(fd)? } }
             }
         }
@@ -222,37 +243,34 @@ pub fn Desktop.handle(mut d: Desktop, mut host: wlserver.Server, e: wlserver.Eve
 
 /// Reconcile output membership and seat focus after a batch or policy change.
 pub fn Desktop.refresh(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    sync_sharing(mut d,mut host)?
     sync_workspaces(mut d,mut host)?
-    sync_foreign(mut d,mut host)?
     let nodes = d.scene()
-    let screen = bounds(d.config)
-    for s in mut d.surfaces {
-        let visible = node_for(nodes,s.id) is .Some(node) && !clipped(node.area,screen).empty()
-        if visible == s.entered || !host.alive(s.id) { continue }
-        s.entered = visible
-        for id in d.outputs {
-            if id.client != s.id.client || !host.alive(id) { continue }
-            if visible { wlserver.wl_surface_event_enter_send(mut host,s.id,id)? }
-            else { wlserver.wl_surface_event_leave_send(mut host,s.id,id)? }
-        }
-    }
     track_focus(mut d,mut host,nodes)?
+    sync_foreign(mut d,mut host)?
+    membership(mut d,mut host,nodes)?
     host.flush()
 }
 
 pub fn Desktop.dispatch(mut d: Desktop, mut host: wlserver.Server, timeout_ms: u32) needs { wlserver.Native } fails { wlserver.Error } {
-    for e in host.dispatch(timeout_ms)? { d.handle(mut host,e)? }
+    let batch = std.mem.replace(mut d.batch,wlserver.Batch.new())
+    host.dispatch_into(timeout_ms,mut batch)?
+    for e in batch.events() { d.handle(mut host,e)? }
+    d.batch = move batch
     d.refresh(mut host)?
 }
 
 /// Complete callbacks only after the backend accepts this frame.
 pub fn Desktop.present(mut d: Desktop, mut host: wlserver.Server) needs { wlserver.Native } fails { wlserver.Error } {
+    if !d.monitors.any({ m => m.head.enabled && m.head.powered }) { return }
     let time = now_ms()
-    for s in mut d.surfaces {
-        for frame in s.frames {
-            if host.alive(frame) { wlserver.wl_callback_event_done_send(mut host,frame,time)? }
-        }
-        s.frames.clear()
-    }
+    for s in mut d.surfaces { complete_frames(mut s,mut host,time)? }
     host.flush()
+}
+
+priv fn complete_frames(mut s: Surface, mut host: wlserver.Server, time: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    for frame in s.frames {
+        if host.alive(frame) { wlserver.wl_callback_event_done_send(mut host,frame,time)? }
+    }
+    s.frames.clear()
 }

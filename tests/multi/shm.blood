@@ -73,6 +73,7 @@ priv fn managed_pools() needs { wlserver.Native, wlgen.Native } fails { wlserver
     for event in batch { host.track_shm(event)? }
     let moved = try host.close_fd(arg_fd)
     assert moved is .Err(.Closed)
+    assert !host.map_sealed_pool(a)?
     let layout = host.shm_layout(a)?
     let rgb = host.shm_layout(b)?
     assert rgb.bytes_per_pixel() == 2 && rgb.width() == 1 && rgb.height() == 2
@@ -158,6 +159,7 @@ priv fn swapchain() needs { wlserver.Native, wlgen.Native } fails { wlserver.Err
         }
     }
     assert buffers.len() == 2 && buffers[0] != buffers[1] && damage == 2 && commits == 2
+    assert host.map_sealed_pool(buffers[0])? && host.map_sealed_pool(buffers[1])?
     let first = host.shm_layout(buffers[0])?
     let second = host.shm_layout(buffers[1])?
     let bytes: [u8; 4] = [0; 4]
@@ -184,6 +186,26 @@ priv fn swapchain() needs { wlserver.Native, wlgen.Native } fails { wlserver.Err
     let next = c.create_shm_swapchain(shm_proxy,2,1,4,.Entry_rgb565,3)?
     let stale = try c.present_shm(chain,surface,[9u8,0,0,0])
     assert stale is .Err(.Closed)
+    // Three independent initial uploads, then reuse the oldest slot. Its
+    // two columns must include all intervening changes.
+    let image: [u8; 4] = [1,2,3,4]
+    let held: Vec<wlserver.Resource> = []
+    for n in 0..3u64 {
+        image[(n%2)*2] = (10+n).to_u8()
+        assert c.present_shm_damaged(next,surface,image,(n%2).to_i32(),0,1,1)?
+    }
+    assert c.flush()?
+    for event in host.dispatch(500)? {
+        host.track_shm(event)?
+        if wlserver.wl_surface_decode_request(host,event)? is .Some(.Attach { arg_buffer: .Some(b), .. }) { held.push(b) }
+    }
+    assert held.len() == 3
+    wlserver.wl_buffer_event_release_send(mut host,held[0])?
+    host.flush()
+    let _ = c.dispatch_queue(queue,500)?
+    assert c.present_shm_damaged(next,surface,[15u8,2,11,4],0,0,1,1)?
+    host.read_pixels(host.shm_layout(held[0])?,0,0,mut bytes)?
+    assert bytes[0] == 15 && bytes[2] == 11
     c.destroy_shm_swapchain(next)?
     assert c.flush()?
     for event in host.dispatch(500)? { host.track_shm(event)? }
@@ -210,4 +232,42 @@ priv fn bind_shm(mut host: wlserver.Server, mut c: wlgen.Connection) -> (wlgen.P
     host.flush()
     assert c.dispatch(500)?.len() == 2
     (shm_proxy,resource)
+}
+
+// Damage is relative to the last commit on the surface, even across chains.
+priv fn alternate_chains() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_shm_interface(),1)?
+    let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    let (shm_proxy,_) = bind_shm(mut host,mut c)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let a = c.create_shm_swapchain(shm_proxy,2,1,8,.Entry_xrgb8888)?
+    let b = c.create_shm_swapchain(shm_proxy,2,1,8,.Entry_xrgb8888)?
+    for n in 0..3u32 {
+        let image: [u8; 8] = [10,0,0,255,20,0,0,255]
+        if n > 0 { image[4] = 30 }
+        if n == 2 { image[0] = 11 }
+        if n == 0 { assert c.present_shm(a,surface,image)? }
+        else if n == 1 { assert c.present_shm_damaged(b,surface,image,1,0,1,1)? }
+        else { assert c.present_shm_damaged(a,surface,image,0,0,1,1)? }
+        assert c.flush()?
+        let attached: Option<wlserver.Resource> = .None
+        for event in host.dispatch(500)? {
+            host.track_shm(event)?
+            if wlserver.wl_surface_decode_request(host,event)? is .Some(.Attach { arg_buffer, .. }) { attached = arg_buffer }
+        }
+        let .Some(buffer) = attached else { fail wlserver.Error.Protocol }
+        let pixels: [u8; 8] = [0; 8]
+        host.read_pixels(host.shm_layout(buffer)?,0,0,mut pixels)?
+        assert pixels == image
+        wlserver.wl_buffer_event_release_send(mut host,buffer)?
+        host.flush()
+        assert c.dispatch(500)?.len() == 1
+    }
+    c.destroy_shm_swapchain(a)?
+    c.destroy_shm_swapchain(b)?
 }

@@ -1,0 +1,205 @@
+namespace wlwindow
+
+priv struct NativeImage {
+    buffer: wlnative.Object
+    file: wlnative.Descriptor
+    size: Size
+    busy: bool = true
+}
+
+/// Experimental single XDG toplevel. The connection belongs to this window.
+pub linear struct NativeWindow {
+    priv wire: wlnative.Connection
+    priv wm: wlnative.Object
+    priv shm: wlnative.Object
+    priv surface: wlnative.Object
+    priv role: wlnative.Object
+    priv top: wlnative.Object
+    priv viewport: Option<wlnative.Object> = .None
+    priv fractional: Option<wlnative.Object> = .None
+    priv scale: u32 = 120
+    priv logical: Size
+    priv size: Size
+    priv pending: Size
+    priv configured: bool = false
+    priv frame: Option<wlnative.Object> = .None
+    priv images: Vec<NativeImage> = []
+    priv closing: bool = false
+}
+
+priv fn wire_bind(mut c: wlnative.Connection, registry: wlnative.Object, name: str, version: u32) -> wlnative.Object needs { wlnative.Native } fails { wlnative.Error } {
+    for g in c.globals(registry)? {
+        if g.name == name { return c.bind(registry,g.id,name,version)? }
+    }
+    fail wlnative.Error.Unsupported
+}
+
+priv fn wire_sync(mut c: wlnative.Connection) needs { wlnative.Native } fails { wlnative.Error } {
+    let display = c.display()
+    let sync = c.construct(display,wlnative.wl_display_request_sync_opcode,[])?
+    let deadline = std.perf.now_ns()+3000000000
+    while c.alive(sync) {
+        let now = std.perf.now_ns()
+        if now >= deadline || c.dispatch(((deadline-now+999999)/1000000).to_u32())?.is_none() { fail wlnative.Error.Transport }
+    }
+}
+
+pub fn NativeWindow.open(path: str, title: str, size: Size) -> NativeWindow needs { wlnative.Native } fails { wlnative.Error } {
+    NativeWindow.from_connection(wlnative.Connection.connect(path)?,title,size)?
+}
+
+pub fn NativeWindow.from_connection(move c: wlnative.Connection, title: str, size: Size) -> NativeWindow needs { wlnative.Native } fails { wlnative.Error } {
+    errdefer c.close()
+    if size.width <= 0 || size.height <= 0 || size.width > 8192 || size.height > 8192 { fail wlnative.Error.Argument }
+    let display = c.display()
+    let registry = c.construct(display,wlnative.wl_display_request_get_registry_opcode,[])?
+    wire_sync(mut c)?
+    let comp = wire_bind(mut c,registry,"wl_compositor",4)?
+    let shm = wire_bind(mut c,registry,"wl_shm",1)?
+    let wm = wire_bind(mut c,registry,"xdg_wm_base",1)?
+    let surface = c.construct(comp,wlnative.wl_compositor_request_create_surface_opcode,[])?
+    let globals = c.globals(registry)?
+    let viewport: Option<wlnative.Object> = .None
+    let fractional: Option<wlnative.Object> = .None
+    if globals.any({ g => g.name == "wp_viewporter" }) && globals.any({ g => g.name == "wp_fractional_scale_manager_v1" }) {
+        let v = wire_bind(mut c,registry,"wp_viewporter",1)?
+        let f = wire_bind(mut c,registry,"wp_fractional_scale_manager_v1",1)?
+        viewport = .Some(c.construct(v,wlnative.wp_viewporter_request_get_viewport_opcode,[.Object(surface)])?)
+        fractional = .Some(c.construct(f,wlnative.wp_fractional_scale_manager_v1_request_get_fractional_scale_opcode,[.Object(surface)])?)
+    }
+    let role = c.construct(wm,wlnative.xdg_wm_base_request_get_xdg_surface_opcode,[.Object(surface)])?
+    let top = c.construct(role,wlnative.xdg_surface_request_get_toplevel_opcode,[])?
+    c.send(top,wlnative.xdg_toplevel_request_set_title_opcode,[.Text(title.clone())])?
+    c.send(surface,wlnative.wl_surface_request_commit_opcode,[])?
+    NativeWindow { wire: move c, wm, shm, surface, role, top, viewport, fractional, logical: size, size, pending: size }
+}
+
+pub fn NativeWindow.close(move w: NativeWindow) needs { wlnative.Native } {
+    let NativeWindow { wire, .. } = move w
+    wire.close()
+}
+
+pub fn NativeWindow.size(w: NativeWindow) -> Size { w.size }
+pub fn NativeWindow.logical_size(w: NativeWindow) -> Size { w.logical }
+pub fn NativeWindow.scale_120(w: NativeWindow) -> u32 { w.scale }
+pub fn NativeWindow.ready(w: NativeWindow) -> bool {
+    w.configured && !w.closing && w.frame.is_none() && (w.images.len() < 3 || w.images.any({ i => !i.busy }))
+}
+pub fn NativeWindow.closed(w: NativeWindow) -> bool { w.closing && !w.images.any({ i => i.busy }) }
+
+priv fn wire_size(size: Size, scale: u32) -> Size fails { wlnative.Error } {
+    if scale < 1 || scale > 960 { fail wlnative.Error.Limit }
+    let x = (size.width*scale.to_i32()+60)/120
+    let y = (size.height*scale.to_i32()+60)/120
+    if x < 1 || y < 1 || x > 8192 || y > 8192 { fail wlnative.Error.Limit }
+    Size { width: x, height: y }
+}
+
+/// Process one event, including configure, ping, release and close.
+pub fn NativeWindow.poll(mut w: NativeWindow, ms: u32) needs { wlnative.Native } fails { wlnative.Error } {
+    if w.closed() { return }
+    let .Some(e) = w.wire.dispatch(ms)? else { return }
+    if e.source == w.wm && e.opcode == wlnative.xdg_wm_base_event_ping_opcode {
+        w.wire.send(w.wm,wlnative.xdg_wm_base_request_pong_opcode,e.args)?
+    } else if w.frame == .Some(e.source) {
+        w.frame = .None
+    } else if w.images.any({ i => i.buffer == e.source }) {
+        for image in mut w.images {
+            if image.buffer == e.source {
+                if !image.busy { fail wlnative.Error.Protocol }
+                image.busy = false
+            }
+        }
+    } else if !w.closing && w.fractional == .Some(e.source) {
+        let .Uint(scale) = e.args[0] else { fail wlnative.Error.Protocol }
+        w.size = wire_size(w.logical,scale)?
+        w.scale = scale
+    } else if !w.closing && e.source == w.top && e.opcode == wlnative.xdg_toplevel_event_configure_opcode {
+        let .Int(x) = e.args[0] else { fail wlnative.Error.Protocol }
+        let .Int(y) = e.args[1] else { fail wlnative.Error.Protocol }
+        if x < 0 || y < 0 || x > 8192 || y > 8192 { fail wlnative.Error.Limit }
+        w.pending = Size { width: if x == 0 { w.logical.width } else { x }, height: if y == 0 { w.logical.height } else { y } }
+    } else if !w.closing && e.source == w.role {
+        w.wire.send(w.role,wlnative.xdg_surface_request_ack_configure_opcode,e.args)?
+        w.size = wire_size(w.pending,w.scale)?
+        w.logical = w.pending
+        w.configured = true
+    } else if !w.closing && e.source == w.top && e.opcode == wlnative.xdg_toplevel_event_close_opcode {
+        w.request_close()?
+        return
+    }
+    if w.closed() { finish_native(mut w)? }
+}
+
+priv fn finish_native(mut w: NativeWindow) needs { wlnative.Native } fails { wlnative.Error } {
+    for image in w.images {
+        w.wire.send(image.buffer,wlnative.wl_buffer_request_destroy_opcode,[])?
+        w.wire.close_fd(image.file)?
+    }
+    w.images.clear()
+    w.wire.send(w.wm,wlnative.xdg_wm_base_request_destroy_opcode,[])?
+    wire_sync(mut w.wire)?
+}
+
+/// Stop submitting frames and detach the surface. Keep polling for the
+/// last buffer releases, or use close to disconnect without waiting.
+pub fn NativeWindow.request_close(mut w: NativeWindow) needs { wlnative.Native } fails { wlnative.Error } {
+    if w.closing { return }
+    if w.configured {
+        w.wire.send(w.surface,wlnative.wl_surface_request_attach_opcode,[.Null,.Int(0),.Int(0)])?
+        w.wire.send(w.surface,wlnative.wl_surface_request_commit_opcode,[])?
+    }
+    if w.viewport is .Some(v) { w.wire.send(v,wlnative.wp_viewport_request_destroy_opcode,[])? }
+    if w.fractional is .Some(f) { w.wire.send(f,wlnative.wp_fractional_scale_v1_request_destroy_opcode,[])? }
+    w.wire.send(w.top,wlnative.xdg_toplevel_request_destroy_opcode,[])?
+    w.wire.send(w.role,wlnative.xdg_surface_request_destroy_opcode,[])?
+    w.wire.send(w.surface,wlnative.wl_surface_request_destroy_opcode,[])?
+    w.closing = true
+    if w.closed() { finish_native(mut w)? }
+    else { let _ = w.wire.flush()? }
+}
+
+priv fn upload_native(mut w: NativeWindow, pixels: [u8]) -> wlnative.Object needs { wlnative.Native } fails { wlnative.Error } {
+    let x = w.size.width
+    let y = w.size.height
+    if pixels.len() != (x*y*4).to_u64() { fail wlnative.Error.Argument }
+    for image in mut w.images {
+        if image.busy { continue }
+        if image.size == w.size {
+            w.wire.update_snapshot(image.file,pixels)?
+            image.busy = true
+            return image.buffer
+        }
+    }
+    for image in w.images {
+        if image.busy { continue }
+        w.wire.send(image.buffer,wlnative.wl_buffer_request_destroy_opcode,[])?
+        w.wire.close_fd(image.file)?
+    }
+    w.images.retain { image => image.busy }
+    let fd = w.wire.snapshot(pixels)?
+    errdefer { let _ = try w.wire.close_fd(fd) }
+    let pool = w.wire.construct(w.shm,wlnative.wl_shm_request_create_pool_opcode,[.Fd(fd),.Int(x*y*4)])?
+    let b = w.wire.construct(pool,wlnative.wl_shm_pool_request_create_buffer_opcode,[
+        .Int(0),.Int(x),.Int(y),.Int(x*4),.Uint(wlnative.wl_shm_enum_format_entry_xrgb8888)])?
+    w.wire.send(pool,wlnative.wl_shm_pool_request_destroy_opcode,[])?
+    w.images.push(NativeImage { buffer: b, file: fd, size: w.size })
+    b
+}
+
+/// Submit packed XRGB8888. Close the window after a transport error.
+pub fn NativeWindow.present(mut w: NativeWindow, pixels: [u8]) -> bool needs { wlnative.Native } fails { wlnative.Error } {
+    if !w.ready() { return false }
+    let b = upload_native(mut w,pixels)?
+    let x = w.logical.width
+    let y = w.logical.height
+    if w.viewport is .Some(v) {
+        w.wire.send(v,wlnative.wp_viewport_request_set_destination_opcode,[.Int(x),.Int(y)])?
+    }
+    w.frame = .Some(w.wire.construct(w.surface,wlnative.wl_surface_request_frame_opcode,[])?)
+    w.wire.send(w.surface,wlnative.wl_surface_request_attach_opcode,[.Object(b),.Int(0),.Int(0)])?
+    w.wire.send(w.surface,wlnative.wl_surface_request_damage_opcode,[.Int(0),.Int(0),.Int(x),.Int(y)])?
+    w.wire.send(w.surface,wlnative.wl_surface_request_commit_opcode,[])?
+    let _ = w.wire.flush()?
+    true
+}

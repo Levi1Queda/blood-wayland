@@ -52,7 +52,7 @@ if [[ ${1:-} != --corpus ]]; then exit 0; fi
 core=$(pkg-config --variable=pkgdatadir wayland-client)/wayland.xml
 protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
 export LC_ALL=C
-files=("$core" "$protocols"/*/*/*.xml tests/echo.xml)
+files=("$core" "$protocols"/*/*/*.xml protocols/wlr-*.xml tests/echo.xml)
 interfaces=0 messages=0 notices=0
 for file in "${files[@]}"; do
     wayland-scanner -s private-code <"$file" | awk -f tests/protocol.awk | sort >"$tmp/reference"

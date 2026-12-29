@@ -26,7 +26,7 @@ priv fn paint(image: Image, state: State, area: Rect, damage: Rect, stride: u64,
     for y in clip.y..clip.y+clip.height {
         let offset = y.to_u64()*stride+clip.x.to_u64()*4
         for x in clip.x..clip.x+clip.width {
-            let k = sample(image,state.scale,state.transform,x-area.x,y-area.y)
+            let k = view_sample(image,state,area,x-area.x,y-area.y)
             let a = image.pixels[k+3]
             if image.opaque || a == 255 {
                 dst[offset] = image.pixels[k]
@@ -44,6 +44,7 @@ priv fn paint(image: Image, state: State, area: Rect, damage: Rect, stride: u64,
 
 /// Reuse the same packed BGRA vector between frames. Invalidate after replacing it.
 pub fn Desktop.render(mut d: Desktop, mut pixels: Vec<u8>) -> Rect {
+    if !d.monitors[0].head.powered { pixels.clear(); return Rect {} }
     let stride = d.config.width.to_u64()*4
     let size = stride*d.config.height.to_u64()
     if pixels.len() != size {
@@ -52,7 +53,18 @@ pub fn Desktop.render(mut d: Desktop, mut pixels: Vec<u8>) -> Rect {
     }
     let nodes = d.scene()
     let dirty = changes(d,nodes)
-    let color = d.policy.background
+    clear_region(mut pixels,dirty,stride,d.policy.background)
+    for node in nodes {
+        let .Ok(i) = try index_of(d,node.surface) else { continue }
+        paint(d.surfaces[i].image,d.surfaces[i].state,node.area,dirty,stride,mut pixels)
+        d.surfaces[i].damage = Rect {}
+    }
+    d.last = move nodes
+    d.dirty = Rect {}
+    dirty
+}
+
+priv fn clear_region(mut pixels: Vec<u8>, dirty: Rect, stride: u64, color: u32) {
     for y in dirty.y..dirty.y+dirty.height {
         let offset = y.to_u64()*stride+dirty.x.to_u64()*4
         for _ in 0..dirty.width {
@@ -63,12 +75,17 @@ pub fn Desktop.render(mut d: Desktop, mut pixels: Vec<u8>) -> Rect {
             offset += 4
         }
     }
-    for node in nodes {
-        let .Ok(i) = try index_of(d,node.surface) else { continue }
-        paint(d.surfaces[i].image,d.surfaces[i].state,node.area,dirty,stride,mut pixels)
-        d.surfaces[i].damage = Rect {}
-    }
-    d.last = move nodes
-    d.dirty = Rect {}
-    dirty
+}
+
+/// Inspect the committed SHM snapshot before any transform, crop or scale.
+/// Rows are packed, without stride padding. Null attachments have size zero.
+pub fn Desktop.buffer_size(d: Desktop, id: wlserver.Resource) -> (i32,i32) fails { wlserver.Error } {
+    let image = d.surfaces[index_of(d,id)?].image
+    (image.width,image.height)
+}
+
+/// Read-only BGRA/XRGB bytes, borrowed until the next desktop mutation.
+/// This is a view of the compositor's private copy, never client memory.
+pub fn Desktop.surface_bytes(d: Desktop, id: wlserver.Resource) -> [u8] fails { wlserver.Error } {
+    d.surfaces[index_of(d,id)?].image.pixels.view_of()
 }
