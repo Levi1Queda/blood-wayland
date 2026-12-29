@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="../style.css">
 <link rel="help" type="text/plain" title="SDK documentation index" href="../llms.txt">
 <meta property="og:title" content="Wayland libraries for Blood — blood-wayland, Bloodland and bwl">
-<meta property="og:description" content="Which client can talk to which server? Nine echo pairs and a two-way xdg-shell window test on Linux.">
+<meta property="og:description" content="Compare 36 client/server pairs, byte budgets and the buffers submitted by two native clients at fractional scales.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://levi1queda.github.io/blood-wayland/wayland-libraries/">
 <meta property="og:image" content="https://levi1queda.github.io/blood-wayland/assets/card.png">
@@ -24,6 +24,7 @@
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Levi1Queda", "url": "https://github.com/Levi1Queda"},
   "datePublished": "2026-12-27",
+  "dateModified": "2026-12-28",
   "image": "https://levi1queda.github.io/blood-wayland/assets/card.png",
   "about": [
     {"@id": "https://levi1queda.github.io/blood-wayland/#sdk"},
@@ -34,63 +35,108 @@
 </script>
 </head>
 <body>
-<main class="guide">
+<main class="guide comparison">
 <article>
 <header>
-<a href="../">← blood-wayland</a>
-<h1>Wayland libraries for Blood — blood-wayland, Bloodland and bwl</h1>
-<p class="lead">A window written in Blood can use a different Wayland implementation from its compositor. We tested that boundary with an xdg-shell window and a custom echo protocol.</p>
-<p>27 December 2026 · By <a href="https://github.com/Levi1Queda">Levi1Queda</a>, maintainer of blood-wayland</p>
+<div class="guide-bar"><a href="../">← blood-wayland</a><span>v0.1.5 · Linux x86-64</span></div>
+<h1>Wayland libraries for Blood</h1>
+<p class="lead">How much can you read in one turn of an event loop? What size buffer does a window submit at 150% scale? We tested blood-wayland, Bloodland and bwl on private Wayland connections.</p>
+<nav aria-label="On this page"><a href="#choice">Choose an API</a><a href="#window">Window test</a><a href="#echo">Echo timings</a></nav>
 </header>
 <section id="choice">
-<h2>Which library fits your project?</h2>
-<p><strong>For an app or server that uses system libwayland</strong>, start with <a href="../">blood-wayland</a>. Its scanner generates typed Blood bindings from protocol XML. The <code>wlgen</code> client and <code>wlserver</code> server deliver owned message batches. You can <a href="../xml-bindings/">generate both sides of a private extension</a> without maintaining C sources.</p>
-<p><strong>For direct control of protocol I/O</strong>, look at <a href="https://tangled.org/rockorager.dev/bloodland/blob/accc40dd81067bc0e2747779275d8f215b69b584/README.md">Bloodland</a>. It implements the wire protocol directly. Its client and server let the application drive reads and writes. In our <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.4/tests/bloodland/main.blood">echo adapter</a>, the server copies borrowed text into reusable storage before sending the reply.</p>
-<p><strong>For a headless compositor with a native client library</strong>, see <a href="https://github.com/ribelo/bwl/tree/61fefe76a2be861da8c8dadbf5ef705277ae30a8">bwl</a>. It includes a protocol codec, XML code generator and window state handling. The <a href="https://github.com/ribelo/argos">Argos</a> virtual desktop for agents builds on it. The small server in blood-wayland’s window test implements only the behavior needed for that example.</p>
+<h2>Choose an API</h2>
+<dl class="routes">
+<dt>Desktop apps</dt>
+<dd>Start with <a href="../#quick-start">wlwindow.App</a> for input, clipboard, multiple windows and the system libwayland. For a custom protocol, <a href="../xml-bindings/">generate typed calls</a> for wlgen and wlserver.</dd>
+<dt>Direct socket I/O</dt>
+<dd>Use <a href="#wire">wlnative</a> to set a byte budget for each read and write. Dispatch buffered messages separately on either end of the connection.</dd>
+<dt>Headless testing</dt>
+<dd>Pair <a href="#window">NativeWindow and wlcompositor</a> to compare client pixels with the composed frame. The client can run without libwayland. The software compositor uses libwayland-server.</dd>
+</dl>
 </section>
 <section id="window">
-<h2>Can a blood-wayland client run on bwl?</h2>
-<p>Yes. With blood-wayland v0.1.4 and bwl <code>61fefe7</code>, the SDK client drew a 640 × 360 window on the bwl test compositor. After a resize, bwl captured a second 321 × 181 frame. In the other direction, the SDK server checked pixels from the bwl client and requested a clean close.</p>
-<p>Use the <a href="../#quick-start">Linux build requirements</a> and Blood 0.0.23. Run the first test with the SDK alone. The last command fetches the pinned bwl revision and runs the two cross-tests on private sockets.</p>
-<pre><code>git clone --depth 1 --branch v0.1.4 https://github.com/Levi1Queda/blood-wayland.git
+<h2>One compositor, two native clients</h2>
+<p>Our headless compositor kept the window at 321 × 181 logical pixels while changing its preferred scale. Both clients drew five frames. Switch scales to compare the actual shared-memory buffer sizes.</p>
+<fieldset class="scale-demo">
+<legend>Preferred scale</legend>
+<input class="sr-only" type="radio" id="s125" name="scale"><label for="s125">125%</label>
+<input class="sr-only" type="radio" id="s150" name="scale" checked><label for="s150">150%</label>
+<input class="sr-only" type="radio" id="s100" name="scale"><label for="s100">100%</label>
+<div class="scale-board">
+<div class="scale-view at125">
+<div class="scale-size"><strong>NativeWindow</strong><span>401 × 226</span><i style="--width:83.2%" aria-hidden="true"></i></div>
+<div class="scale-size"><strong>bwl</strong><span>321 × 181</span><i style="--width:66.6%" aria-hidden="true"></i></div>
+<p>Frames 1–2 · 321 × 181 logical pixels</p>
+</div>
+<div class="scale-view at150">
+<div class="scale-size"><strong>NativeWindow</strong><span>482 × 272</span><i style="--width:100%" aria-hidden="true"></i></div>
+<div class="scale-size"><strong>bwl</strong><span>321 × 181</span><i style="--width:66.6%" aria-hidden="true"></i></div>
+<p>Frames 3–4 · 321 × 181 logical pixels</p>
+</div>
+<div class="scale-view at100">
+<div class="scale-size"><strong>NativeWindow</strong><span>640 × 360</span><i style="--width:100%" aria-hidden="true"></i></div>
+<div class="scale-size"><strong>bwl</strong><span>640 × 360</span><i style="--width:100%" aria-hidden="true"></i></div>
+<p>Frame 5 · Resized to 640 × 360 logical pixels</p>
+</div>
+</div>
+</fieldset>
+<p><strong>NativeWindow followed both fractional scale changes.</strong> It used a viewport to keep the same logical size. The <a href="https://github.com/ribelo/bwl/blob/aa7d38f68448aaf0fcc33115183c6bf0edb7e929/client.blood">bwl WaylandWindow client</a> at <code>aa7d38f</code> kept drawing at the logical resolution. Both followed the final resize at 100%.</p>
+<p>We checked two corner markers before and after composition. This test covers client scaling only. NativeWindow is experimental and handles one XDG toplevel. Use wlwindow.App for input and clipboard support.</p>
+<details>
+<summary>Run the five-frame test</summary>
+<p>Use the <a href="../#quick-start">SDK build requirements</a>. After cloning the SDK, run the local example. The last command also fetches the pinned bwl revision and runs both clients against the same software compositor.</p>
+<pre><code>git clone --depth 1 --branch v0.1.5 https://github.com/Levi1Queda/blood-wayland.git
 cd blood-wayland
-./examples/window.sh --blood
-tests/interop.sh --fetch</code></pre>
-<p>Look for these lines in the second test.</p>
-<pre><code>bwl captured 640x360
-bwl captured 321x181
-bwl: frame and close verified
-Blood compositor: 640x360, SHM pixels and close verified</code></pre>
-<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.4/tests/interop.sh">test harness</a> exercises resizing, SHM buffers and shutdown. It leaves keyboard input, multiple windows and GPU rendering outside its scope.</p>
+./examples/headless-scale.sh --release
+tests/interop.sh --current --fetch</code></pre>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/examples/scale_host/main.blood">Compositor</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/examples/scale_client/main.blood">Native client</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/tests/interop/scale.blood">bwl client</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/docs/perf/0.1.5/windows.log">Recorded sizes</a></p>
+</details>
+</section>
+<section id="wire">
+<h2>Control each socket operation</h2>
+<p>In a busy event loop, <strong>cap the work per socket</strong>. For example, read up to 4 KiB and write up to 1 KiB per turn. Neither operation polls or drives the other direction.</p>
+<pre><code>if readable { let _ = conn.read_ready(4096)? }
+if writable { let _ = conn.write_ready(1024)? }</code></pre>
+<p>Drain <code>dispatch_pending()</code> before sleeping again. It returns owned arguments. You can keep the text while replying or reading another message.</p>
+<p><a href="https://tangled.org/rockorager.dev/bloodland/blob/accc40dd81067bc0e2747779275d8f215b69b584/wayland/socket.blood">Bloodland’s API</a> at <code>accc40d</code> also separates reads and writes. Its <code>fill</code> reads once and <code>flush</code> tries to empty the queue. Borrowed strings and arrays need a copy to survive reuse of the receive buffer.</p>
+<details>
+<summary>Check partial reads and descriptor delivery</summary>
+<pre><code>tests/native.sh --release</code></pre>
+<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/tests/native/reactor_tests.blood">socket-pair test</a> splits a 24-byte request at all 23 boundaries. It also sends a descriptor with a single byte and verifies that the receiver gets it exactly once.</p>
+</details>
 </section>
 <section id="echo">
-<h2>Desktop Ready transport measurements</h2>
-<p>The 0.1.4 release adds a separate native transport. In nine rounds with 32 requests in flight, matched peers took 0.486 µs per checked reply for wlnative, 0.490 µs for Bloodland, 1.186 µs for C and 1.412 µs for the default SDK. The native and Bloodland ranges overlapped. Bloodland led with one request in flight. In a separate run with concurrent builds, the ribelo/bwl adapter led both batch sizes. These comparisons measure messaging only.</p>
-<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/PERFORMANCE.md">All 288 samples and methodology</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/main/docs/INTEROP.md">Window interoperability with bwl 8cb28ae247</a></p>
-</section>
-<section>
-<h2>Can Bloodland and blood-wayland share a custom protocol?</h2>
-<p>Yes. We used the same <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.4/tests/echo.xml">echo XML</a> with three implementations and paired each client with every server. Each client checked the object, serial and text of every reply. All nine pairs completed the test.</p>
-<p>This separate experiment used the <strong>0.1.2 candidate</strong>, Bloodland <code>accc40d</code> and C with libwayland 1.26.0. The rows select the client and the columns select the server.</p>
+<h2>How long does one reply take?</h2>
+<p>We paired every client with every server. All 36 combinations checked the message sequence and reply text. These medians show each library talking to itself.</p>
 <table class="echo">
-<caption>Median µs per checked reply with 32 requests in flight</caption>
-<thead>
-<tr><th scope="col">Client ↓<br>Server →</th><th scope="col">blood-<wbr>wayland</th><th scope="col">Blood<wbr>land</th><th scope="col">C</th></tr>
-</thead>
+<caption>Microseconds per checked reply · Lower is faster</caption>
+<thead><tr><th scope="col">Client and server</th><th scope="col">1 in flight</th><th scope="col">32 in flight</th></tr></thead>
 <tbody>
-<tr><th scope="row">blood-<wbr>wayland</th><td>1.366</td><td>0.914</td><td>1.251</td></tr>
-<tr><th scope="row">Blood<wbr>land</th><td>0.934</td><td>0.488</td><td>0.822</td></tr>
-<tr><th scope="row">C</th><td>1.324</td><td>0.868</td><td>1.219</td></tr>
+<tr data-peer="Native"><th scope="row">wlnative · packed</th><td>14.411</td><td>0.542</td></tr>
+<tr data-peer="bwl"><th scope="row">bwl</th><td>15.584</td><td>0.609</td></tr>
+<tr data-peer="Bloodland"><th scope="row">Bloodland</th><td>17.112</td><td>0.721</td></tr>
+<tr data-peer="C"><th scope="row">C · libwayland</th><td>20.297</td><td>1.684</td></tr>
+<tr data-peer="Port"><th scope="row">libwayland-blood</th><td>21.281</td><td>2.156</td></tr>
+<tr data-peer="SDK"><th scope="row">SDK · libwayland</th><td>22.196</td><td>1.884</td></tr>
 </tbody>
 </table>
-<p>The Bloodland pair had the lowest median for this workload. Both mixed pairs completed in under one microsecond per checked reply with 32 in flight. With only one outstanding request, the same mixed pairs took 14.481 and 14.776 µs. Batching changes the cost per reply substantially.</p>
-<p>Each pair ran as two processes pinned to logical CPU 8 on a Ryzen 5 PRO 4650U with Fedora 45 and Blood 0.0.23. Each of 27 rounds used 1,024 warmups and 8,192 timed replies per case. These measurements include scheduling. They cannot predict frame rate or input latency. The bwl window test above collected no performance numbers.</p>
-<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.4/docs/perf/2026-12-26-v0.1.2.md">Method and reproduction commands</a> · <a href="https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.4/docs/perf/2026-12-26-v0.1.2-echo.tsv">Raw samples</a></p>
+<p>The packed native path had the lowest median in both columns. It beat bwl in eight of nine single-request rounds and six of nine batched rounds. The default SDK took longer than C in both cases.</p>
+<p>With 32 requests in flight, the time per reply measures throughput. Both the packed native adapter and the bwl adapter use blocking reads with an external deadline. Echo timings cannot predict frame rate.</p>
+<details>
+<summary>Method and all 648 samples</summary>
+<p>Nine rounds per pairing and batch size, with 1,024 warmups and 8,192 timed replies each. We used Blood 0.0.23, libwayland 1.26.0 and two processes on logical CPU 8 of a Ryzen 5 PRO 4650U running Fedora 45. The host also ran other workloads.</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/docs/PERFORMANCE.md">Reproduction steps</a> · <a href="https://raw.githubusercontent.com/Levi1Queda/blood-wayland/v0.1.5/docs/perf/0.1.5/echo.tsv">Raw TSV</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/docs/INTEROP.md">Library versions and ABI checks</a></p>
+</details>
+</section>
+<section id="interop">
+<h2>Can the libraries work together?</h2>
+<p>Yes. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.5/tests/interop.sh">two-way window test</a> also runs a wlgen client on the bwl compositor. It captured both the 640 × 360 frame and the 321 × 181 resize. In the other direction, wlserver checked pixels from the bwl client and requested a clean close.</p>
+<p>Bloodland also passed the custom echo protocol in both directions. For existing C binaries, <a href="https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13">libwayland-blood</a> provides compatible shared libraries. Our ABI test ran the same SDK window binaries against both the system libraries and that port.</p>
 </section>
 </article>
 <footer>
 <a href="../headless-window/">Test your first Wayland window →</a>
-<span><a href="../llms.txt">Documentation index</a> · <a href="https://github.com/Levi1Queda/blood-wayland">GitHub</a></span>
+<span>By <a href="https://github.com/Levi1Queda">Levi1Queda</a> · <a href="../llms.txt">Documentation index</a></span>
 </footer>
 </main>
 </body>
