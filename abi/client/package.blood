@@ -1,0 +1,12 @@
+Package {
+    name: "wlclientabi"
+    version: "0.1.6"
+    ffi: Ffi {
+        symbols: [
+            "wl_display_connect", "wl_display_get_error", "wl_display_roundtrip", "wl_display_disconnect",
+            "bw_marshal", "wl_proxy_get_version", "wl_proxy_add_listener", "wl_proxy_destroy",
+            "calloc", "free", "memcpy", "strnlen", "strcmp", "socket", "connect",
+            "close", "send", "sendmsg", "recv", "__errno_location", "@indirect"
+        ]
+    }
+}

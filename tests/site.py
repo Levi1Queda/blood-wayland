@@ -50,7 +50,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert f'"softwareVersion": "{version}"' in (site / 'index.html').read_text()
     assert f'--branch v{version} ' in comparison
     assert 'examples/headless-scale.sh' in comparison and 'read_ready(' in comparison and 'write_ready(' in comparison
-    log = (root / "docs/perf" / version / "windows.log").read_text()
+    samples = root / "docs/perf" / "0.1.5"
+    for page in pages:
+        for path in re.findall(rf"/blood-wayland/(?:blob/|tree/)?v{re.escape(version)}/([a-zA-Z0-9._/-]+)", page.read_text()):
+            assert (root / path).exists(), f"{page}: missing {path}"
+    log = (samples / "windows.log").read_text()
     sizes = re.findall(r"^buffer (\d+x\d+)$", log, re.M)
     assert len(sizes) == 10 and log.count("five frames verified before and after composition") == 2
     for scale, frame in ((125, 0), (150, 2), (100, 4)):
@@ -58,11 +62,11 @@ with tempfile.TemporaryDirectory() as tmp:
         expected = [sizes[i].replace("x", " × ") for i in (frame, frame + 5)]
         assert re.findall(r"<span>(.*?)</span>", panel) == expected
         assert f'id="s{scale}"' in comparison and f'for="s{scale}"' in comparison
-    with (root / "docs/perf" / version / "echo.tsv").open() as data:
+    with (samples / "echo.tsv").open() as data:
         rows = list(csv.DictReader(data, delimiter="\t"))
     # The 0.1.5 report must work independently of any legacy TSV files.
     report = subprocess.check_output([sys.executable, root / "benchmarks/report.py",
-                                      root / "docs/perf" / version], text=True)
+                                      samples], text=True)
     assert "32 Native " in report and "owned allocation range" in report
     peers = {r["client"] for r in rows}
     assert len(rows) == 648 and len(peers) == 6
@@ -78,9 +82,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads((root / "context7.json").read_text())["projectTitle"] == "blood-wayland"
     index = (site / "llms.txt").read_text()
     full = (site / "llms-full.txt").read_text()
-    guides = re.findall(r"/main/(docs/[A-Z]+\.md)\)", index)
-    assert "docs/API.md" in guides and len(guides) == len(set(guides))
-    for path in ["README.md", "CHANGELOG.md", "ROADMAP-0.1.4.md", *guides]:
+    guides = re.findall(r"/main/(docs/[A-Z-]+\.md)\)", index)
+    assert {"docs/API.md", "docs/UI-ADAPTER.md", "docs/CLIENT-ABI.md", "docs/VIRTUAL-OUTPUTS.md"} <= set(guides)
+    assert len(guides) == len(set(guides))
+    for path in ["README.md", "CHANGELOG.md", "SECURITY.md", "ROADMAP-0.1.4.md", *guides]:
         source = root / path
         if path in guides:
             assert f"blob/main/{path})" in full

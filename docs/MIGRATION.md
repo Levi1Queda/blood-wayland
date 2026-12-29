@@ -1,3 +1,18 @@
+# Moving from 0.1.5 to 0.1.6
+
+Keep Blood 0.0.26. Export both generated packages from the same checkout,
+update the package revisions and refresh the consumer lockfile. The normal
+window and server paths continue to use system libwayland. No ABI experiment
+or UI source is required for a standard application.
+
+The nested desktop waits for the first parent configure before serving
+clients. During output removal, a stranded toplevel returns to the primary
+and its interactive move or resize ends. The demo implements its own
+policy for power-off. Applications remain responsible for that policy.
+
+See the [UI adapter](UI-ADAPTER.md) and [client ABI limits](CLIENT-ABI.md)
+before opting into either experiment.
+
 # Moving to 0.1.5
 
 Use Blood 0.0.26 for the workspace. Earlier benchmark results retain their original compiler versions. Reassemble both sides and update the generated dependency pins together.

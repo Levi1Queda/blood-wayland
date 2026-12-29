@@ -16,14 +16,18 @@ else
 fi
 if [[ -z ${SUNSET:-} ]]; then examples+=(window); fi
 scripts/sdk.sh "$tmp/sdk" "${examples[@]}"
+cp -r tests/desktop_parent "$tmp/sdk/"
 (
     cd "$tmp/sdk"
+    sed -i 's/members: \[/members: ["desktop_parent",/' workspace.blood
+    blood pkg lock
     blood test "$profile"
     blood check
     blood lint
     for example in "${examples[@]}"; do
         blood build "$example.main" "$profile" -o "$tmp/$example"
     done
+    blood build desktop_parent.main "$profile" -o "$tmp/parent"
 )
 [[ $(wc -l <examples/hello/main.blood) -lt 20 ]]
 [[ $(cat examples/desktop/*.blood | wc -l) -lt 300 ]]
@@ -48,4 +52,9 @@ run_client "$tmp/monitor" --once
 run_client "$tmp/inspector" --once
 if [[ -x $tmp/notes ]]; then run_client "$tmp/notes" --once; fi
 timeout -k 2 25 tests/clipboard.sh "$tmp/desktop" "$tmp/clipboard"
+for early in 0 1; do
+    echo "Testing nested desktop startup (close before configure=$early)"
+    CLOSE_BEFORE_CONFIGURE=$early timeout -k 2 10 tests/blood-pair.sh \
+        "$tmp/parent" "$tmp/desktop" --nested --socket blood-inner
+done
 timeout -k 2 35 tests/compositor-desktop.sh "$tmp/desktop" "${SUNSET:-$tmp/window}" "${WPET:-}"

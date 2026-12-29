@@ -2,16 +2,17 @@
 
 [![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
 
-**blood-wayland 0.1.5 · Native Performance** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
+**blood-wayland 0.1.6 · Desktop Bridge** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
 Open windows, handle input, build a nested compositor or generate just the
 bindings for a custom protocol. libwayland remains the default transport.
 The runtime distributes Blood source, with C confined to test peers.
 
-[Release notes](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.5) · [Migration guide](docs/MIGRATION.md)
+[Release notes](CHANGELOG.md) · [Migration guide](docs/MIGRATION.md)
 
-The [0.1.5 changes](CHANGELOG.md) include an opt-in [native window](docs/NATIVE.md#experimental-native-window),
-[virtual outputs and private desktop controls](docs/COMPOSITOR.md#virtual-outputs-and-private-controls),
-and a [six-way benchmark](docs/PERFORMANCE.md).
+Try the [official Blood UI](docs/UI-ADAPTER.md) with two independent windows.
+The [headless demo](examples/desktop-bridge.sh) edits a title, changes focus,
+resizes the counter 100 times and brings it back when its second output
+powers off. It verifies the rendered pixels on private Wayland sockets.
 
 ![Actual nested Blood Desktop running Panel, Paint, Notes and Wpet](docs/showcase/desktop.gif)
 
@@ -33,6 +34,15 @@ pixels before and after composition.
 
 ```sh
 ./examples/headless-scale.sh
+```
+
+For Desktop Bridge, put the Blood 0.0.26 compiler on PATH. The first
+command below fetches the pinned upstream sources for this run. For offline
+use, set `BLOOD_UI_SOURCE` to an absolute path to a local Blood Git checkout
+containing v0.0.26. See the [adapter prerequisites](docs/UI-ADAPTER.md).
+
+```sh
+./examples/desktop-bridge.sh --headless --verify
 ```
 
 To create a windowed app, choose a new project directory.
@@ -79,20 +89,20 @@ SHM pixels and the window prints `frame 640x360 XRGB8888` followed by
 ## Choose a layer
 
 - [wlwindow and wlinput](docs/APPS.md) manage xdg-shell, frame callbacks, multiple windows, a first seat, timers, external descriptors and opt-in text transfers. Use [wlrender](render/) for software pixels and [wlxkb](input/xkb/) for optional layout and compose handling.
-- [wlcompositor](docs/COMPOSITOR.md) layers surface transactions, a scene, focus, clipboard and configurable policy over wlserver. [Blood Desktop](examples/desktop/) runs headless or nested in 177 Blood lines. The demo uses one software output. Embedded desktops can add virtual outputs. There is no DRM/KMS session control.
+- [wlcompositor](docs/COMPOSITOR.md) layers surface transactions, a scene, focus, clipboard and configurable policy over wlserver. [Blood Desktop](examples/desktop/) runs headless or nested in Blood. The demo uses one software output. Embedded desktops can add virtual outputs. There is no DRM/KMS session control.
 - [wlegl](docs/EGL.md) supports offscreen GLES and GPU buffer experiments. The visible Cube uses SHM readback. [wldmabuf](render/dmabuf/) and explicit fences have a separate device test.
 - [wlgen and wlserver](docs/BINDINGS.md) expose generated calls, typed decoders, bounded queues and reusable event batches. [wlnative](docs/NATIVE.md) is an experimental independent transport with a separate API.
 - [bwl](docs/DEVTOOLS.md) creates six template types, builds, inspects and traces its own connection. [wl-scan](docs/SCANNER.md) checks XML, generates documentation, selects interfaces and compares protocol revisions.
 
-[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.5 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
+[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.6 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
 
 ## Integration experiments
 
-[Run the official UI, EGL ABI and multi-output checks](docs/EXPERIMENTS.md).
-The UI test sends a Wayland click to a Blood button and checks the changed
-pixels. A separate Linux x86-64 experiment runs one C executable against
-the four window functions of libwayland-egl. Both stay outside the
-default SDK packages.
+Desktop Bridge includes an optional [official UI adapter](docs/UI-ADAPTER.md),
+[a C client compatibility test](docs/CLIENT-ABI.md) and
+[virtual output checks](docs/VIRTUAL-OUTPUTS.md). The client experiment
+covers 14 of 86 exports on Linux x86-64. The default SDK still uses
+libwayland. [Reproduce the experiments](docs/EXPERIMENTS.md).
 
 ## Test a native client without a display
 

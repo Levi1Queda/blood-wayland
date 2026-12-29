@@ -15,6 +15,7 @@ cleanup() {
     rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+trap 'echo "Nested desktop failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY DBUS_SESSION_BUS_ADDRESS
 mkdir -m700 "$tmp/runtime"
 export XDG_RUNTIME_DIR="$tmp/runtime"
@@ -37,11 +38,13 @@ coproc FIRST { exec "$window" --capture; }
 first=$FIRST_PID
 exec 6<&"${FIRST[0]}" 7>&"${FIRST[1]}"
 read -r -t 8 line <&6
+echo "First window: $line"
 [[ $line == 'frame 432x320 XRGB8888' ]]
 coproc SECOND { exec "$window" --capture; }
 second=$SECOND_PID
 exec 8<&"${SECOND[0]}" 9>&"${SECOND[1]}"
 read -r -t 8 line <&8
+echo "Second window: $line"
 [[ $line == 'frame 432x320 XRGB8888' ]]
 if [[ -n $wpet ]]; then
     timeout -k 1 8 "$wpet" --once | grep -Fx 'Wpet layer-shell frame 144 x 120'

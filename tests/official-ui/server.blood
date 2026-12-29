@@ -1,38 +1,203 @@
 namespace uihost
 
+priv fn click(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, x: i32)
+    needs { wlserver.Native } fails { wlserver.Error } {
+    desk.motion(mut host,x,32)?
+    desk.button(mut host,272,true)?
+    desk.button(mut host,272,false)?
+}
+
+priv fn tap(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, key: u32)
+    needs { wlserver.Native } fails { wlserver.Error } {
+    desk.key(mut host,key,true)?
+    desk.key(mut host,key,false)?
+}
+
+priv fn rgb(pixels: [u8], width: i32, x: i32, y: i32) -> u32 {
+    let i = ((y*width+x)*4).to_u64()
+    (pixels[i+2].to_u32() << 16) | (pixels[i+1].to_u32() << 8) | pixels[i].to_u32()
+}
+
+// Check every cell of the glyph on the server's private SHM snapshot.
+// These reference masks are independent of the client's model and renderer.
+priv fn glyph(frame: u32, window: str, pixels: [u8], width: i32, x: i32, y: i32,
+              font: i32, bits: u64, bg: u32 = 0x101010) needs { std.sys.Stdio } fails { wlserver.Error } {
+    for row in 0..7i32 {
+        for col in 0..5i32 {
+            let on = (bits & (1u64 << ((6-row)*8+4-col).to_u64())) != 0
+            let px = x+col*font+font/2
+            let py = y+row*font+font/2
+            let actual = rgb(pixels,width,px,py)
+            let expected = if on { 0xffffff } else { bg }
+            if actual != expected {
+                std.sys.Stdio.eprintln("Window $window frame $frame pixel ($px,$py) expected RGB $expected, got $actual")
+                fail .Protocol
+            }
+        }
+    }
+}
+
+priv fn verify(desk: wlcompositor.Desktop, id: wlserver.Resource, frame: u32, primary: bool)
+    needs { std.sys.Stdio } fails { wlserver.Error } {
+    let window = if primary { "A" } else { "B" }
+    let wide = primary && frame >= 11 && frame%2 == 1
+    let scale: i32 = if frame < 11 { 125 } else if frame == 110 { 100 } else { 150 }
+    let (width,height) = desk.buffer_size(id)?
+    assert width == (if wide { 288 } else { 240 })*scale/100
+    assert height == (if wide { 144 } else { 120 })*scale/100
+    let image = desk.surface_bytes(id)?
+    let font = 2*scale/100
+    let zero: u64 = 0x0e11131519110e
+    let one: u64 = 0x040c040404040e
+    let two: u64 = 0x1e01010e10101f
+    let digit = if !primary { zero } else {
+        match frame {
+            0 | 5 | 6 | 8 => zero
+            1 | 2 | 3 | 4 | 7 | 9 => one
+            _ => two
+        }
+    }
+    let top = 32*scale/100-(7*font+1)/2
+    glyph(frame,window,image,width,(width-5*font)/2,top,font,digit)?
+    if frame == 0 {
+        // Logical button centers at 44 and 196 points, both at 125%.
+        glyph(frame,window,image,width,55-5*font/2,top,font,0x0000001f000000,0xdc1f3a)?
+        glyph(frame,window,image,width,245-5*font/2,top,font,0x0004041f040400,0xdc1f3a)?
+    }
+    // The second digit distinguishes 125%, 150% and 100%.
+    let middle = if scale == 125 { two } else if scale == 150 { 0x1f10101e01011e } else { zero }
+    let y = 84*scale/100-(7*font+1)/2
+    let left = width-80*scale/100
+    glyph(frame,window,image,width,left+(72*scale/100-23*font)/2+6*font,y,font,middle)?
+    // The title starts as "ação!". Backspace removes only the last glyph on A.
+    let edited = primary && frame >= 3
+    let title_width = (if edited { 23 } else { 29 })*font
+    let x = (width-80*scale/100-title_width)/2
+    let last = x+(if edited { 18 } else { 24 })*font
+    let bits: u64 = if edited { 0x0e11111111110e } else { 0x04040404040004 }
+    glyph(frame,window,image,width,last,y,font,bits,0xdc1f3a)?
+}
+
+priv fn advance(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, a: wlserver.Resource,
+                b: wlserver.Resource, frame: u32) needs { wlserver.Native } fails { wlserver.Error } {
+    // All input and configures precede completion of the pending callback.
+    match frame {
+        0 | 8 => click(mut desk,mut host,204)?
+        1 | 3 => tap(mut desk,mut host,15)? // Tab to title, then minus
+        2 => tap(mut desk,mut host,14)? // Backspace
+        4 => tap(mut desk,mut host,28)? // Enter
+        5 => {
+            desk.key(mut host,42,true)?
+            tap(mut desk,mut host,15)? // Shift+Tab to title
+            tap(mut desk,mut host,15)? // Shift+Tab to plus
+            desk.key(mut host,42,false)?
+        }
+        6 => tap(mut desk,mut host,57)? // Space
+        7 => click(mut desk,mut host,68)?
+        9 => {
+            desk.key(mut host,42,true)?
+            desk.focus(mut host,.None)?
+            desk.key(mut host,42,false)?
+            desk.focus(mut host,.Some(a))?
+            tap(mut desk,mut host,28)?
+        }
+        110 => {
+            desk.close_window(mut host,a)?
+            desk.close_window(mut host,b)?
+        }
+        _ => {
+            if frame == 10 { desk.prefer_scale(mut host,180)? }
+            // Verify keyboard navigation while the window is on the secondary.
+            if frame == 11 { tap(mut desk,mut host,15)? }
+            if frame == 12 {
+                desk.key(mut host,42,true)?
+                tap(mut desk,mut host,15)?
+                desk.key(mut host,42,false)?
+            }
+            if frame == 109 { desk.prefer_scale(mut host,120)? }
+            if frame%2 == 0 { desk.resize_window(mut host,a,288,144)? }
+            else { desk.resize_window(mut host,a,240,120)? }
+        }
+    }
+}
+
 pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
     provide { wlserver.Native } {
         let host = wlserver.Server.open()?
         defer host.close()
-        let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 240, height: 120 },
-            wlcompositor.Policy { width: 240, height: 120, scale_120: 150 })?
+        let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 640, height: 180 },
+            wlcompositor.Policy { width: 240, height: 120, scale_120: 150, focus_on_map: false })?
+        let secondary = desk.add_output(mut host,wlcompositor.Output { width: 320, height: 180 },640,0)?
+        desk.motion(mut host,620,170)?
         let socket = host.listen_auto()?
         std.sys.Stdio.write_out("$socket\n")?
         let pixels: Vec<u8> = []
-        let frames: u32 = 0
+        let remote: Vec<u8> = []
+        let frame: u32 = 0
         loop {
             desk.dispatch(mut host,500)?
             assert desk.rejections() == 0
-            if frames > 0 && desk.client_count() == 0 { break }
+            if frame > 0 && desk.client_count() == 0 { break }
             let nodes = desk.scene()
-            if nodes.is_empty() || !desk.frame_pending(nodes[0].surface)? { continue }
-            let id = nodes[0].surface
-            let (width,height) = desk.buffer_size(id)?
-            assert width == 300 && height == 150
+            if nodes.len() != 2 { continue }
+            let first = desk.title(nodes[0].surface)? == "A"
+            let a = if first { nodes[0].surface } else { nodes[1].surface }
+            let b = if first { nodes[1].surface } else { nodes[0].surface }
+            let both = frame == 0 || frame == 11 || frame == 110
+            if !desk.frame_pending(a)? || (both && !desk.frame_pending(b)?) { continue }
+            assert desk.frame_pending(b)? == both
+            if frame == 0 {
+                assert desk.title(a)? == "A" && desk.title(b)? == "B"
+                desk.place(a,0,0)?
+                desk.place(b,320,0)?
+            }
+            verify(desk,a,frame,true)?
+            verify(desk,b,frame,false)?
+            // Shell policy: move the focused counter to the second output.
+            // Return it before presenting the final frame on the primary.
+            if frame == 11 {
+                desk.place(a,640,0)?
+                desk.refresh(mut host)?
+            }
+            if frame == 110 {
+                desk.power(mut host,secondary,false)?
+                desk.place(a,0,0)?
+                desk.refresh(mut host)?
+                assert !desk.output_needs_frame(secondary)?
+            }
+            let away = frame >= 11 && frame < 110
+            let origin = if away { 640i32 } else { 0i32 }
+            assert desk.hit(origin+16,16) is .Some(n) && n.surface == a
+            if frame >= 11 { assert desk.focused() == .Some(a) }
             let _ = desk.render(mut pixels)
-            // Sample outside the label. The second point enters the button
-            // only when its actual layout expands from 96 to 160 points.
-            assert pixels[(4*240+4)*4+2] == 220
-            assert pixels[(4*240+130)*4+2] == (if frames == 0 { 16 } else { 220 })
-            if frames == 0 {
-                desk.motion(mut host,80,16)?
-                desk.button(mut host,272,true)?
-                desk.button(mut host,272,false)?
-            } else { desk.close_window(mut host,id)? }
-            desk.present(mut host)?
-            frames += 1
+            desk.render_output(secondary,mut remote)?
+            if away {
+                assert rgb(remote,320,16,16) == 0xdc1f3a
+                assert desk.hit(16,16).is_none() && rgb(pixels,640,16,16) == 0x171923
+                assert (rgb(remote,320,8,64) == 0xffcd63) == (frame == 12)
+            }
+            if frame == 110 {
+                assert remote.is_empty() && rgb(pixels,640,16,16) == 0xdc1f3a
+            }
+            if away { assert rgb(remote,320,4,4) == 0x101010 }
+            else { assert rgb(pixels,640,4,4) == 0x101010 }
+            assert rgb(pixels,640,336,16) == 0xdc1f3a && rgb(pixels,640,536,16) == 0xdc1f3a
+            if frame < 11 {
+                assert rgb(pixels,640,16,16) == (if frame == 8 { 0xff435f } else { 0xdc1f3a })
+                assert rgb(pixels,640,216,16) == (if frame == 0 || frame == 8 || frame == 10 { 0xdc1f3a } else { 0xff435f })
+                assert (rgb(pixels,640,8,64) == 0xffcd63) == (frame == 2 || frame == 3)
+                assert (rgb(pixels,640,8,8) == 0xffcd63) == (frame == 4 || frame == 5)
+                assert (rgb(pixels,640,160,8) == 0xffcd63) == (frame == 6 || frame == 7 || frame == 10)
+            }
+            advance(mut desk,mut host,a,b,frame)?
+            desk.present_output(mut host,0)?
+            assert desk.frame_pending(a)? == away
+            if desk.output_needs_frame(secondary)? { desk.present_output(mut host,secondary)? }
+            assert !desk.frame_pending(a)? && !desk.frame_pending(b)?
+            host.flush()
+            frame += 1
         }
-        assert frames == 2
-        std.sys.Stdio.write_out("two 300x150 SHM frames at 125% verified by wlcompositor\n")?
+        assert frame == 111
+        std.sys.Stdio.write_out("wlcompositor: 111 + 3 SHM frames, two outputs, migration on power-off, counter, title, scale, buttons and focus verified.\n")?
     }
 }

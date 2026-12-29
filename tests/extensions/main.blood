@@ -10,7 +10,9 @@ priv fn run() needs { wlserver.Native, wlext.Native, std.sys.Stdio } fails { wls
     std.sys.Stdio.write_out("ready\n")?
     while true {
         for event in host.dispatch(2000)? {
+            let restricted = if event is .Disconnected(id) { broker.identity(id).is_some() } else { false }
             if broker.handle(mut host,event)? { continue }
+            if restricted { std.sys.Stdio.write_out("peer released\n")? }
             if event is .Ready { source, .. } && source == shutdown { return }
             if event is .Connected(client) {
                 if broker.identity(client) is .Some(info) {

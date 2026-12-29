@@ -2,7 +2,7 @@
 
 The supported ABI is little-endian Linux x86-64. The 0.1.4 release checks used Blood 0.0.23 and 0.0.25, libwayland 1.26.0 and wayland-protocols 1.50. Pin generated packages by revision while the API is in preview.
 
-The 0.1.5 workspace pins Blood 0.0.26. Compatibility tests also cover 0.0.23. See the [verification log](RELEASE.md) for the current matrix. Desktop Ready results below describe 0.1.4. The two compilers use separate workspaces. The previously published 0.1.3 suite had 22 tests. [Current coverage](PROTOCOLS.md) distinguishes hardware, live compositors and controlled protocol peers. All three scanner modes matched the system scanner for 202 interfaces, 1,003 messages and 63 notices across 64 XML files. The checks below exercise a subset of those protocols over live connections.
+The 0.1.6 workspace pins Blood 0.0.26. Core compatibility tests also cover 0.0.23 and 0.0.25. See the [verification log](RELEASE.md) for the current matrix. Desktop Ready results below describe 0.1.4. Each compiler uses a separate workspace. The previously published 0.1.3 suite had 22 tests. [Current coverage](PROTOCOLS.md) distinguishes hardware, live compositors and controlled protocol peers. All three scanner modes matched the system scanner for 202 interfaces, 1,003 messages and 63 notices across 64 XML files. The checks below exercise a subset of those protocols over live connections.
 
 | Environment | Coverage |
 | --- | --- |
@@ -16,6 +16,23 @@ The 0.1.5 workspace pins Blood 0.0.26. Compatibility tests also cover 0.0.23. Se
 | Mar Morto | Separate local compositor with SDK and bwl clients, two frames, resize and shutdown. [Captured SDK frames](COOKBOOK.md#consume-the-sdk-from-a-compositor) |
 
 The client supports one reader per connection. Dynamic `new_id` is supported for registry binding. See the [client](LOOP.md) and [server](SERVER.md#shared-memory) guides for ownership rules and supported SHM formats.
+
+## 0.1.6 development checks
+
+- [Virtual outputs](VIRTUAL-OUTPUTS.md) exercise independent presentation,
+  explicit scaling and hotplug during a move or resize.
+- [Client ABI](CLIENT-ABI.md) compares a single C executable with two libraries.
+- [Official UI adapter](UI-ADAPTER.md) drives two windows in a private session.
+
+### Nested desktop startup
+
+`tests/sdk.sh --release` runs a [private parent](../tests/desktop_parent/main.blood)
+against the real nested desktop. It queues a child registry request and
+waits for two XDG ping replies before allowing the initial configure.
+The child must receive no globals during the wait. A 720 × 480 parent
+must give the child a first configure of 432 × 320. A separate run sends
+close instead of configure and checks for a clean exit without an ack.
+Each pair has a ten-second deadline and must remove its sockets.
 
 ## 0.1.5 Native Performance
 
@@ -150,6 +167,25 @@ tests/interop.sh --fetch
 ```
 
 ## Sustained traffic
+
+The [manual stability workflow](../.github/workflows/stability.yml) checks
+out the dispatch SHA and runs `tests/bench.sh soak` with four clients for
+7,200 seconds. The command has a 135-minute deadline inside a 165-minute
+job. For a short local check, use a fresh log directory.
+
+```sh
+logs=$(mktemp -d)
+STRESS_LOG_DIR="$logs" STRESS_SECONDS=3 STRESS_CLIENTS=4 tests/bench.sh soak
+cat "$logs/samples.tsv" "$logs/final.tsv"
+```
+
+`samples.tsv` records the first completed group after warmup, progress
+every 15 seconds and the last group. `final.tsv` appears only after the
+duration and resource checks pass. The workflow also saves the console
+log and a result with the revision, exit code when available and status
+(`success`, `failed` or `interrupted`). It attempts the upload on failure
+and cancellation. Losing the runner can prevent the upload. A partial log
+alone cannot establish a pass.
 
 Run `tests/bench.sh stress` to keep a single private server alive through successive groups of eight clients for two minutes. Every client checks 1,024 warmup and 8,192 timed echoes, then reconnects through a new process. The test samples server RSS and open descriptors between groups. It fails on a client error, server exit, more than one extra group's worth of descriptors or more than 4 MiB of final RSS growth. For a five-minute run, use `STRESS_SECONDS=300 STRESS_CLIENTS=8 tests/bench.sh stress`. Use a separate sanitizer pass for leak detection.
 

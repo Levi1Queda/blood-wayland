@@ -1,0 +1,120 @@
+namespace wlclientabi
+
+priv extern service Listener {
+    @indirect fn global(callback: u64, data: u64, registry: u64, name: u32, @ptr interface: [u8], version: u32)
+    @indirect fn format(callback: u64, data: u64, shm: u64, format: u32)
+    @indirect fn released(callback: u64, data: u64, buffer: u64)
+    @indirect fn removed(callback: u64, data: u64, registry: u64, name: u32)
+}
+
+priv fn send_all(fd: i32, bytes: [u8]) -> i32 needs { Native } {
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        match try Native.send(fd,bytes[pos..],bytes.len()-pos,16384) { // MSG_NOSIGNAL
+            .Ok(n) if n > 0 => pos += n.to_u64()
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) => return e.code
+            _ => return std.os.EPIPE
+        }
+    }
+    0
+}
+
+// Linux x86-64 iovec (16), CMSG_SPACE(sizeof(int)) (24), payload (16).
+// The sender borrows the pool FD. Send rights once, even on a short write.
+priv fn send_pool(fd: i32, bytes: [u8], pool_fd: u32) -> i32 needs { Native } {
+    if bytes.len() != 16 { return std.os.EPROTO }
+    let base = Native.alloc(1,56)
+    if base == 0 { return 12 } // ENOMEM
+    defer Native.free(base)
+    let _ = Native.put_words(base,[base+40,16,20,0x100000001,pool_fd.to_u64()],40)
+    let _ = Native.put_bytes(base+40,bytes,16)
+    let header: [u64; 7] = [0,0,base,1,base+16,24,0]
+    loop {
+        match try Native.sendmsg(fd,header,16384) {
+            .Ok(n) if n > 0 => return send_all(fd,bytes[n.to_u64()..])
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) => return e.code
+            _ => return std.os.EPIPE
+        }
+    }
+}
+
+priv fn receive(fd: i32, mut bytes: [u8]) -> i32 needs { Native } {
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        let n = bytes.len()-pos
+        match try Native.recv(fd,mut bytes[pos..],n,0) {
+            .Ok(k) if k > 0 => pos += k.to_u64()
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) => return e.code
+            _ => return std.os.EPIPE
+        }
+    }
+    0
+}
+
+priv fn notify(d: Display, opcode: u32, payload: [u8]) -> bool needs { Native, Listener } {
+    if payload.len() < 4 { return false }
+    let name = std.bytes.load_u32_le(payload,0)
+    let ptr = d.display.owner+REGISTRY
+    if opcode == 1 && payload.len() == 4 {
+        if d.listener != 0 {
+            let callback = word(d.listener+8)
+            if callback != 0 { Listener.removed(callback,d.data,ptr,name) }
+        }
+        return true
+    }
+    if opcode != 0 || payload.len() < 16 { return false }
+    let n = std.bytes.load_u32_le(payload,4).to_u64()
+    if n < 2 || 12+((n+3)/4)*4 != payload.len() || payload[7+n] != 0 { return false }
+    for i in 8..(7+n) { if payload[i] == 0 { return false } }
+    let version = std.bytes.load_u32_le(payload,payload.len()-4)
+    if d.listener != 0 {
+        let callback = word(d.listener)
+        if callback != 0 { Listener.global(callback,d.data,ptr,name,payload[8..8+n],version) }
+    }
+    true
+}
+
+priv fn sync(d: Display, callback: u32, mut count: i32) -> i32 needs { Native, Listener } {
+    let request = std.bytes.Bytes.new()
+    request.push_u32_le(1)
+    request.push_u32_le(12u32 << 16)
+    request.push_u32_le(callback)
+    let sent = send_all(d.fd,request)
+    if sent != 0 { return sent }
+    let header: [u8; 8] = [0; 8]
+    let body: [u8; 4096] = [0; 4096]
+    loop {
+        let error = receive(d.fd,mut header)
+        if error != 0 { return error }
+        let target = std.bytes.load_u32_le(header,0)
+        let fields = std.bytes.load_u32_le(header,4)
+        let opcode = fields & 65535
+        let size = (fields >> 16).to_u64()
+        if size < 8 || size%4 != 0 || size-8 > body.len() { return std.os.EPROTO }
+        let problem = receive(d.fd,mut body[..size-8])
+        if problem != 0 { return problem }
+        if target == 1 && opcode == 1 && size == 12 { continue } // delete_id, no ID reuse
+        count += 1
+        if target == callback && opcode == 0 && size == 12 { return 0 }
+        if target != 0 && target == d.shm.id && opcode == 0 && size == 12 {
+            if d.shm_listener != 0 {
+                let handler = word(d.shm_listener)
+                if handler != 0 { Listener.format(handler,d.shm_data,d.display.owner+SHM,std.bytes.load_u32_le(body,0)) }
+            }
+            continue
+        }
+        if target != 0 && target == d.buffer.id && opcode == 0 && size == 8 {
+            if d.buffer_listener != 0 {
+                let handler = word(d.buffer_listener)
+                if handler != 0 { Listener.released(handler,d.buffer_data,d.display.owner+BUFFER) }
+            }
+            continue
+        }
+        if target == 0 || target != d.registry.id || !notify(d,opcode,body[..size-8]) {
+            return std.os.EPROTO
+        }
+    }
+}

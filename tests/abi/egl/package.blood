@@ -1,0 +1,11 @@
+Package {
+    name: "wleglabi"
+    version: "0.1.6"
+    ffi: Ffi {
+        symbols: [
+            "wl_egl_window_create", "wl_egl_window_get_attached_size",
+            "wl_egl_window_resize", "wl_egl_window_destroy",
+            "calloc", "free", "memcpy", "@indirect"
+        ]
+    }
+}

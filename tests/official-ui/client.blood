@@ -1,85 +1,136 @@
 namespace uiprobe
 
-// A minimal software skin for the official UI engine's projected button.
-// The engine owns layout, hit testing and dispatch. wlwindow owns the loop.
-@derive(Copy, Eq)
-priv enum Msg { Toggle }
-priv struct State { active: bool = false }
+enum Msg { Decrement, Increment, Edit(str) }
+struct Counter { value: i32 = 0, percent: u32 = 100, title: str = "ação!" }
 
-priv fn draw(s: State, mut v: ui.View<Msg>) {
-    v.col("root",ui.Box { h: .Fill }) { mut v =>
-        let width: f32 = if s.active { 160.0 } else { 96.0 }
-        v.button_box("toggle",if s.active { "ON" } else { "OFF" },
-            .Fixed { pt: width },.Fixed { pt: 48.0 },ui.StyleId.none(),.Toggle)
+impl ui.App<Msg> for Counter {
+    fn draw(s: Counter, mut v: ui.View<Msg>) {
+        v.col("root",ui.Box { h: .Fill, pad: ui.Insets.all(8.0), gap: 8.0 }) { mut v =>
+            v.row("buttons",ui.Box { h: .Fixed(48.0), gap: 8.0 }) { mut v =>
+                v.button_box("minus","-",.Fill,.Fill,ui.StyleId.none(),.Decrement)
+                v.text_box("count","${s.value}",.Fixed(64.0),.Fill,ui.StyleId.none())
+                v.button_box("plus","+",.Fill,.Fill,ui.StyleId.none(),.Increment)
+            }
+            v.row("details",ui.Box { h: .Fixed(40.0), gap: 8.0 }) { mut v =>
+                v.field("title","Title",s.title,ui.FieldSpec { h: .Fill }) { move text => .Edit(move text) }
+                v.text_box("scale","${s.percent}%",.Fixed(72.0),.Fill,ui.StyleId.none())
+            }
+        }
+    }
+
+    fn on(mut s: Counter, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Decrement => s.value -= 1
+            .Increment => s.value += 1
+            .Edit(text) => s.title = text.clone()
+        }
     }
 }
 
-priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    if msg is .Toggle { s.active = !s.active }
-    move cmds
-}
-
-priv struct Software {
-    image: wlrender.Canvas
-    scale: f32
-    draws: u32 = 0
-}
-
-impl ui.engine.Backend for Software {
-    fn projects_paint() -> bool { true }
-    fn fullscreen(mut _sh: Software) {}
-    fn access(mut _sh: Software, _a: ui.engine.Access) {}
-    fn present(mut sh: Software, decl: ui.engine.Decl, _shown: ui.engine.Shown, out: ui.engine.Projected, _kind: ui.engine.FrameKind) {
-        sh.image.clear(0xff101010)
-        for q in out.quads {
-            if !out.hits.any({ hit => hit.kind is .Button && hit.at == q.at }) { continue }
-            let r = q.at
-            sh.image.fill((r.x*sh.scale).to_i32(),(r.y*sh.scale).to_i32(),
-                (r.w*sh.scale).to_i32(),(r.h*sh.scale).to_i32(),0xffdc1f3a)
-        }
-        for run in out.runs {
-            let start = run.text_at.to_u64()
-            let label = std.text.from_utf8_slice(decl.bytes[start..start+run.text_len.to_u64()]) ?? ""
-            sh.image.text((run.at.x*sh.scale).to_i32(),(run.at.y*sh.scale).to_i32(),label,2,0xffffffff)
-        }
-        sh.draws += 1
+priv fn verify(scene: ui.Scene<Msg>, s: Counter, frame: u32) {
+    let buttons = ui.key("root").child("buttons")
+    let wide = frame >= 11 && frame%2 == 1
+    let width: f32 = if wide { 288.0 } else { 240.0 }
+    let button = (width-96.0)/2.0
+    assert scene.vp().w == width && scene.vp().h == (if wide { 144.0 } else { 120.0 })
+    assert scene.rect_of(buttons.child("minus")) == .Some(ui.Rect.new(8.0,8.0,button,48.0))
+    assert scene.rect_of(buttons.child("count")) == .Some(ui.Rect.new(width/2.0-32.0,8.0,64.0,48.0))
+    assert scene.rect_of(buttons.child("plus")) == .Some(ui.Rect.new(width-8.0-button,8.0,button,48.0))
+    assert s.title == (if frame < 3 { "ação!" } else { "ação" })
+    assert s.percent == (if frame < 11 { 125 } else if frame == 110 { 100 } else { 150 })
+    if frame == 2 || frame == 3 || frame == 12 {
+        assert scene.focused() == ui.key("root").child("details").child("title")
+    } else if frame > 0 {
+        let target = if frame == 4 || frame == 5 || frame == 8 { "minus" } else { "plus" }
+        assert scene.focused() == buttons.child(target)
     }
+    let expected: i32 = match frame {
+        0 | 5 | 6 | 8 => 0
+        1 | 2 | 3 | 4 | 7 | 9 => 1
+        _ => 2
+    }
+    assert s.value == expected
 }
 
 pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
     provide { wlgen.Native } {
         let app = wlwindow.App.open()?
         defer app.close()
-        let id = app.window(wlwindow.Options { title: "Official UI", width: 240, height: 120, decorations: .None })?
-        let scene = ui.Scene.open<Msg>(32,240.0,120.0)
-        defer scene.close()
-        scene.prefer(.Instant)
-        let state = State {}
-        let sh = Software { image: wlrender.Canvas.new(300,150)?, scale: 1.25 }
-        let x: f32 = -1.0
-        let y: f32 = -1.0
-        let dirty = true
-        while !app.closed(id) {
+        let first = app.window(wlwindow.Options { title: "A", width: 240, height: 120, decorations: .None })?
+        let second = app.window(wlwindow.Options { title: "B", width: 240, height: 120, decorations: .None })?
+        let a = wlui.Surface.open<Msg>(first)?
+        defer a.close()
+        let b = wlui.Surface.open<Msg>(second)?
+        defer b.close()
+        let left = Counter {}
+        let right = Counter {}
+        let frames: u32 = 0
+        let other: u32 = 0
+        let leaves: u32 = 0
+        while !app.closed(first) || !app.closed(second) {
             for e in app.poll(500)? {
-                match e {
-                    .Pointer { x: px, y: py, .. } => { x = px.to_f32(); y = py.to_f32() }
-                    .Button { button: 272, down, .. } => {
-                        let input: ui.Input = if down { .Down { x, y } } else { .Up { x, y } }
-                        scene.input_with(mut state,input,draw,on)
-                        if state.active { dirty = true }
-                    }
-                    _ => ()
+                if e is .Resize { id, scale, .. } {
+                    if id == first { left.percent = scale*100/120 }
+                    if id == second { right.percent = scale*100/120 }
                 }
+                if e is .Focus { id, entered: false, .. } && id == first { leaves += 1 }
+                a.event(mut left,e)
+                b.event(mut right,e)
             }
-            if !dirty || !app.ready(id) { continue }
-            let size = app.size(id)?
-            assert size.width == sh.image.width() && size.height == sh.image.height()
-            let _ = scene.step_with(state,mut sh,ui.OutlineText {},draw)
-            let .Some(r) = scene.rect_of(ui.key("root").child("toggle")) else { fail wlgen.Error.Protocol }
-            assert r.w == (if state.active { 160.0 } else { 96.0 })
-            dirty = !app.present(id,sh.image.bytes())?
+            if a.present(mut app,mut left)? {
+                verify(a.scene,left,frames)
+                frames += 1
+            }
+            if b.present(mut app,mut right)? {
+                assert right.value == 0 && right.title == "ação!" && b.scene.focused().is_none()
+                other += 1
+            }
         }
-        assert state.active && sh.draws == 2
-        std.sys.Stdio.write_out("ui.Scene received the pointer click and updated the button\n")?
+        assert frames == 111 && other == 3 && leaves >= 1
+        assert left.value == 2 && right.value == 0 && left.percent == 100 && right.percent == 100
+        std.sys.Stdio.write_out("ui.Scene: A 0 -> 1 -> 0 -> 1 -> 0 -> 1 -> 2, B 0. Title edited, focus restored, 100 resizes.\n")?
     }
+}
+
+test "drop unfocused, repeated and foreign input and cancel capture on blur" {
+    let surface = wlui.Surface.open<Msg>(1)?
+    defer surface.close()
+    let paint = wlui.Software.new(240,120,120)?
+    let counter = Counter {}
+    surface.scene.input(mut counter,.Resize { width: 240.0, height: 120.0 })
+    let _ = surface.scene.step(counter,mut paint,ui.OutlineText {})
+    surface.event(mut counter,.Focus { id: 1, entered: true, serial: 1 })
+    surface.event(mut counter,.Pointer { id: 1, x: 204.0, y: 32.0, px: 255.0, py: 40.0 })
+    surface.event(mut counter,.Button { id: 1, button: 272, down: true, serial: 2 })
+    assert surface.scene.pressed() == ui.key("root").child("buttons").child("plus")
+    surface.event(mut counter,.Focus { id: 1, entered: false, serial: 3 })
+    assert surface.scene.pressed().is_none()
+    surface.event(mut counter,.Button { id: 1, button: 272, down: false, serial: 4 })
+    surface.event(mut counter,.Repeat { id: 1, key: 28 })
+    surface.event(mut counter,.Key { id: 1, key: 28, down: true, serial: 5 })
+    surface.event(mut counter,.Focus { id: 1, entered: true, serial: 6 })
+    surface.event(mut counter,.Key { id: 2, key: 28, down: true, serial: 7 })
+    surface.event(mut counter,.Key { id: 1, key: 28, down: false, serial: 8 })
+    assert counter.value == 0
+    surface.event(mut counter,.Key { id: 1, key: 28, down: true, serial: 9 })
+    assert counter.value == 1
+}
+
+test "Shift+Tab from no focus selects the last control and accepts committed UTF-8" {
+    let surface = wlui.Surface.open<Msg>(1)?
+    defer surface.close()
+    let paint = wlui.Software.new(240,120,120)?
+    let counter = Counter { title: "" }
+    surface.scene.input(mut counter,.Resize { width: 240.0, height: 120.0 })
+    let _ = surface.scene.step(counter,mut paint,ui.OutlineText {})
+    surface.event(mut counter,.Focus { id: 1, entered: true, serial: 1 })
+    surface.event(mut counter,.Modifiers { depressed: 1, latched: 0, locked: 0, group: 0 })
+    surface.event(mut counter,.Key { id: 1, key: 15, down: true, serial: 2 })
+    assert surface.scene.focused() == ui.key("root").child("details").child("title")
+    surface.commit(mut counter,2,"wrong window")
+    surface.commit(mut counter,1,"ação",true)
+    assert counter.title == "ação"
+    surface.event(mut counter,.Focus { id: 1, entered: false, serial: 3 })
+    surface.commit(mut counter,1,"late")
+    assert counter.title == "ação"
 }

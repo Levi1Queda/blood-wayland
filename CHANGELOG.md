@@ -2,6 +2,13 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## 0.1.6 · Desktop Bridge (release candidate)
+
+- Run the [two-window UI example](docs/UI-ADAPTER.md) on a private compositor. Exercise keyboard and pointer input, optional ABNT2 composition, independent state, resizing, explicit fractional scales and migration on power-off.
+- Compare the [experimental client ABI](docs/CLIENT-ABI.md) with Wayland 1.26.0 using a single C executable, including a 2 × 2 SHM buffer and release. Keep all ABI experiments isolated from the system.
+- Add [simulated 60 and 120 Hz output tests](docs/VIRTUAL-OUTPUTS.md), a [windowless observer](examples/windowless-observer/) pinned to 0.1.5 and a manual [stability workflow](docs/TESTING.md#sustained-traffic).
+- Wait for the parent configure before serving nested desktop clients. End a move or resize when unplugging an output forces the window to migrate.
+
 ## [0.1.5] - 2026-12-28 · Native Performance
 
 - Add independent byte-budgeted reads and writes, with progress counts and descriptor queue sizes.

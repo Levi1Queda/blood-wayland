@@ -29,9 +29,8 @@ if release:
             or git("status", "--porcelain")):
         sys.exit(f"Build the release site from a clean checkout of {ref}")
     index = index.replace(raw + "main/", raw + f"v{version}/").replace(
-        "blood-wayland/tree/main", f"blood-wayland/tree/v{version}").replace(
-        "Native Performance development build", "Native Performance developer preview")
-entries = re.findall(re.escape(raw) + r"(main|v[0-9.]+)/(docs/[A-Z]+\.md)\)", index)
+        "blood-wayland/tree/main", f"blood-wayland/tree/v{version}")
+entries = re.findall(re.escape(raw) + r"(main|v[0-9.]+)/(docs/[A-Z-]+\.md)\)", index)
 tag, = {version for version, _ in entries}
 sources = ["README.md"] + [path for _, path in entries]
 bundle = []

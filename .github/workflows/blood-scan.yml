@@ -2,7 +2,7 @@ name: Blood scan
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'validation/**']
   pull_request:
 
 permissions:

@@ -1,6 +1,100 @@
 # Release verification
 
-The scanner and package templates use version 0.1.5. Keep the SDK and each generated package pinned to their own revisions.
+The scanner and package templates use version 0.1.6. Keep the SDK and each generated package pinned to their own revisions.
+
+## 0.1.6 Desktop Bridge • release candidate • 2026-12-29
+
+Fedora 45 Linux x86-64, Clang 23.1.8, system Wayland 1.26.0,
+wayland-protocols 1.50. The 0.0.25 and 0.0.26 compiler archives matched
+the SHA-256 values in CI. Each run used a separate source copy and
+`BLOOD_TOOLCHAIN=local`.
+
+- Core development verification passed on Blood 0.0.23, 0.0.25 and 0.0.26.
+  The 0.0.23 run exposed a race in the broker fixture. The reconnect now
+  waits for the broker to process the previous disconnect before claiming
+  the single peer slot. The 0.0.23 and 0.0.25 reruns passed.
+- The optimized 0.0.26 suite passed with a cold verdict cache, runtime
+  scrubbing, all protocols, both clipboard selections and headless Cage.
+  It recorded 73 unit executions including repeats. All three scanner
+  modes matched 64 XML files, 202 interfaces, 1,003 messages and 63 notices.
+  Both controlled startup paths and the nested desktop passed. All six
+  CLI templates built separately. The site check covered 6 pages and 27 guides.
+- On 0.0.26, the public signature index matched 0.1.5. Two package exports
+  produced identical Git revisions. The combined Git consumer created and
+  destroyed a surface. AddressSanitizer passed the multi-client and
+  393,216-byte clipboard checks.
+- [Desktop Bridge](UI-ADAPTER.md) passed three input tests including real
+  ABNT2 composition. The two windows submitted 111 and 3 frames. The counter
+  retained its state through 100 resizes, keyboard focus traversal on the
+  secondary output and migration when it powered off. Scales are explicit.
+  The supported demo stages pinned upstream sources in a temporary workspace.
+  Direct external `.Blood` linking still fails on a Clang resource header.
+- [Client ABI](CLIENT-ABI.md) covered 14 of 86 exports. Each library passed
+  100 registry cycles, 100 SHM frames and 100 peer closures with three open
+  descriptors before and after. The [EGL fixture](EXPERIMENTS.md#experimental-libwayland-egl-abi)
+  passed three Blood tests and four export checks including driver callbacks.
+  Both experiments run separately from the default SDK.
+- The 30-second four-client run completed 2,464 connections and 22,708,224
+  checked replies. Samples showed nine descriptors and 2,436–2,456 KiB RSS.
+  Hosted CI, Weston, a fresh Blood Scanner classification and the two-hour
+  [stability run](TESTING.md#sustained-traffic) remain unverified.
+
+### Reproduce the main candidate checks
+
+```sh
+tests/verify.sh
+BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 WL_CLIPBOARD_TEST=1 tests/verify.sh --release --headless
+examples/desktop-bridge.sh --headless --verify
+tests/client-abi.sh
+tests/egl-abi.sh
+scripts/test-distribution.sh
+tests/devtools.sh --templates
+tests/asan.sh
+python3 tests/site.py
+```
+
+### Earlier development checks with Blood 0.0.23
+
+Local Fedora 45 x86-64, Blood 0.0.23 (304e45c1, store ce5d0f30) with
+`BLOOD_TOOLCHAIN=local`, Clang 23.1.8, GCC 16.2.1, libwayland and
+wayland-scanner 1.26.0, wayland-protocols 1.50. All displays were private.
+
+- The optimized v0.1.5 desktop produced a 768 × 480 first frame instead
+  of 432 × 320 on launch 9. The [controlled parent](../tests/desktop_parent/main.blood)
+  detected early registry replies in 5/5 attempts per scenario on that binary.
+  After the fix, delayed configure and close before configure passed 20/20
+  each. The two-desktop capture passed 20/20 and the 393,216-byte clipboard
+  exchange passed 5/5 in separate runs.
+- `tests/sdk.sh --release` passed 19 unit tests, check, lint, builds and
+  integration checks including both startup paths. The separate run of
+  `WL_CLIPBOARD_TEST=1 tests/compositor.sh --dev` passed six unit tests and both selections.
+  These counts overlap. The public signature index from `scripts/api.sh`
+  matched `v0.1.5:docs/API.md` byte for byte.
+- The integrated development checkout passed `tests/verify.sh`, including
+  24 scanner tests, 4 XMLs, 33 interfaces, 212 messages and 3 notices in
+  all three modes. The same copy passed the two-window UI test with
+  `tests/official-ui.sh --compat-0.0.23`. The earlier separate run of
+  `scripts/test-distribution.sh` reproduced identical Git revisions across
+  two exports. The combined client/server consumer created and destroyed
+  a surface in both development and optimized builds.
+- Two separate three-second, four-client smoke runs completed. The final
+  run recorded 220 connections, 2,027,520 checked echoes, RSS from 2,428
+  to 2,464 KiB, nine descriptors and exit code 0. Local simulations
+  checked failure, timeout, cancellation and incomplete records.
+- The [optional UI adapter](UI-ADAPTER.md) used the 0.0.26 UI sources
+  with the 0.0.23 compiler. Two input tests and five optimized runs
+  passed. Each run checked 111 frames on A and three on B across 100
+  resizes. A deliberately incorrect pixel failed at the expected location.
+  The UTF-8 commit was synthetic in this earlier run.
+- [Virtual outputs](VIRTUAL-OUTPUTS.md) passed development and optimized
+  builds with 1,000 moves, 100 drag cycles, four explicit scales and zero
+  idle repaints at 180 simulated deadlines. Unplugging the secondary could
+  undo migration on the next pointer motion during both move and resize.
+  The regression tests now check both cases and the final resize state.
+- [Client ABI](CLIENT-ABI.md) matched the system library for 100 normal
+  cycles and 100 peer closures per library. A separate two-cycle run
+  reproduced the match. The same C executable loaded each implementation
+  in isolation. This earlier version covered 10 of 86 client exports.
 
 ## 0.1.5 Native Performance • 2026-12-28
 

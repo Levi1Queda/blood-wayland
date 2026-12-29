@@ -58,6 +58,16 @@ priv fn nested(mut b: Backend, mut host: wlserver.Server) needs { wlserver.Nativ
     defer app.close()
     let id = app.window(wlwindow.Options { title: "Blood Desktop", width: b.settings.width, height: b.settings.height, scale: false })?
     let ctl = Controls {}
+    // Configure the virtual output before handling the first child request.
+    // The parent can choose a size different from the requested window size.
+    while !app.ready(id) {
+        for event in app.poll(1000)? {
+            input(mut b.desk,mut host,mut ctl,event)?
+        }
+        if app.closed(id) { return }
+    }
+    let initial = app.size(id)?
+    b.desk.resize(mut host,wlcompositor.Output { width: initial.width, height: initial.height })?
     app.watch(host.poll_fd())?
     while !app.closed(id) && !idle(b) {
         for event in app.poll(if host.has_pending() { 0u32 } else { 1000u32 })? {

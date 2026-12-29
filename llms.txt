@@ -1,10 +1,14 @@
 # blood-wayland
 
-> Wayland SDK for Anomaly's Blood programming language on Linux x86-64. Generate typed client (wlgen) and server (wlserver) bindings from Wayland protocol XML. The runtime calls system libwayland through FFI. MIT, 0.1.5 Native Performance developer preview.
+> Wayland SDK for Anomaly's Blood programming language on Linux x86-64. Generate typed client (wlgen) and server (wlserver) bindings from Wayland protocol XML. The runtime calls system libwayland through FFI. MIT, 0.1.6 Desktop Bridge developer preview.
 
 The repository name is blood-wayland (sometimes searched as bloodwayland). Use the scanner for standard or custom protocols. The headless example runs a real xdg-shell client and a private server without a desktop or GPU. wlwindow handles application state. wlcompositor is experimental and supports virtual software outputs. The standalone native wire backend is opt-in. Applications must provide management policy.
 
 ## Start here
+
+- [Two-window UI adapter](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/UI-ADAPTER.md)
+- [Experimental C client](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/CLIENT-ABI.md)
+- [Virtual outputs](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/VIRTUAL-OUTPUTS.md)
 
 - [Official UI, EGL window ABI and virtual outputs](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/EXPERIMENTS.md)
 
@@ -31,7 +35,7 @@ The repository name is blood-wayland (sometimes searched as bloodwayland). Use t
 - [Experimental native wire endpoints and limitations](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/NATIVE.md)
 - [Optional GLES, DMA-BUF and explicit synchronization](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/EGL.md)
 - [Design inputs and package boundaries](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/ARCHITECTURE.md)
-- [Migrate from 0.1.4 and regenerate dependencies](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/MIGRATION.md)
+- [Migrate from 0.1.5 and regenerate dependencies](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/MIGRATION.md)
 - [Common failures and recovery](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/TROUBLESHOOTING.md)
 - [Tested protocol coverage and limitations](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/PROTOCOLS.md)
 - [Measured allocations, presentation, stress and comparisons](https://raw.githubusercontent.com/Levi1Queda/blood-wayland/main/docs/PERFORMANCE.md)

@@ -7,6 +7,18 @@ if [[ ! $seconds =~ ^[1-9][0-9]*$ || ! $clients =~ ^[1-9][0-9]*$ ]] || ((clients
     echo 'Use a positive STRESS_SECONDS and 1..128 STRESS_CLIENTS.' >&2
     exit 2
 fi
+# compare.sh removes its temporary workspace. Keep samples outside it.
+logs=${STRESS_LOG_DIR:-}
+if [[ -n $logs ]]; then
+    [[ $logs == /* && -d $logs ]] || { echo 'STRESS_LOG_DIR must be an existing absolute directory.' >&2; exit 2; }
+    for file in samples.tsv final.tsv final.tmp; do
+        if [[ -e $logs/$file || -L $logs/$file ]]; then echo "Output already exists: $logs/$file" >&2; exit 2; fi
+    done
+fi
+record() {
+    printf '%s\n' "$1"
+    if [[ -n $logs ]]; then printf '%s\n' "$1" >> "$logs/samples.tsv"; fi
+}
 mkdir -m700 runtime
 export XDG_RUNTIME_DIR="$PWD/runtime"
 coproc HOST { exec ./server; }
@@ -27,7 +39,8 @@ export WAYLAND_DISPLAY=$socket
 wave() {
     local pids=() i child status=0
     for ((i=0; i<clients; i++)); do
-        timeout -k 1 15 ./client 32 >/dev/null &
+        # Keep clients in the outer timeout's process group during cancellation.
+        timeout --foreground -k 1 15 ./client 32 >/dev/null &
         pids+=("$!")
     done
     for child in "${pids[@]}"; do
@@ -48,17 +61,23 @@ base_rss=$rss
 peak_rss=$rss
 peak_fds=$fds
 completed=0
-start=$SECONDS
+# Linux uptime in centiseconds keeps the deadline independent of wall-clock adjustments.
+read -r uptime _ < /proc/uptime
+start=${uptime/./}
 next=0
-printf 'elapsed_s\tconnections\tchecked_echoes\trss_kib\tfds\n'
-while ((SECONDS-start < seconds || completed == 0)); do
+elapsed=0
+record $'elapsed_s\tconnections\tchecked_echoes\trss_kib\tfds'
+while ((elapsed < seconds)); do
     wave
     completed=$((completed+clients))
     sample
     if ((rss > peak_rss)); then peak_rss=$rss; fi
     if ((fds > peak_fds)); then peak_fds=$fds; fi
-    if ((SECONDS-start >= next)); then
-        printf '%d\t%d\t%d\t%d\t%d\n' "$((SECONDS-start))" "$completed" "$((completed*9216))" "$rss" "$fds"
+    read -r uptime _ < /proc/uptime
+    elapsed=$(((10#${uptime/./} - 10#$start) / 100))
+    if ((elapsed >= next || elapsed >= seconds)); then
+        printf -v row '%d\t%d\t%d\t%d\t%d' "$elapsed" "$completed" "$((completed*9216))" "$rss" "$fds"
+        record "$row"
         next=$((next+15))
     fi
 done
@@ -68,4 +87,9 @@ printf 'connections=%d echoes=%d rss_kib=%d..%d final=%d fds=%d..%d final=%d\n' 
 if ((peak_fds > base_fds+clients || rss > base_rss+4096)); then
     echo 'Server memory or descriptor growth exceeded the stress budget.' >&2
     exit 1
+fi
+if [[ -n $logs ]]; then
+    # Only publish the completion marker after the full interval and budget checks.
+    { head -n 1 "$logs/samples.tsv"; printf '%s\n' "$row"; } > "$logs/final.tmp"
+    mv "$logs/final.tmp" "$logs/final.tsv"
 fi

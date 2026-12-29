@@ -84,14 +84,13 @@ jobs:
         if: matrix.blood == '0.0.26'
         run: tests/egl-abi.sh
 
+      - name: Compare the isolated client ABI and SHM lifecycle
+        if: matrix.blood == '0.0.26'
+        run: tests/client-abi.sh
+
       - name: Test the official UI on the private compositor
-        if: matrix.blood == '0.0.26' && github.event_name == 'workflow_dispatch'
-        run: |
-          src=$(mktemp -d)
-          trap 'rm -rf -- "$src"' EXIT
-          git init -q --object-format=sha1 "$src"
-          git -C "$src" fetch -q --no-tags --depth=1 https://github.com/anomalyco/blood.git 5e39bf1df33b6f948a10ad29dc8060682bf0233d
-          tests/official-ui.sh "$src"
+        if: matrix.blood == '0.0.26' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/validation/'))
+        run: examples/desktop-bridge.sh --headless --verify
 
       - name: Verify two-way interoperability with pinned bwl
         run: tests/interop.sh --fetch

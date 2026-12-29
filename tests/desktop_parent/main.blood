@@ -1,0 +1,117 @@
+namespace desktop_parent
+
+// A queued get_registry must survive both an accept and a request dispatch
+// opportunity. Each pong proves the nested event loop ran, without sleeps.
+priv fn barrier(mut host: wlserver.Server, wm: wlserver.Resource) needs { wlserver.Native } fails { wlserver.Error } {
+    let serial = host.next_serial()
+    wlserver.xdg_wm_base_event_ping_send(mut host,wm,serial)?
+    loop {
+        for e in host.dispatch(1000)? {
+            if wlserver.xdg_wm_base_decode_request(host,e)? is .Some(.Pong { arg_serial }) {
+                assert arg_serial == serial
+                return
+            }
+            assert !(e is .Disconnected(_))
+        }
+    }
+}
+
+priv fn first_size(mut c: wlgen.Connection) needs { wlgen.Native } fails { wlgen.Error } {
+    let _ = c.roundtrip(2000)?
+    let comp = wlgen.wl_compositor_bind(mut c,1,4)?
+    let wm = wlgen.xdg_wm_base_bind(mut c,1,1)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,wm,surface)?
+    let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    let sized = false
+    loop {
+        for e in c.dispatch(1000)? {
+            if e.source == top && wlgen.xdg_toplevel_decode_event(c,e)? is .Some(.Configure { arg_width, arg_height, .. }) {
+                assert arg_width == 432 && arg_height == 320
+                sized = true
+            }
+            if e.source == role && wlgen.xdg_surface_decode_event(c,e)? is .Some(.Configure { .. }) {
+                assert sized
+                return
+            }
+        }
+    }
+}
+
+priv struct Parent {
+    wm: wlserver.Resource
+    xdg: wlserver.Resource
+    top: wlserver.Resource
+}
+
+priv fn initial_commit(mut host: wlserver.Server) -> Parent needs { wlserver.Native } fails { wlserver.Error } {
+    let base: Option<wlserver.Resource> = .None
+    let role: Option<wlserver.Resource> = .None
+    let top: Option<wlserver.Resource> = .None
+    loop {
+        for e in host.dispatch(1000)? {
+            if e is .Disconnected(_) { fail .Closed }
+            if e is .Request { target, .. } && wlserver.xdg_wm_base_decode_request(host,e)? is .Some(.GetXdgSurface { arg_id, .. }) {
+                base = .Some(target)
+                role = .Some(arg_id)
+            } else if wlserver.xdg_surface_decode_request(host,e)? is .Some(.GetToplevel { arg_id }) {
+                top = .Some(arg_id)
+            } else if wlserver.wl_surface_decode_request(host,e)? is .Some(.Commit) {
+                let .Some(wm) = base else { fail .Protocol }
+                let .Some(xdg) = role else { fail .Protocol }
+                let .Some(window) = top else { fail .Protocol }
+                return Parent { wm, xdg, top: window }
+            }
+        }
+    }
+}
+
+priv fn exercise(mut host: wlserver.Server, early: bool) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let parent = initial_commit(mut host)?
+    let child = wlgen.Connection.open_named("blood-inner")?
+    defer child.close()
+    assert child.flush()?
+    barrier(mut host,parent.wm)?
+    barrier(mut host,parent.wm)?
+    let _ = child.dispatch(0)?
+    assert child.globals().is_empty()
+    if !early {
+        wlserver.xdg_toplevel_event_configure_send(mut host,parent.top,720,480,[])?
+        wlserver.xdg_surface_event_configure_send(mut host,parent.xdg,100)?
+        host.flush()
+        first_size(mut child)?
+    }
+    wlserver.xdg_toplevel_event_close_send(mut host,parent.top)?
+    let ack = false
+    loop {
+        for e in host.dispatch(1000)? {
+            host.track_shm(e)?
+            if e is .Disconnected(_) {
+                assert ack == !early
+                return
+            }
+            if wlserver.xdg_surface_decode_request(host,e)? is .Some(.AckConfigure { arg_serial }) {
+                assert !early && arg_serial == 100 && !ack
+                ack = true
+            }
+            if wlserver.wl_surface_decode_request(host,e)? is .Some(.Commit) { assert ack }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    let early = std.sys.Env.var("CLOSE_BEFORE_CONFIGURE") == .Some("1")
+    provide { wlserver.Native, wlgen.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let _ = host.publish(wlserver.xdg_wm_base_interface(),1)?
+        let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+        let _ = host.publish(wlserver.wl_shm_interface(),1)?
+        let socket = host.listen_auto()?
+        std.sys.Stdio.write_out("$socket\n")?
+        exercise(mut host,early)?
+    }
+    if early { std.sys.Stdio.write_out("Blood Desktop: closed before initial configure\n")? }
+    else { std.sys.Stdio.write_out("Blood Desktop: delayed 720x480 configure, first child 432x320\n")? }
+}

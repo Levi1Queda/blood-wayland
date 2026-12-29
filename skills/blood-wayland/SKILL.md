@@ -6,7 +6,7 @@ license: MIT
 
 # Wayland development in Blood
 
-Use the project's existing SDK revision when available. The examples below target the 0.1.5 Native Performance release. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
+Use the project's existing SDK revision when available. The examples below target the 0.1.6 Desktop Bridge release. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
 
 ## Verify the environment
 

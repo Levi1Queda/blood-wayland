@@ -113,7 +113,7 @@ def retired(path):
         time.sleep(0.01)
 
 
-def exercise():
+def exercise(events):
     for mode in ("bound", "blocking"):
         with issuer() as sock:
             end = create(sock, mode, mode=mode)
@@ -173,6 +173,8 @@ def exercise():
 
     # Creator and first restricted client are both gone. Ordinary pipe data
     # must not revoke the listener. Closing the writer must revoke it.
+    # A local close can race the next accept on a one-peer broker.
+    assert events.readline() == b"peer released\n"
     os.write(end, b"x")
     with connect("live") as peer:
         registry(peer, OUTPUT)
@@ -189,7 +191,7 @@ with subprocess.Popen(["../check"], stdout=subprocess.PIPE) as server:
         with issuer() as sock:
             sync(sock, 4)
             baseline = len(list(fds.iterdir()))
-            exercise()
+            exercise(server.stdout)
             sync(sock, 5)
             deadline = time.monotonic() + 2
             while len(list(fds.iterdir())) != baseline:

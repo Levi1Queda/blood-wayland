@@ -1,6 +1,6 @@
 Package {
     name: "wlext"
-    version: "0.1.5"
+    version: "0.1.6"
     deps: [Dep { name: "wlserver", allow_ffi: true }]
     ffi: Ffi { symbols: ["getsockopt", "fcntl", "poll", "accept4", "close"] }
 }

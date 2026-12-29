@@ -1,0 +1,8 @@
+Package {
+    name: "desktop_parent"
+    entry: "desktop_parent.main"
+    deps: [
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlgen", allow_ffi: true }
+    ]
+}
