@@ -54,7 +54,7 @@ jobs:
 
       - name: Verify revision and versions
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
           blood --version | grep -F 'blood 0.0.26 ('
           test "$(pkg-config --modversion wayland-client)" = 1.26.0
           test "$(pkg-config --modversion wayland-server)" = 1.26.0
