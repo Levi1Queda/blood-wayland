@@ -142,10 +142,18 @@ SDK_EXAMPLE_DIR="$PWD/../Wpet" scripts/sdk.sh --client-only /tmp/wpet-sdk app
 python3 scripts/showcase.py /tmp/blood-captures /tmp/wpet-sdk/wpet
 ```
 
-The script creates a private runtime directory and a nested Blood Desktop
-with four surfaces. It captures the outer Cage output. The three demo
-clients hold their actual submitted frames while Wpet continues running.
-The [GIF](showcase/desktop.gif) is a scaled sequence of those captures.
+The [capture driver](../scripts/showcase.blood) replays Super-drag, focus
+changes and a heart-shaped brush stroke through the [desktop controls](../examples/desktop/controls.blood).
+The compositor renders four live clients on a private 1280 × 720 output.
+FFmpeg encodes [160 frames at 20 fps](showcase/desktop.gif). The script
+also captures each app separately in headless Cage. This is scripted input
+and playback timing, not a refresh-rate test.
+
+When preparing a release, update `SAMPLE_VERSION` in the Notes example.
+The capture checks the version reported by Notes against `./bwl version`.
+Copy `desktop.gif`, `desktop.png`, `notes.png` and `capture.json` together
+from the output directory to `docs/showcase/`. Run `python3 tests/site.py`
+to check the version and hashes. The recording uses Wpet at `4cc238b`.
 
 ## Follow workspace changes
 

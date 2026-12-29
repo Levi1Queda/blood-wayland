@@ -1,0 +1,67 @@
+namespace wlui
+
+/// Opaque SHM skin for projected buttons and single-line labels.
+/// Coordinates from the engine are logical points, even at fractional scale.
+pub struct Software {
+    priv image: wlrender.Canvas
+    priv scale: f32
+}
+
+pub fn Software.new(width: i32, height: i32, scale_120: u32) -> Software fails { wlrender.Error } {
+    if scale_120 == 0 || scale_120 > 960 { fail .Size }
+    Software { image: wlrender.Canvas.new(width,height)?, scale: scale_120.to_f32()/120.0 }
+}
+
+pub fn Software.bytes(s: Software) -> [u8] { s.image.bytes() }
+
+pub fn Software.resize(mut s: Software, width: i32, height: i32, scale_120: u32) fails { wlrender.Error } {
+    if scale_120 == 0 || scale_120 > 960 { fail .Size }
+    if width != s.image.width() || height != s.image.height() {
+        s.image = wlrender.Canvas.new(width,height)?
+    }
+    s.scale = scale_120.to_f32()/120.0
+}
+
+// Round shared edges once, including the far edge of a fractional rectangle.
+priv fn bounds(r: ui.Rect, scale: f32) -> wlrender.Rect {
+    let x = (r.x*scale+0.5).to_i32()
+    let y = (r.y*scale+0.5).to_i32()
+    wlrender.Rect { x, y, width: (r.right()*scale+0.5).to_i32()-x, height: (r.bottom()*scale+0.5).to_i32()-y }
+}
+
+impl ui.engine.Backend for Software {
+    fn projects_paint() -> bool { true }
+    fn fullscreen(mut _s: Software) {}
+    fn access(mut _s: Software, _a: ui.engine.Access) {}
+
+    fn present(mut s: Software, decl: ui.engine.Decl, shown: ui.engine.Shown,
+               out: ui.engine.Projected, _kind: ui.engine.FrameKind) {
+        s.image.clear(0xff101010)
+        for hit in out.hits {
+            if !(hit.kind is .Button) { continue }
+            let r = bounds(hit.at,s.scale)
+            let state = shown.state[hit.node.to_u64()]
+            let color: u32 = if (state & ui.engine.PRESS) != 0 { 0xff9e1632 }
+                else if (state & ui.engine.HOVER) != 0 { 0xffff435f }
+                else { 0xffdc1f3a }
+            let edge: i32 = 0
+            if shown.focus_visible && (state & ui.engine.FOCUS) != 0 {
+                s.image.fill(r.x,r.y,r.width,r.height,0xffffcd63)
+                edge = (2.0*s.scale).to_i32()
+            }
+            s.image.fill(r.x+edge,r.y+edge,r.width-edge*2,r.height-edge*2,color)
+        }
+        let font = std.num.max(1i32,(2.0*s.scale).to_i32())
+        for run in out.runs {
+            if run.alpha <= 0.0 { continue }
+            let start = run.text_at.to_u64()
+            let label = std.text.from_utf8_slice(decl.bytes[start..start+run.text_len.to_u64()]) ?? ""
+            let r = bounds(ui.engine.clip_to(run.clip,run.at),s.scale)
+            let cells: i32 = 0
+            for _ in label.chars() { cells += 1 }
+            let width = (6*cells-1)*font
+            if cells == 0 || width > r.width || 7*font > r.height || label.contains("\n") { continue }
+            s.image.text(r.x+(r.width-width)/2,r.y+(r.height-7*font)/2,label,font,0xffffffff)
+        }
+    }
+}

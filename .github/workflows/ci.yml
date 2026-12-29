@@ -32,7 +32,7 @@ jobs:
       - name: Install build tools in Fedora 45
         run: |
           dnf install -y --setopt=install_weak_deps=False git-core clang lld gcc pkgconf-pkg-config \
-            wayland-devel wayland-protocols-devel weston gawk diffutils findutils tar gzip
+            wayland-devel wayland-protocols-devel libxkbcommon-devel xkeyboard-config libX11-common weston gawk diffutils findutils tar gzip
           archive=blood-${{ matrix.blood }}-linux-x86_64.tar.gz
           curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${{ matrix.blood }}/$archive"
           echo "${{ matrix.sha256 }}  $archive" | sha256sum -c -
@@ -84,26 +84,37 @@ jobs:
         if: matrix.blood == '0.0.26'
         run: tests/egl-abi.sh
 
-      - name: Test the official UI on the private compositor
-        if: matrix.blood == '0.0.26' && github.event_name == 'workflow_dispatch'
+      - name: Compare the isolated client ABI and SHM lifecycle
+        if: matrix.blood == '0.0.26'
         run: |
-          src=$(mktemp -d)
-          trap 'rm -rf -- "$src"' EXIT
-          git init -q --object-format=sha1 "$src"
-          git -C "$src" fetch -q --no-tags --depth=1 https://github.com/anomalyco/blood.git 5e39bf1df33b6f948a10ad29dc8060682bf0233d
-          tests/official-ui.sh "$src"
+          ABI_WESTON=1 ABI_BENCH_TSV="$RUNNER_TEMP/abi.tsv" BENCH_ROUNDS=3 tests/client-abi.sh
+          test "$(wc -l < "$RUNNER_TEMP/abi.tsv")" -eq 7
+
+      - name: Test the official UI on the private compositor
+        if: matrix.blood == '0.0.26' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/validation/'))
+        run: examples/desktop-bridge.sh --headless --verify
+
+      - name: Test the external Blood UI import with system Clang
+        if: matrix.blood == '0.0.26' && startsWith(github.ref, 'refs/heads/validation/')
+        run: tests/official-ui.sh --external
 
       - name: Verify two-way interoperability with pinned bwl
         run: tests/interop.sh --fetch
 
       - name: Verify ribelo transport and the pinned libwayland-blood ABI
-        if: matrix.blood == '0.0.23'
+        if: matrix.blood == '0.0.23' || matrix.blood == '0.0.26'
         run: |
+          mode=--current
+          revision=3237cc9efb23bb764a33bb207dd05bc254a979a6
+          if [[ "${{ matrix.blood }}" == 0.0.23 ]]; then
+            mode=--v015
+            revision=62082a193da23414ef19616a7362713cb2c8ba13
+          fi
           port=$(mktemp -d)
           trap 'rm -rf -- "$port"' EXIT
           git init -q --object-format=sha1 "$port"
-          git -C "$port" fetch -q --no-tags --depth=1 https://github.com/spinualexandru/libwayland-blood.git 62082a193da23414ef19616a7362713cb2c8ba13
-          ABI_PORT="$port" tests/interop.sh --current --bench --fetch
+          git -C "$port" fetch -q --no-tags --depth=1 https://github.com/spinualexandru/libwayland-blood.git "$revision"
+          ABI_PORT="$port" tests/interop.sh "$mode" --bench --fetch
           if command -v python3 >/dev/null; then python3 benchmarks/report.py; fi
 
       - name: Verify reproducible local Git distribution

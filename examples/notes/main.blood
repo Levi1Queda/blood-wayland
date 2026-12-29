@@ -1,5 +1,6 @@
 namespace notes
 
+priv const SAMPLE_VERSION: str = "0.1.6"
 priv const LIMIT: u64 = 65536
 
 priv struct Document {
@@ -117,7 +118,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { wlgen.Err
         app.enable_clipboard()?
         let doc = Document {}
         if sample {
-            insert_text(mut doc,"Diário de bordo\n\nRecife, 27 de dezembro\n\nA maré sobe ao pôr do sol.\nCafé, ação e coração.\n\nBlood Wayland  /  0.1.5\n")
+            insert_text(mut doc,"Diário de bordo\n\nRecife, 29 de dezembro\n\nA maré sobe ao pôr do sol.\nCafé, ação e coração.\n\nBlood Wayland  /  $SAMPLE_VERSION\n")
             doc.status = "UTF-8"
         }
         let dirty = true
@@ -149,11 +150,11 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { wlgen.Err
                         if doc.ime.update(event,mut doc.text,mut doc.caret,LIMIT) ?? false { dirty = true }
                     }
                     .Frame { .. } if mode == "--once" || mode == "--capture" => {
-                        std.sys.Stdio.write_out("frame notes\n")?
                         if mode == "--capture" {
+                            std.sys.Stdio.write_out("frame notes $SAMPLE_VERSION\n")?
                             let ack = std.bytes.Bytes.new()
                             let _ = std.sys.Stdio.read_in(mut ack)?
-                        }
+                        } else { std.sys.Stdio.write_out("frame notes\n")? }
                         return
                     }
                     _ => ()

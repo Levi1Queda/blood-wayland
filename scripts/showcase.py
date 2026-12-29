@@ -1,9 +1,12 @@
-"""Capture genuine client pixels from a private Cage compositor.
+"""Record a private Blood desktop and take individual screenshots in Cage.
 
 python3 scripts/showcase.py NEW_DIRECTORY /absolute/path/to/wpet
-A directory containing prebuilt executables can be supplied via BWL_BIN.
+BWL_BIN can point to prebuilt clients and the capture-only record binary.
 """
+import hashlib
+import json
 import os
+import shutil
 from pathlib import Path
 import select
 import subprocess as sp
@@ -11,7 +14,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ("desktop", "panel", "paint", "notes", "viewer", "monitor", "clipboard")
+APPS = ("panel", "paint", "notes", "viewer", "monitor", "clipboard")
 
 
 def run(*args, **env):
@@ -28,6 +31,10 @@ def wait_line(proc, token):
     return line
 
 
+def sdk_version():
+    return sp.check_output([ROOT / "bwl", "version"], text=True).split()[-1]
+
+
 def capture(dest, wpet, binaries, runtime):
     if Path(os.environ["XDG_RUNTIME_DIR"]) != runtime or not (runtime / "isolated").is_file():
         raise RuntimeError("missing private display")
@@ -37,46 +44,40 @@ def capture(dest, wpet, binaries, runtime):
         env = dict(os.environ)
         if display:
             env["WAYLAND_DISPLAY"] = display
-        p = sp.Popen(args, stdin=sp.PIPE, stdout=sp.PIPE, env=env)
+        p = sp.Popen(args, stdin=sp.PIPE, stdout=sp.PIPE, env=env, bufsize=0)
         processes.append(p)
         return p
 
     try:
         display = "blood-showcase"
-        desktop = spawn(binaries / "desktop", "--nested", "--socket", display,
-                        "--capture", runtime / "frame", "--after", "4", "--until-idle")
+        desktop = spawn(binaries / "record")
         wait_line(desktop, display)
-        windows = []
-        for app, token in (("panel", "layer=true"), ("paint", "frame paint"), ("notes", "frame notes")):
-            p = spawn(binaries / app, "--capture", display=display)
-            wait_line(p, token)
-            windows.append(p)
-        pet = spawn(wpet, display=display)
-        wait_line(desktop, "4 surfaces")
-        # Take a sequence of actual outer frames, giving the nested output
-        # time to reach Cage. A blocked fourth client cannot fake this gate.
-        for i in range(30):
-            select.select([], [], [], 0.1)
-            if pet.poll() is not None or desktop.poll() is not None:
-                raise RuntimeError("showcase client exited during capture")
-            run("grim", runtime / f"shot{i:02d}.png")
-        run("ffmpeg", "-nostdin", "-v", "error", "-framerate", "8", "-i", runtime / "shot%02d.png",
-            "-filter_complex", "scale=800:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
-            "-loop", "0", dest / "desktop.gif")
-        with (dest / "desktop.png").open("xb") as f:
-            f.write((runtime / "shot12.png").read_bytes())
-        pet.terminate()
-        pet.wait(timeout=5)
-        for p in windows:
-            p.stdin.write(b"done\n")
-            p.stdin.flush()
-            if p.wait(timeout=5):
-                raise RuntimeError("window shutdown failed")
-        if desktop.wait(timeout=6):
-            raise RuntimeError("desktop shutdown failed")
-        for app in APPS[2:]:
+        for number, name in enumerate(APPS[:3], 1):
+            args = ["--sample"] if name == "notes" else []
+            spawn(binaries / name, *args, display=display)
+            wait_line(desktop, f"ready {number}")
+        spawn(wpet, "--pass-through", display=display)
+        wait_line(desktop, "ready 4")
+        # Consume the compositor's BGRA stream. Take the still after the
+        # last focus change, when the title and version are both visible.
+        sp.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror",
+                "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "1280x720",
+                "-framerate", "20", "-i", "-",
+                "-filter_complex", "split=3[still][a][b];[still]select=eq(n\\,150)[png];"
+                "[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=none[gif]",
+                "-map", "[gif]", "-loop", "0", dest / "desktop.gif",
+                "-map", "[png]", "-frames:v", "1", dest / "desktop.png"],
+               stdin=desktop.stdout, check=True, timeout=60)
+        for proc in processes:
+            if proc.wait(timeout=5):
+                raise RuntimeError(f"capture process failed: {proc.args[0]}")
+        for app in APPS[1:]:
             p = spawn(binaries / app, "--capture")
-            wait_line(p, "frame")
+            message = wait_line(p, "frame")
+            if app == "notes":
+                version = sdk_version()
+                if message != f"frame notes {version}":
+                    raise RuntimeError(f"Notes does not match the SDK: {message}")
             run("grim", dest / f"{app}.png")
             p.stdin.write(b"done\n")
             p.stdin.flush()
@@ -87,7 +88,11 @@ def capture(dest, wpet, binaries, runtime):
         for p in reversed(processes):
             if p.poll() is None:
                 p.terminate()
-                p.wait(timeout=4)
+                try:
+                    p.wait(timeout=4)
+                except sp.TimeoutExpired:
+                    p.kill()
+                    p.wait()
 
 
 def main():
@@ -104,9 +109,13 @@ def main():
             binaries = runtime / "bin"
             binaries.mkdir()
             sdk = runtime / "sdk"
-            run(ROOT / "scripts/sdk.sh", sdk, *APPS)
-            for name in APPS:
-                sp.run(["blood", "build", name + ".main", "--release", "-o", binaries / name],
+            run(ROOT / "scripts/sdk.sh", sdk, "desktop", *APPS)
+            (sdk / "desktop/nested.blood").unlink()
+            # Use the real desktop controls with a scripted capture entry point.
+            shutil.copyfile(ROOT / "scripts/showcase.blood", sdk / "desktop/main.blood")
+            for name in (*APPS, "desktop"):
+                target = "record" if name == "desktop" else name
+                sp.run(["blood", "build", name + ".main", "--release", "-o", binaries / target],
                        cwd=sdk, check=True, timeout=180)
         for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "DBUS_SESSION_BUS_ADDRESS"):
             os.environ.pop(key, None)
@@ -115,6 +124,10 @@ def main():
             WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
         if not (runtime / "complete").exists():
             sys.exit("capture incomplete")
+        files = ("desktop.gif", "desktop.png", "notes.png")
+        manifest = {"version": sdk_version(), "sha256": {
+            name: hashlib.sha256((dest / name).read_bytes()).hexdigest() for name in files}}
+        (dest / "capture.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,98 @@
+namespace wlui
+
+/// One scene and one input stream per wlwindow id. The caller owns the app
+/// model and can route the same poll batch to several independent surfaces.
+pub struct Surface<Msg> {
+    pub scene: ui.Scene<Msg>
+    priv id: u64
+    priv paint: Software
+    priv scale: u32 = 120
+    priv resize_pending: bool = false
+    priv focused: bool = false
+    priv mods: ui.Mods = ui.Mods {}
+    priv x: f32 = -1.0
+    priv y: f32 = -1.0
+    priv unsent: bool = false
+}
+
+pub fn Surface.open<Msg>(id: u64) -> Surface<Msg> fails { wlrender.Error } {
+    let scene = ui.Scene.open_in<Msg>(id,32,1.0,1.0)
+    scene.prefer(.Instant)
+    Surface { id, scene: move scene, paint: Software.new(1,1,120)? }
+}
+
+pub fn Surface.close<Msg>(mut s: Surface<Msg>) { s.scene.close() }
+
+priv fn named_key(code: u32) -> Option<ui.KeyIn> {
+    match code {
+        15 => .Some(.Tab)
+        28 | 96 => .Some(.Enter)
+        57 => .Some(.Space)
+        14 => .Some(.Backspace)
+        _ => .None
+    }
+}
+
+pub fn Surface.event<A: ui.App<Msg>, Msg: std.Clone>(mut s: Surface<Msg>, mut model: A, e: wlwindow.Event) {
+    match e {
+        .Resize { id, scale, .. } if id == s.id => {
+            s.scale = scale
+            s.resize_pending = true
+        }
+        .Pointer { id, x, y, .. } if id == s.id => {
+            s.x = x.to_f32()
+            s.y = y.to_f32()
+            s.scene.input(mut model,.Move { x: s.x, y: s.y })
+        }
+        .Button { id, button: 272, down, .. } if id == s.id => {
+            let ev: ui.Input = if down { .Down { x: s.x, y: s.y } } else { .Up { x: s.x, y: s.y } }
+            s.scene.input(mut model,ev)
+        }
+        .Focus { id, entered, .. } if id == s.id => {
+            s.focused = entered
+            s.mods = ui.Mods {}
+            if !entered { s.scene.input(mut model,.Cancel) }
+        }
+        .Modifiers { depressed, latched, locked, .. } if s.focused => {
+            // The private compositor uses the standard evdev modifier indices.
+            let mask = depressed | latched | locked
+            s.mods = ui.Mods { shift: (mask & 1) != 0, ctrl: (mask & 4) != 0,
+                opt: (mask & 8) != 0, cmd: (mask & 64) != 0 }
+        }
+        .Key { id, key, down: true, .. } if id == s.id && s.focused => {
+            if named_key(key) is .Some(k) { s.scene.input(mut model,.Key { key: k, mods: s.mods }) }
+        }
+        _ => ()
+    }
+}
+
+/// Call after routing the complete poll batch. A pending callback can delay
+/// several configures. Allocate only for the most recent acknowledged size.
+pub fn Surface.present<A: ui.App<Msg>, Msg: std.Clone>(mut s: Surface<Msg>, mut app: wlwindow.App, mut model: A)
+    -> bool needs { wlgen.Native } fails { wlgen.Error, wlrender.Error } {
+    if !app.ready(s.id) { return false }
+    if s.resize_pending {
+        let logical = app.logical_size(s.id)?
+        let pixels = app.size(s.id)?
+        s.paint.resize(pixels.width,pixels.height,s.scale)?
+        s.scene.set_pixel_scale(s.scale.to_f32()/120.0)
+        s.scene.input(mut model,.Resize { width: logical.width.to_f32(), height: logical.height.to_f32() })
+        s.scene.invalidate()
+        s.resize_pending = false
+    }
+    if s.scene.wants_frame() {
+        s.scene.input(mut model,.Tick { now_ns: std.perf.now_ns() })
+        if !(s.scene.step(model,mut s.paint,ui.OutlineText {}) is .Idle) { s.unsent = true }
+    }
+    if !s.unsent || !app.present(s.id,s.paint.bytes())? { return false }
+    s.unsent = false
+    true
+}
+
+/// Pass through text already committed by the host's keyboard or IME.
+pub fn Surface.commit<A: ui.App<Msg>, Msg: std.Clone>(mut s: Surface<Msg>, mut model: A, id: u64,
+        move text: str, composed: bool = false) {
+    if id == s.id && s.focused && !text.is_empty() {
+        s.scene.input(mut model,.Commit { text: move text, composed })
+    }
+}

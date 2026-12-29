@@ -36,12 +36,34 @@ deliberately:
 
 The unsafe exception is isolated to tests and opt-in extensions:
 
-- `abi/egl/window.blood` is an isolated experiment built only by the
-  EGL ABI runner. Its exported C functions assume valid driver pointers
-  and the version 3 window layout on Linux x86-64. The two indirect calls
-  invoke the driver-provided resize and destroy hooks. Never load this
-  test library into the desktop session or install it system-wide.
-  `tests/official-ui.sh` builds the upstream UI package, including native
+- The [client ABI fixture](tests/abi/client/roundtrip_tests.blood) calls
+  listener pointers supplied by the trusted C consumer. Keep the listener,
+  proxy and user data alive. The consumer
+  can retire a completed callback or bind a global during delivery.
+  Never disconnect or dispatch recursively from a listener.
+  The [private runner](tests/client-abi.sh) links this fixture only inside
+  its temporary workspace. The [supported call patterns](docs/CLIENT-ABI.md)
+  cover a narrow Linux x86-64 test case. Never use the prototype in place
+  of a system library.
+
+- The two `UNSAFE_CODE` findings in the original EGL prototype cover
+  resize and destroy. [The entire fixture](tests/abi/egl/window_tests.blood)
+  lives outside the SDK. Both `std.Unsafe` sites and the `@indirect` grant
+  remain explicit. [The runner](tests/egl-abi.sh) runs its Blood tests,
+  then builds the same source in a temporary workspace for the independent
+  C consumer. Blood excludes test batches from static libraries by default.
+  Never install this library or load it into a desktop session.
+- Only a trusted in-process driver may write the Linux x86-64 v3 window.
+  The caller serializes access, supplies valid output pointers and owns
+  a live window from create through exactly one destroy. The driver owns
+  its private data, attached dimensions and optional hooks. Keep the
+  driver loaded and its data live through the last callback. Null and
+  version checks cannot authenticate addresses or detect stale pointers.
+  Resize writes pending geometry before calling the current hook and
+  never accesses the window afterwards. Destroy calls its hook before
+  freeing the window. The hook must return normally, without freeing or
+  recursively destroying the window. No access is valid after destruction.
+- `tests/official-ui.sh` builds the upstream UI package, including native
   code, in a temporary workspace from the pinned Blood revision.
 - `tests/libwayland-blood/main_tests.blood` is a benchmark-only adapter for the
   external `libwayland-blood` port. Its API exposes `wayland.Native` as

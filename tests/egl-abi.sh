@@ -2,17 +2,21 @@
 # Compare a single system-linked C consumer with and without the experimental
 # ABI. Never install anything or change the caller's library search path.
 set -euo pipefail
-unset BLOOD_DB LD_LIBRARY_PATH LD_PRELOAD
+unset BLOOD_DB LD_LIBRARY_PATH LD_PRELOAD WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/egl" "$tmp/lib"
-cp abi/egl/*.blood "$tmp/egl/"
+cp tests/abi/egl/*.blood "$tmp/egl/"
 echo 'Workspace { members: ["egl"] }' > "$tmp/workspace.blood"
 (
     cd "$tmp"
     blood pkg lock
+    blood test --release
+    # Blood excludes test batches from static libraries. Build the identical
+    # fixture as a library only in this temporary workspace for the C peer.
+    mv egl/window_tests.blood egl/window.blood
     blood check
     blood lint
     blood build wleglabi --release --emit staticlib -o ./window.a

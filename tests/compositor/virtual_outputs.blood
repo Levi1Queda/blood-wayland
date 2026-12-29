@@ -1,0 +1,367 @@
+namespace compositor_test
+
+// One step is exactly 1/120 s. Use integer phases so even long runs
+// never round a refresh period to milliseconds or wait for a real vsync.
+priv struct Clock {
+    number: u32
+    hz: u64
+    steps: u64 = 0
+    pulses: u64 = 0
+    frames: u64 = 0
+    pixels: Vec<u8> = []
+    partial: Vec<u8> = []
+    damaged: u64 = 0
+}
+
+priv fn Clock.step(mut clock: Clock, mut host: wlserver.Server, mut desk: wlcompositor.Desktop) -> bool needs { wlserver.Native } fails { wlserver.Error } {
+    clock.steps += 1
+    if clock.steps%(120/clock.hz) != 0 { return false }
+    clock.pulses += 1
+    if !desk.output_needs_frame(clock.number)? { return false }
+    desk.render_output(clock.number,mut clock.pixels)?
+    if clock.number == 0 {
+        // Independently keep the primary's incremental buffer. Never use
+        // the single-clock present(), which would drain both clients.
+        let damage = desk.damage()
+        assert desk.render(mut clock.partial) == damage
+        assert clock.partial == clock.pixels && desk.damage().empty()
+        clock.damaged += damage.width.to_u64()*damage.height.to_u64()
+    }
+    desk.present_output(mut host,clock.number)?
+    assert !desk.output_needs_frame(clock.number)?
+    clock.frames += 1
+    true
+}
+
+priv fn queue_frame(mut c: wlgen.Connection, win: Window, blue: Option<u8> = .None) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
+    let cb = wlgen.wl_surface_request_frame_construct(mut c,win.surface)?
+    if blue is .Some(value) { submit(mut c,win.shm,win.surface,6,4,value)? }
+    else { wlgen.wl_surface_request_commit_send(mut c,win.surface)? }
+    cb
+}
+
+// Check the entire batch, including when we expect silence. The callback
+// timestamp is the server's monotonic clock and plays no part in scheduling.
+priv fn expect_callback(mut c: wlgen.Connection, expected: Option<wlgen.Proxy>) needs { wlgen.Native } fails { wlgen.Error } {
+    let count: u64 = 0
+    for e in c.dispatch(0)? {
+        if wlgen.wl_callback_decode_event(c,e)? is .Some(.Done { .. }) {
+            assert expected == .Some(e.source)
+            count += 1
+        }
+    }
+    assert count == (if expected.is_some() { 1u64 } else { 0u64 })
+}
+
+priv fn cadence(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut slow: Clock, mut fast: Clock, mut a: wlgen.Connection, mut b: wlgen.Connection, left: Window, right: Window) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    desk.place(left.id,3,1)?
+    desk.place(right.id,14,1)?
+    let waiting: Option<wlgen.Proxy> = .None
+    for tick in 1..=120u64 {
+        if tick%2 == 1 {
+            waiting = .Some(queue_frame(mut a,left)?)
+            pump(mut host,mut desk,mut a)?
+        }
+        let cb = queue_frame(mut b,right)?
+        pump(mut host,mut desk,mut b)?
+        assert desk.frame_pending(left.id)? && desk.frame_pending(right.id)?
+        assert fast.step(mut host,mut desk)?
+        expect_callback(mut b,.Some(cb))?
+        assert !desk.frame_pending(right.id)?
+        expect_callback(mut a,.None)?
+        assert desk.frame_pending(left.id)?
+        assert slow.step(mut host,mut desk)? == (tick%2 == 0)
+        if tick%2 == 0 {
+            expect_callback(mut a,waiting)?
+            assert !desk.frame_pending(left.id)?
+        }
+    }
+    assert slow.frames == 60 && fast.frames == 120
+    assert desk.damage().empty() && !desk.needs_frame()
+    for _ in 0..120 {
+        assert !fast.step(mut host,mut desk)?
+        assert !slow.step(mut host,mut desk)?
+    }
+    assert slow.pulses == 120 && fast.pulses == 240
+    assert slow.frames == 60 && fast.frames == 120
+    expect_callback(mut a,.None)?
+    expect_callback(mut b,.None)?
+
+    // No new commit or pending callback can hide a missed wake-up repaint.
+    let before = fast.pixels.clone()
+    desk.power(mut host,fast.number,false)?
+    desk.refresh(mut host)?
+    assert !fast.step(mut host,mut desk)? && !slow.step(mut host,mut desk)?
+    desk.power(mut host,fast.number,true)?
+    desk.refresh(mut host)?
+    fast.pixels = Vec.filled(before.len(),255u8)
+    assert fast.step(mut host,mut desk)? && !slow.step(mut host,mut desk)?
+    assert fast.pixels == before
+}
+
+priv fn start_drag(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut c: wlgen.Connection, win: Window, seat: wlgen.Proxy, resize: bool = false) needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    desk.motion(mut host,if resize { 18i32 } else { 4i32 },2)?
+    desk.button(mut host,272,true)?
+    host.flush()
+    let serial = for e in c.dispatch(0)? {
+        if wlgen.wl_pointer_decode_event(c,e)? is .Some(.Button { arg_serial, arg_state: .Entry_pressed, .. }) { break arg_serial }
+    } else { fail wlgen.Error.Protocol }
+    if resize { wlgen.xdg_toplevel_request_resize_send(mut c,win.top,seat,serial,.Entry_bottom_right)? }
+    else { wlgen.xdg_toplevel_request_move_send(mut c,win.top,seat,serial)? }
+    pump(mut host,mut desk,mut c)?
+    let left = false
+    for e in c.dispatch(0)? {
+        if wlgen.wl_pointer_decode_event(c,e)? is .Some(.Leave { arg_surface, .. }) { left = arg_surface == win.surface }
+    }
+    assert left
+}
+
+// An independent oracle for both 12 x 8 heads, including the exposed
+// portions of the lower window and background after a move.
+priv fn check_pixels(clock: Clock, x: i32, y: i32, blue: u8, transition: u64) needs { std.sys.Stdio } {
+    assert clock.pixels.len() == 12*8*4
+    let origin = if clock.number == 0 { 0i32 } else { 12i32 }
+    for row in 0..8i32 {
+        for col in 0..12i32 {
+            let px = origin+col
+            let top = px >= x && px < x+6 && row >= y && row < y+4
+            let below = px >= 3 && px < 9 && row >= 1 && row < 5
+            let value = if top { blue } else if below { 17u8 } else { 0u8 }
+            let k = (row*12+col).to_u64()*4
+            if clock.pixels[k] != value || clock.pixels[k+1] != 0 || clock.pixels[k+2] != 0 || clock.pixels[k+3] != 255 {
+                std.sys.Stdio.eprintln("transition $transition, head ${clock.number}, pixel ($col,$row), expected BGRA ($value,0,0,255), got (${clock.pixels[k]},${clock.pixels[k+1]},${clock.pixels[k+2]},${clock.pixels[k+3]})")
+                assert false
+            }
+        }
+    }
+}
+
+priv fn crossings(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, mut slow: Clock, mut fast: Clock, mut c: wlgen.Connection, win: Window, mut transitions: u64) needs { wlserver.Native, wlgen.Native, std.sys.Stdio } fails { wlserver.Error, wlgen.Error } {
+    for x in [2i32,4,7,10,12,15,9,6,3,14] {
+        // At x=9 commit just before a common deadline, slow head first.
+        // At x=7 and x=10 the fast head gets there half a period earlier.
+        if x == 9 {
+            assert !slow.step(mut host,mut desk)? && !fast.step(mut host,mut desk)?
+        }
+        desk.motion(mut host,x+1,2)?
+        transitions += 1
+        let blue = (64+transitions%128).to_u8()
+        let cb = queue_frame(mut c,win,.Some(blue))?
+        pump(mut host,mut desk,mut c)?
+        assert desk.frame_pending(win.id)?
+        if x == 4 {
+            assert desk.damage() == wlcompositor.Rect { x: 2, y: 1, width: 8, height: 4 }
+        }
+        if x == 15 { assert desk.damage().empty() && !desk.output_needs_frame(0)? }
+        assert desk.hit(x,1) is .Some(h) && h.surface == win.id
+        assert desk.focused() == .Some(win.id) && desk.title(win.id)? == "Window 64"
+        if x == 9 {
+            assert slow.step(mut host,mut desk)?
+            expect_callback(mut c,.Some(cb))?
+            assert !desk.frame_pending(win.id)?
+            assert fast.step(mut host,mut desk)?
+            expect_callback(mut c,.None)?
+        } else {
+            assert !slow.step(mut host,mut desk)?
+            let painted = fast.step(mut host,mut desk)?
+            if x > 6 { assert painted }
+            expect_callback(mut c,if x > 6 { .Some(cb) } else { .None })?
+            assert desk.frame_pending(win.id)? == (x <= 6)
+            assert !fast.step(mut host,mut desk)?
+            let primary = slow.step(mut host,mut desk)?
+            if x < 12 { assert primary }
+            expect_callback(mut c,if x <= 6 { .Some(cb) } else { .None })?
+        }
+        assert !desk.frame_pending(win.id)? && desk.damage().empty()
+        check_pixels(slow,x,1,blue,transitions)
+        check_pixels(fast,x,1,blue,transitions)
+    }
+}
+
+priv fn virtual_outputs() needs { wlserver.Native, wlgen.Native, std.sys.Stdio } fails { wlserver.Error, wlgen.Error, std.sys.IoError } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let mode = wlcompositor.Output { width: 12, height: 8 }
+    let policy = wlcompositor.Policy { workspaces: true, foreign_toplevels: true, gestures: true, background: 0 }
+    let desk = wlcompositor.Desktop.open(mut host,mode,policy)?
+    let socket = host.listen_auto()?
+    let a = wlgen.Connection.open_named(socket)?
+    defer a.close()
+    let left = open_window(mut host,mut desk,mut a,17)?
+    let b = wlgen.Connection.open_named(socket)?
+    defer b.close()
+    let win = open_window(mut host,mut desk,mut b,64)?
+    let seat = wlgen.wl_seat_bind(mut b,5,5)?
+    let _ = wlgen.wl_seat_request_get_pointer_construct(mut b,seat)?
+    pump(mut host,mut desk,mut b)?
+    let slow = Clock { number: 0, hz: 60, partial: Vec.zeroed_u8(12*8*4) }
+    let fast = Clock { number: desk.add_output(mut host,mode,12,0)?, hz: 120 }
+    cadence(mut host,mut desk,mut slow,mut fast,mut a,mut b,left,win)?
+    let transitions: u64 = 0
+    for cycle in 0..100 {
+        if cycle != 0 { fast.number = desk.add_output(mut host,mode,12,0)? }
+        desk.place(win.id,3,1)?
+        desk.refresh(mut host)?
+        start_drag(mut host,mut desk,mut b,win,seat)?
+        crossings(mut host,mut desk,mut slow,mut fast,mut b,win,mut transitions)?
+
+        // Keep the grab and a fresh frame in flight across sleep.
+        let pending = queue_frame(mut b,win,.Some(211))?
+        pump(mut host,mut desk,mut b)?
+        desk.power(mut host,fast.number,false)?
+        desk.refresh(mut host)?
+        assert desk.hit(14,1).is_none() && !desk.output_needs_frame(fast.number)?
+        desk.render_output(fast.number,mut fast.pixels)?
+        assert fast.pixels.is_empty()
+        desk.present_output(mut host,fast.number)?
+        let active = queue_frame(mut a,left)?
+        pump(mut host,mut desk,mut a)?
+        assert !fast.step(mut host,mut desk)? && !slow.step(mut host,mut desk)?
+        assert !fast.step(mut host,mut desk)? && slow.step(mut host,mut desk)?
+        expect_callback(mut a,.Some(active))?
+        expect_callback(mut b,.None)?
+        assert desk.frame_pending(win.id)?
+        desk.power(mut host,fast.number,true)?
+        desk.refresh(mut host)?
+        assert desk.frame_pending(win.id)?
+        fast.pixels = Vec.filled(12*8*4,255u8)
+        assert fast.step(mut host,mut desk)? && !slow.step(mut host,mut desk)?
+        check_pixels(fast,14,1,211,transitions)
+        expect_callback(mut b,.Some(pending))?
+        assert !desk.frame_pending(win.id)?
+        assert !fast.step(mut host,mut desk)? && !slow.step(mut host,mut desk)?
+
+        // Unplug mid-move. The next motion used to put the migrated
+        // window straight back on the missing head, stranding the callback.
+        desk.motion(mut host,16,2)?
+        assert desk.hit(20,1) is .Some(h) && h.surface == win.id
+        desk.motion(mut host,15,2)?
+        let migrated = queue_frame(mut b,win,.Some(233))?
+        pump(mut host,mut desk,mut b)?
+        assert desk.frame_pending(win.id)?
+        desk.remove_output(mut host,fast.number)?
+        desk.refresh(mut host)?
+        assert (try desk.output_needs_frame(fast.number)) is .Err(.Closed)
+        assert desk.hit(0,0) is .Some(h) && h.surface == win.id
+        desk.motion(mut host,15,2)?
+        desk.button(mut host,272,false)?
+        assert desk.hit(0,0) is .Some(h) && h.surface == win.id
+        assert desk.focused() == .Some(win.id) && desk.frame_pending(win.id)?
+        assert !slow.step(mut host,mut desk)? && slow.step(mut host,mut desk)?
+        check_pixels(slow,0,0,233,transitions)
+        expect_callback(mut b,.Some(migrated))?
+        assert !desk.frame_pending(win.id)?
+        assert desk.rejections() == 0 && desk.client_count() == 2
+    }
+    // Removing an unrelated head must leave a primary move in progress.
+    let unused = desk.add_output(mut host,mode,12,0)?
+    desk.place(win.id,3,1)?
+    desk.refresh(mut host)?
+    start_drag(mut host,mut desk,mut b,win,seat)?
+    desk.remove_output(mut host,unused)?
+    desk.refresh(mut host)?
+    desk.motion(mut host,6,2)?
+    desk.button(mut host,272,false)?
+    assert desk.hit(5,1) is .Some(h) && h.surface == win.id && h.area.x == 5
+
+    // A resize also retains its starting rectangle until the grab ends.
+    let secondary = desk.add_output(mut host,mode,12,0)?
+    desk.place(win.id,13,1)?
+    desk.refresh(mut host)?
+    start_drag(mut host,mut desk,mut b,win,seat,true)?
+    desk.motion(mut host,19,3)?
+    desk.remove_output(mut host,secondary)?
+    desk.refresh(mut host)?
+    assert desk.hit(0,0) is .Some(h) && h.surface == win.id
+    host.flush()
+    let states: Vec<bool> = []
+    for e in b.dispatch(100)? {
+        if e.source == win.top && wlgen.xdg_toplevel_decode_event(b,e)? is .Some(.Configure { arg_states, .. }) {
+            states.push(arg_states.contains(3))
+        }
+    }
+    assert states == [true,false]
+    desk.motion(mut host,19,3)?
+    desk.button(mut host,272,false)?
+    assert desk.hit(0,0) is .Some(h) && h.surface == win.id
+
+    let area = mode.width.to_u64()*mode.height.to_u64()
+    assert transitions == 1000 && slow.damaged < slow.frames*area
+    std.sys.Stdio.write_out("virtual outputs 60/120 Hz simulated, 60/120 frames under load, 0 idle, 100/125/150/200% scales\n")?
+    std.sys.Stdio.write_out("$transitions moves, 100 drag cycles with sleep, wake and unplug, primary damage ${slow.damaged}/${slow.frames*area} pixels, secondary ${fast.frames*area} pixels\n")?
+}
+
+// Follow the desktop-wide preference on the wire. The four buffer
+// dimensions are independent expectations for the client's calculation.
+priv fn scaled_outputs() needs { wlserver.Native, wlgen.Native } fails { wlserver.Error, wlgen.Error } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let mode = wlcompositor.Output { width: 320, height: 180 }
+    let policy = wlcompositor.Policy { width: 320, height: 180, workspaces: true, scale_120: 120, background: 0 }
+    let desk = wlcompositor.Desktop.open(mut host,mode,policy)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    let win = open_window(mut host,mut desk,mut c,42)?
+    let slow = Clock { number: 0, hz: 60, partial: Vec.zeroed_u8(320*180*4) }
+    let fast = Clock { number: desk.add_output(mut host,mode,320,0)?, hz: 120 }
+    let manager = wlgen.wp_fractional_scale_manager_v1_bind(mut c,1,1)?
+    let scale = wlgen.wp_fractional_scale_manager_v1_request_get_fractional_scale_construct(mut c,manager,win.surface)?
+    let viewporter = wlgen.wp_viewporter_bind(mut c,1,1)?
+    let viewport = wlgen.wp_viewporter_request_get_viewport_construct(mut c,viewporter,win.surface)?
+    wlgen.wp_viewport_request_set_destination_send(mut c,viewport,320,180)?
+    pump(mut host,mut desk,mut c)?
+    let cases = [(120u32,0i32,320i32,180i32),(150,160,400,225),(180,320,480,270),(240,160,640,360),(120,0,320,180)]
+    let outputs: Vec<wlgen.Proxy> = []
+    let entered: Vec<wlgen.Proxy> = []
+    for i in 0..cases.len() {
+        let (units,x,w,h) = cases[i]
+        desk.prefer_scale(mut host,units)?
+        host.flush()
+        let preferred: u32 = 0
+        for e in c.dispatch(0)? {
+            if wlgen.wp_fractional_scale_v1_decode_event(c,e)? is .Some(.PreferredScale { arg_scale }) {
+                assert e.source == scale && preferred == 0
+                preferred = arg_scale
+            }
+        }
+        assert preferred == units
+        if i == 0 {
+            for g in c.globals() {
+                if g.name == "wl_output" { outputs.push(c.bind(g.id,wlgen.wl_output_interface(),3)?) }
+            }
+            assert outputs.len() == 2
+        }
+        desk.place(win.id,x,0)?
+        let blue = (i+1).to_u8()
+        let cb = wlgen.wl_surface_request_frame_construct(mut c,win.surface)?
+        submit(mut c,win.shm,win.surface,320*preferred.to_i32()/120,180*preferred.to_i32()/120,blue)?
+        pump(mut host,mut desk,mut c)?
+        assert desk.buffer_size(win.id)? == (w,h)
+        assert desk.scene()[0].area == wlcompositor.Rect { x, width: 320, height: 180 }
+        for e in c.dispatch(0)? {
+            assert wlgen.wl_callback_decode_event(c,e)?.is_none()
+            match wlgen.wl_surface_decode_event(c,e)? {
+                .Some(.Enter { arg_output }) => {
+                    assert e.source == win.surface && !entered.contains(arg_output)
+                    entered.push(arg_output)
+                }
+                .Some(.Leave { arg_output }) => {
+                    assert e.source == win.surface && entered.contains(arg_output)
+                    entered.retain { id => id != arg_output }
+                }
+                _ => ()
+            }
+        }
+        assert entered.contains(outputs[0]) == (x < 320) && entered.contains(outputs[1]) == (x > 0)
+        assert !slow.step(mut host,mut desk)? && fast.step(mut host,mut desk)?
+        expect_callback(mut c,if x > 0 { .Some(cb) } else { .None })?
+        assert slow.step(mut host,mut desk)? && !fast.step(mut host,mut desk)?
+        expect_callback(mut c,if x == 0 { .Some(cb) } else { .None })?
+        assert !desk.frame_pending(win.id)? && desk.focused() == .Some(win.id)
+        for j in 0..320*180u64 {
+            let col = (j%320).to_i32()
+            assert slow.pixels[4*j] == (if col >= x { blue } else { 0u8 })
+            assert fast.pixels[4*j] == (if col < x { blue } else { 0u8 })
+        }
+    }
+}

@@ -1,0 +1,49 @@
+namespace wlclientabi
+
+// Only the private C test driver may invoke borrowed listener pointers.
+// The caller must retain the table, callbacks and user data until teardown.
+@export("wl_display_roundtrip")
+pub fn roundtrip(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Roundtrip) }
+    }
+}
+
+@export("wl_display_dispatch")
+pub fn dispatch(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Dispatch) }
+    }
+}
+
+@export("wl_display_dispatch_pending")
+pub fn dispatch_pending(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Pending) }
+    }
+}
+
+@export("wl_display_dispatch_pending_single")
+pub fn dispatch_pending_single(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Single) }
+    }
+}
+
+@export("wl_display_read_events")
+pub fn read_events(ptr: u64) -> i32 {
+    provide { Native, std.Unsafe } {
+        provide { Listener } { run_display(ptr,.Read) }
+    }
+}
+
+test "reject malformed registry events before reaching a listener" {
+    provide { Native, std.Unsafe } {
+        provide { Listener } {
+            let d = Proxy {}
+            assert !notify(d,0,[1,0,0,0])
+            assert !notify(d,1,[1,0,0,0,0,0,0,0])
+            assert !notify(d,0,[1,0,0,0,2,0,0,0,97,98,0,0,1,0,0,0])
+        }
+    }
+}

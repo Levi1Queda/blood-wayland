@@ -27,6 +27,15 @@ priv extern service Memory {
     fn put(address: u64, @ptr value: [i32], size: u64) -> u64 = "memcpy"
 }
 
+// Check the ABI prefix before reading any driver-owned fields. The caller
+// must still supply a live pointer and serialize all access to the window.
+priv fn read_v3(ptr: u64, mut win: Window) -> bool needs { Memory } {
+    let _ = Memory.read(mut win,ptr,8)
+    if win.version != 3 { return false }
+    let _ = Memory.read(mut win,ptr,64)
+    true
+}
+
 priv extern service Driver {
     @indirect fn resized(callback: u64, window: u64, data: u64)
     @indirect fn destroyed(callback: u64, data: u64)
@@ -46,7 +55,7 @@ pub fn create(surface: u64, width: i32, height: i32) -> u64 needs { Memory } {
 pub fn attached(ptr: u64, width: u64, height: u64) needs { Memory } {
     if ptr == 0 { return }
     let win = Window {}
-    let _ = Memory.read(mut win,ptr,64)
+    if !read_v3(ptr,mut win) { return }
     if width != 0 { let _ = Memory.put(width,[win.attached_width],4) }
     if height != 0 { let _ = Memory.put(height,[win.attached_height],4) }
 }
@@ -56,7 +65,7 @@ pub fn resize(ptr: u64, width: i32, height: i32, dx: i32, dy: i32) {
     if ptr == 0 || width <= 0 || height <= 0 { return }
     provide { Memory } {
         let win = Window {}
-        let _ = Memory.read(mut win,ptr,64)
+        if !read_v3(ptr,mut win) { return }
         // Only the four pending dimensions/offsets belong to this call.
         let _ = Memory.put(ptr+8,[width,height,dx,dy],16)
         if win.resize != 0 {
@@ -72,12 +81,53 @@ pub fn destroy(ptr: u64) {
     if ptr == 0 { return }
     provide { Memory } {
         let win = Window {}
-        let _ = Memory.read(mut win,ptr,64)
+        if !read_v3(ptr,mut win) { return }
+        // The driver borrows a live window through the hook. Only this
+        // owner frees it, once, after return. Never reload driver state.
         if win.destroy != 0 {
             provide { std.Unsafe } {
                 provide { Driver } { Driver.destroyed(win.destroy,win.driver) }
             }
         }
         Memory.free(ptr)
+    }
+}
+
+test "unbound window keeps pending geometry separate from attachment" {
+    provide { Memory } {
+        let ptr = create(7,320,180)
+        assert ptr != 0
+        defer destroy(ptr)
+        resize(ptr,640,360,7,-3)
+        resize(ptr,0,100,0,0)
+        let win = Window {}
+        let _ = Memory.read(mut win,ptr,64)
+        assert win.version == 3 && win.surface == 7
+        assert win.width == 640 && win.height == 360 && win.dx == 7 && win.dy == -3
+        assert win.attached_width == 0 && win.attached_height == 0
+        assert win.resize == 0 && win.destroy == 0 && win.driver == 0
+    }
+}
+
+test "invalid dimensions do not allocate and null handles are inert" {
+    provide { Memory } {
+        assert create(7,-1,20) == 0 && create(7,40,0) == 0
+        attached(0,0,0)
+    }
+    resize(0,1,1,0,0)
+    destroy(0)
+}
+
+test "an incompatible version prefix is rejected without taking ownership" {
+    provide { Memory } {
+        let ptr = Memory.allocate(1,8)
+        assert ptr != 0
+        defer Memory.free(ptr)
+        let _ = Memory.write(ptr,Window { version: 2 },8)
+        let win = Window {}
+        assert !read_v3(ptr,mut win)
+        resize(ptr,10,10,0,0)
+        destroy(ptr)
+        assert !read_v3(ptr,mut win) && win.version == 2
     }
 }

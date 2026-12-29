@@ -3,18 +3,24 @@
 set -euo pipefail
 revision=61fefe76a2be861da8c8dadbf5ef705277ae30a8
 current=0
+series=0.1.5
 extra=()
 bench=0
 peer=
 usage() {
-    echo 'usage: tests/interop.sh [--current [--bench]] (--fetch | PATH_TO_BWL_CHECKOUT)' >&2
+    echo 'usage: tests/interop.sh [--current|--v015] [--bench] (--fetch | PATH_TO_BWL_CHECKOUT)' >&2
     exit 2
 }
 for arg in "$@"; do
     case $arg in
-        --current)
+        --current|--v015)
+            (( !current )) || usage
             current=1
             revision=aa7d38f68448aaf0fcc33115183c6bf0edb7e929
+            if [[ $arg == --current ]]; then
+                series=0.1.6
+                revision=335d45f87b1c9036a18ca0253fdb9b46f4ddc1f4
+            fi
             extra=(compositor_{outputs,seat_ext,security,surface_ext,toplevels,workspaces}.blood
                    protocols_ext_types.blood world_types.blood)
             ;;
@@ -44,7 +50,7 @@ if [[ -n ${MATRIX_PEERS:-} ]]; then
     land=$(realpath -e "$MATRIX_PEERS/land")
     port=$(realpath -e "$MATRIX_PEERS/port")
     unset BLOOD_RT_SCRUB
-    . tests/bench/peers.sh
+    . tests/bench/peers.sh "$series"
 fi
 mkdir "$tmp/bwl"
 # Use the upstream transport and runtime verbatim. Omit its XML tool and
@@ -114,7 +120,7 @@ if (( current )); then
     BWL_SCALE_CLIENT="$tmp/bwl-scale" examples/headless-scale.sh --release
 fi
 if [[ -n ${ABI_PORT:-} ]]; then
-    tests/bench/abi.sh "$tmp" "$(realpath -e "$ABI_PORT")"
+    tests/bench/abi.sh "$tmp" "$(realpath -e "$ABI_PORT")" "$series"
 fi
 if (( bench )); then
     for role in client server; do

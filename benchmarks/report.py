@@ -1,4 +1,4 @@
-"""Report both archived series or one explicitly selected sample directory."""
+"""Report the archived series or one explicitly selected sample directory."""
 import csv
 import math
 from pathlib import Path
@@ -65,18 +65,22 @@ def desktop(data):
         print("8192 echoes/client ms", distribution([int(r[1])/1e6 for r in rows]))
 
 
-def native_performance(data):
+def echo_matrix(data, version, rounds):
     matrix = read(data, "echo")
     peers = ("SDK", "Native", "C", "bwl", "Bloodland", "Port")
     elapsed = {(int(r["round"]), r["client"], r["server"], int(r["batch"])): int(r["echo_ns_8192"]) / 8192000
                for r in matrix}
-    expected = {(i, a, b, n) for i in range(1, 10) for a in peers for b in peers for n in (1, 32)}
+    expected = {(i, a, b, n) for i in range(1, rounds+1) for a in peers for b in peers for n in (1, 32)}
     assert len(matrix) == len(expected) and set(elapsed) == expected and min(elapsed.values()) > 0
     for n in (1, 32):
         for peer in peers:
-            values = [elapsed[i, peer, peer, n] for i in range(1, 10)]
+            values = [elapsed[i, peer, peer, n] for i in range(1, rounds+1)]
             wins = sum(t < elapsed[i, "bwl", "bwl", n] for i, t in enumerate(values, 1))
-            print("0.1.5", n, peer, f"{median(values):.3f} us/echo", wins, "wins vs bwl")
+            print(version, n, peer, f"{median(values):.3f} us/echo", wins, "wins vs bwl")
+
+
+def native_performance(data):
+    echo_matrix(data, "0.1.5", 9)
     scale = read(data, "scale")
     assert len(scale) == 42
     print("0.1.5 owned allocation range", min(int(r["allocs"]) for r in scale), max(int(r["allocs"]) for r in scale))
@@ -95,9 +99,12 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         desktop(archive / "desktop")
         native_performance(archive / "0.1.5")
+        echo_matrix(archive / "0.1.6", "0.1.6", 18)
     elif len(sys.argv) == 2:
         folder = Path(sys.argv[1])
-        if (folder / "echo.tsv").is_file():
+        if (folder / "client-abi.tsv").is_file():
+            echo_matrix(folder, "0.1.6", 18)
+        elif (folder / "echo.tsv").is_file():
             native_performance(folder)
         else:
             desktop(folder)

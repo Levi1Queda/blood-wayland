@@ -2,6 +2,14 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## [0.1.6] - 2026-12-29 · Desktop Bridge
+
+- Refresh the [agent skill](skills/blood-wayland/SKILL.md), [desktop recording](docs/showcase/desktop.gif) and [cross-library comparison](docs/INTEROP.md). Keep the 0.1.5 comparison pins available with `--v015`.
+- Run the [two-window UI example](docs/UI-ADAPTER.md) on a private compositor. Exercise keyboard and pointer input, optional ABNT2 composition, independent state, resizing, explicit fractional scales and migration on power-off.
+- Compare the [experimental client ABI](docs/CLIENT-ABI.md) with Wayland 1.26.0 using a single C executable, including three commits of a shared 2 × 2 buffer. Exercise 40 client exports, including descriptor adoption, default queue dispatch, callback cancellation and proxy metadata. Keep all ABI experiments isolated from the system.
+- Add [simulated 60 and 120 Hz output tests](docs/VIRTUAL-OUTPUTS.md), a [windowless observer](examples/windowless-observer/) pinned to 0.1.5 and a manual [stability workflow](docs/TESTING.md#sustained-traffic).
+- Wait for the parent configure before serving nested desktop clients. End a move or resize when unplugging an output forces the window to migrate.
+
 ## [0.1.5] - 2026-12-28 · Native Performance
 
 - Add independent byte-budgeted reads and writes, with progress counts and descriptor queue sizes.
@@ -106,6 +114,7 @@ First public developer preview.
 - Tested on Fedora Linux x86-64, Blood 0.0.23, libwayland-client/server 1.26.0, wayland-protocols 1.50. See [TESTING](docs/TESTING.md).
 - API is a 0.x preview and may change between minor releases.
 
+[0.1.6]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.5
 [0.1.4]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.3

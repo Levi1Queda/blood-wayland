@@ -1,3 +1,112 @@
+# Desktop Bridge client ABI
+
+Fedora 45 x86-64, Ryzen 5 PRO 4650U, CPU 8, Blood 0.0.26 (9278c48e)
+release, GCC 16.2.1, Wayland 1.26.0, 29 December 2026. These measurements
+cover private socket traffic on one host. They do not measure graphics,
+input latency or performance on other machines.
+
+## C roundtrip latency
+
+The [benchmark](../tests/abi/client/latency.c) links one C executable
+against the system headers. The installed libwayland-server services all
+three clients. The runner checks the library actually loaded, uses a
+private socket, warms up for 1,024 calls and measures 8,192 synchronous
+`wl_display_roundtrip` calls with CLOCK_MONOTONIC. Startup, connection
+and teardown are outside the timer. The client and server share one CPU.
+
+[15 rotated rounds](perf/0.1.6/client-abi.tsv) gave these microseconds per call.
+
+| Client | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| RC1 prototype | 14.339 | 14.450 | 14.867 |
+| RC2 prototype | 12.668 | 12.818 | 13.474 |
+| System client | 14.809 | 14.913 | 15.516 |
+
+The median fell **11.3% against RC1**. RC2 finished ahead in 15 of 15
+paired runs. It packs sync requests in fixed storage and can consume
+multiple events per read. The system library implements a broader API.
+The [first pass](perf/0.1.6/client-abi-first.tsv) preceded the final
+retired-callback and delete-ID handling changes.
+
+## SDK echo control
+
+The first sequential series ([RC1](perf/0.1.6/echo-rc1.tsv),
+[RC2](perf/0.1.6/echo-rc2.tsv)) showed a 4.4% higher median for packed
+batches. A [paired repeat](perf/0.1.6/echo-paired.tsv) alternated which
+build ran first in 21 rounds. Both SDKs used the same test sources and
+produced byte-identical client, server and packed transport binaries.
+The isolated C prototype is not linked into these applications.
+
+| Transport | In flight | RC1 µs/reply | RC2 µs/reply |
+| --- | ---: | ---: | ---: |
+| SDK via libwayland | 1 | 16.476 | 16.422 |
+| SDK via libwayland | 32 | 1.392 | 1.387 |
+| Native packed | 1 | 10.493 | 10.427 |
+| Native packed | 32 | 0.419 | 0.417 |
+
+All four paired medians differed by less than 0.7%. Treat this as run
+variation. Batch results are amortized throughput. Each sample checks
+1,024 warmup echoes and 8,192 timed replies.
+
+## Reproduce the comparison
+
+Use the same compiler for both builds. Set BASE to the extracted RC1
+source directory, or a checkout of the initial validation revision
+`1f47ea0`. Choose an available CPU and output paths that do not exist.
+The paired script prints the binary hashes for both builds.
+
+```sh
+BENCH_CPU=8 BENCH_ROUNDS=15 ABI_BASELINE="$BASE" ABI_BENCH_TSV=/tmp/abi.tsv tests/client-abi.sh
+BENCH_CPU=8 BENCH_ROUNDS=21 tests/bench/paired.sh "$BASE" /tmp/paired.tsv
+BENCH_CPU=8 BENCH_ROUNDS=9 BENCH_NATIVE=1 BENCH_TSV=/tmp/echo.tsv tests/bench.sh echo
+```
+
+## Six-way echo study for 0.1.6
+
+On 29 December 2026 we ran the [pinned peers](INTEROP.md) with Blood
+0.0.26 in release mode, libwayland 1.26.0 and GCC 16.2.1 on Fedora 45
+x86-64. Both processes ran on logical CPU 8 of a Ryzen 5 PRO 4650U.
+The host also ran other workloads. The [1,296 samples](perf/0.1.6/echo.tsv)
+include two runs of nine rotations, all 36 client/server combinations
+and both batch sizes. Each sample checks 1,024 warmups and 8,192 timed
+replies. Rounds 10–18 restart the pairing order from the first run.
+
+Medians in microseconds per checked reply, using matching clients and servers.
+
+| Pair | One in flight | 32 in flight |
+| --- | ---: | ---: |
+| Native packed | 10.726 | 0.427 |
+| ribelo/bwl 335d45f | 11.625 | 0.443 |
+| Bloodland accc40d | 12.801 | 0.490 |
+| libwayland-blood 3237cc9 | 13.616 | 0.907 |
+| System libwayland C | 15.665 | 1.257 |
+| SDK via libwayland | 16.973 | 1.484 |
+
+Native packed finished ahead of bwl in 18/18 individual and 13/18
+batched rounds. Both adapters use blocking reads with an external
+deadline. The default SDK trailed the system C pair in both columns.
+The port uses its generated Blood API in this study. The [C ABI
+experiment](CLIENT-ABI.md) has a different workload. These numbers do
+not measure window rendering, GPU throughput or real frame latency.
+
+### Repeat the two runs
+
+Use Git checkouts at `$PEERS/bwl`, `$PEERS/land` and `$PEERS/port` with
+the exact revisions in [INTEROP.md](INTEROP.md). The builds use a temporary
+workspace. The first run may fetch the XML dependency. The second adds
+the shared-library window checks before timing begins.
+
+```sh
+export BLOOD_TOOLCHAIN=local MATRIX_PEERS="$PEERS" BENCH_ROUNDS=9
+taskset -c 8 tests/interop.sh --current --bench "$PEERS/bwl" > first.log
+ABI_PORT="$PEERS/port" taskset -c 8 tests/interop.sh --current --bench "$PEERS/bwl" > second.log
+python3 benchmarks/report.py docs/perf/0.1.6
+```
+
+The last command recomputes the archived medians. For a local series, keep
+the TSV header from the first log, append the data rows from both logs and
+add nine to the second run's round indices.
+
 # Native Performance • 0.1.5 development measurements
 
 Fedora 45 x86-64, Ryzen 5 PRO 4650U, logical CPU 8, Blood 0.0.23
@@ -65,7 +174,7 @@ presentation and GPU scanout. A steady 60 Hz desktop remains unverified.
 
 ## Reproduce 0.1.5
 
-Use local Git checkouts at `$PEERS/bwl`, `$PEERS/port` and
+Use the v0.1.5 SDK tag and local Git checkouts at `$PEERS/bwl`, `$PEERS/port` and
 `$PEERS/land` containing the [pinned commits](INTEROP.md).
 Use Blood 0.0.23 and a CPU allowed by the local scheduler. The adapters
 build in temporary directories and may fetch their locked XML packages.

@@ -2,21 +2,22 @@
 
 [![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
 
-**blood-wayland 0.1.5 · Native Performance** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
+**blood-wayland 0.1.6 · Desktop Bridge** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
 Open windows, handle input, build a nested compositor or generate just the
 bindings for a custom protocol. libwayland remains the default transport.
 The runtime distributes Blood source, with C confined to test peers.
 
-[Release notes](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.5) · [Migration guide](docs/MIGRATION.md)
+[Release notes](CHANGELOG.md) · [Migration guide](docs/MIGRATION.md)
 
-The [0.1.5 changes](CHANGELOG.md) include an opt-in [native window](docs/NATIVE.md#experimental-native-window),
-[virtual outputs and private desktop controls](docs/COMPOSITOR.md#virtual-outputs-and-private-controls),
-and a [six-way benchmark](docs/PERFORMANCE.md).
+Try the [official Blood UI](docs/UI-ADAPTER.md) with two independent windows.
+The [headless demo](examples/desktop-bridge.sh) edits a title, changes focus,
+resizes the counter 100 times and brings it back when its second output
+powers off. It verifies the rendered pixels on private Wayland sockets.
 
-![Actual nested Blood Desktop running Panel, Paint, Notes and Wpet](docs/showcase/desktop.gif)
+![Blood Desktop moves Notes and Paint, draws a heart and shows Wpet walking](docs/showcase/desktop.gif)
 
-Four surfaces on a private Cage output. The three applications, nested
-desktop and [Wpet](https://github.com/Levi1Queda/Wpet) use this SDK.
+The desktop replays Super-drag and brush strokes in a private compositor.
+Panel, Paint, Notes and [Wpet](https://github.com/Levi1Queda/Wpet) render the four surfaces.
 [Full-size capture](docs/showcase/desktop.png) · [Reproduce](docs/APPS.md#capture-a-private-desktop) · [Scope and limits](docs/PROTOCOLS.md)
 
 ## Quick start
@@ -33,6 +34,15 @@ pixels before and after composition.
 
 ```sh
 ./examples/headless-scale.sh
+```
+
+For Desktop Bridge, put the Blood 0.0.26 compiler on PATH. The first
+command below fetches the pinned upstream sources for this run. For offline
+use, set `BLOOD_UI_SOURCE` to an absolute path to a local Blood Git checkout
+containing v0.0.26. See the [adapter prerequisites](docs/UI-ADAPTER.md).
+
+```sh
+./examples/desktop-bridge.sh --headless --verify
 ```
 
 To create a windowed app, choose a new project directory.
@@ -79,20 +89,21 @@ SHM pixels and the window prints `frame 640x360 XRGB8888` followed by
 ## Choose a layer
 
 - [wlwindow and wlinput](docs/APPS.md) manage xdg-shell, frame callbacks, multiple windows, a first seat, timers, external descriptors and opt-in text transfers. Use [wlrender](render/) for software pixels and [wlxkb](input/xkb/) for optional layout and compose handling.
-- [wlcompositor](docs/COMPOSITOR.md) layers surface transactions, a scene, focus, clipboard and configurable policy over wlserver. [Blood Desktop](examples/desktop/) runs headless or nested in 177 Blood lines. The demo uses one software output. Embedded desktops can add virtual outputs. There is no DRM/KMS session control.
+- [wlcompositor](docs/COMPOSITOR.md) layers surface transactions, a scene, focus, clipboard and configurable policy over wlserver. [Blood Desktop](examples/desktop/) runs headless or nested in Blood. The demo uses one software output. Embedded desktops can add virtual outputs. There is no DRM/KMS session control.
 - [wlegl](docs/EGL.md) supports offscreen GLES and GPU buffer experiments. The visible Cube uses SHM readback. [wldmabuf](render/dmabuf/) and explicit fences have a separate device test.
 - [wlgen and wlserver](docs/BINDINGS.md) expose generated calls, typed decoders, bounded queues and reusable event batches. [wlnative](docs/NATIVE.md) is an experimental independent transport with a separate API.
 - [bwl](docs/DEVTOOLS.md) creates six template types, builds, inspects and traces its own connection. [wl-scan](docs/SCANNER.md) checks XML, generates documentation, selects interfaces and compares protocol revisions.
 
-[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.5 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
+[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.6 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
 
 ## Integration experiments
 
-[Run the official UI, EGL ABI and multi-output checks](docs/EXPERIMENTS.md).
-The UI test sends a Wayland click to a Blood button and checks the changed
-pixels. A separate Linux x86-64 experiment runs one C executable against
-the four window functions of libwayland-egl. Both stay outside the
-default SDK packages.
+Desktop Bridge includes an optional [official UI adapter](docs/UI-ADAPTER.md),
+[a C client compatibility test](docs/CLIENT-ABI.md) and
+[virtual output checks](docs/VIRTUAL-OUTPUTS.md). The client experiment
+covers 40 of 86 exports on Linux x86-64, including default queue dispatch,
+frame callbacks and SHM reuse. See the [paired measurements](docs/PERFORMANCE.md#desktop-bridge-client-abi). The default SDK still uses
+libwayland. [Reproduce the experiments](docs/EXPERIMENTS.md).
 
 ## Test a native client without a display
 
@@ -160,7 +171,12 @@ The timeout is in milliseconds. An idle timeout returns an empty batch. The [com
 
 ## For coding agents
 
-Use the [blood-wayland skill](skills/blood-wayland/SKILL.md) for setup and troubleshooting. The [documentation index](llms.txt) links to each task. Run `python3 scripts/build-site.py /tmp/blood-site` to build the site and llms-full.txt from this checkout. The [published reference](https://levi1queda.github.io/blood-wayland/llms-full.txt) may lag local development.
+Point your agent at [skills/blood-wayland/SKILL.md](skills/blood-wayland/SKILL.md)
+in the same checkout as your SDK. The skill starts with `./bwl version` and
+checks your project's lockfile before choosing a template or test. If your
+agent copies skills into its own directory, refresh the copy when upgrading.
+
+The [documentation index](llms.txt) links to each task. Run `python3 scripts/build-site.py /tmp/blood-site` to build the site and llms-full.txt from this checkout. The [published reference](https://levi1queda.github.io/blood-wayland/llms-full.txt) may lag local development.
 
 For searchable examples from `main`, use the [Context7 library](https://context7.com/levi1queda/blood-wayland) with ID `/levi1queda/blood-wayland`. For a short walkthrough pinned to v0.1.3, see [Made with Blood](https://madewithblood.com/p/levi1queda/blood-wayland).
 
@@ -174,7 +190,7 @@ For searchable examples from `main`, use the [Context7 library](https://context7
 - [Message tracing](docs/BINDINGS.md#message-tracing) — a bounded history of requests and events with payloads omitted.
 - [DMA-BUF format tables](docs/DMABUF.md) — announce and read linux-dmabuf feedback formats.
 - [Versioning](docs/VERSIONING.md) — 0.x policy, pinning and compatibility.
-- [Wayland libraries for Blood](https://levi1queda.github.io/blood-wayland/wayland-libraries/) — compare blood-wayland, Bloodland and bwl, including a two-way window test and nine echo pairs.
+- [Wayland libraries for Blood](https://levi1queda.github.io/blood-wayland/wayland-libraries/) — compare blood-wayland, Bloodland and bwl, including a two-way window test and 36 echo pairs.
 - [Compatibility and testing](docs/TESTING.md) — supported configurations, interoperability and benchmarks.
 - [Historical 0.1.3 performance](docs/perf/2026-12-27.md) — typed echo with libwayland-blood and C, plus 1080p and 4K SHM delivery. [Earlier Bloodland and stress results](docs/perf/2026-12-26-v0.1.2.md)
 - [Changelog](CHANGELOG.md) — release history.

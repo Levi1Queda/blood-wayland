@@ -1,0 +1,81 @@
+namespace desktop
+
+// Compiled only in the temporary capture workspace. Replay gestures through
+// the desktop's normal input path. All pixels come from live Wayland clients.
+priv fn pointer(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, mut ctl: Controls,
+                x: f64, y: f64) needs { wlserver.Native } fails { wlserver.Error } {
+    input(mut desk,mut host,mut ctl,.Pointer { id: 1, x, y, px: x, py: y })?
+}
+
+priv fn button(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, mut ctl: Controls,
+               down: bool) needs { wlserver.Native } fails { wlserver.Error } {
+    input(mut desk,mut host,mut ctl,.Button { id: 1, button: 272, down, serial: 0 })?
+}
+
+priv fn drag(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, mut ctl: Controls,
+             step: u64, x: f64, y: f64, dx: f64, dy: f64) needs { wlserver.Native } fails { wlserver.Error } {
+    let t = step.to_f64()/24.0
+    let u = t*t*(3.0-2.0*t)
+    pointer(mut desk,mut host,mut ctl,x+dx*u,y+dy*u)?
+    if step == 0 {
+        input(mut desk,mut host,mut ctl,.Key { id: 1, key: 125, down: true, serial: 0 })?
+        button(mut desk,mut host,mut ctl,true)?
+        assert ctl.drag.is_some()
+    }
+    if step == 24 {
+        button(mut desk,mut host,mut ctl,false)?
+        input(mut desk,mut host,mut ctl,.Key { id: 1, key: 125, down: false, serial: 0 })?
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    provide { wlserver.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: 1280, height: 720 },
+            wlcompositor.Policy { workspaces: true, foreign_toplevels: true, gestures: true })?
+        host.listen_named("blood-showcase")?
+        std.sys.Stdio.write_out("blood-showcase\n")?
+        let pixels: Vec<u8> = []
+        for count in 1..=4u64 {
+            while desk.scene().len() < count {
+                desk.dispatch(mut host,100)?
+                if desk.needs_frame() {
+                    let _ = desk.render(mut pixels)
+                    desk.present(mut host)?
+                }
+            }
+            std.sys.Stdio.write_out("ready $count\n")?
+        }
+        let ctl = Controls {}
+        let start = std.perf.now_ns()
+        for frame in 0..160u64 {
+            if frame < 25 { drag(mut desk,mut host,mut ctl,frame,840.0,180.0,48.0,104.0)? }
+            else if frame < 50 { drag(mut desk,mut host,mut ctl,frame-25,480.0,105.0,96.0,-24.0)? }
+            else if frame < 99 {
+                let t = (frame-50).to_f64()*6.283185307179586/48.0
+                let s = std.f64.sin(t)
+                let y = 13.0*std.f64.cos(t)-5.0*std.f64.cos(2.0*t)-2.0*std.f64.cos(3.0*t)-std.f64.cos(4.0*t)
+                pointer(mut desk,mut host,mut ctl,268.0+56.0*s*s*s,212.0-3.5*y)?
+                if frame == 50 || frame == 98 { button(mut desk,mut host,mut ctl,frame == 50)? }
+            } else if frame < 124 { drag(mut desk,mut host,mut ctl,frame-99,271.0,80.0,-96.0,24.0)? }
+            else if frame < 149 { drag(mut desk,mut host,mut ctl,frame-124,1070.0,285.0,-48.0,-104.0)? }
+            desk.refresh(mut host)?
+            // Keep the clients and the exported animation on the same clock.
+            let deadline = start+(frame+1)*50000000
+            loop {
+                let now = std.perf.now_ns()
+                if now >= deadline { break }
+                desk.dispatch(mut host,((deadline-now+999999)/1000000).to_u32())?
+            }
+            desk.dispatch(mut host,0)?
+            assert desk.rejections() == 0 && desk.scene().len() == 4
+            let _ = desk.render(mut pixels)
+            desk.present(mut host)?
+            std.sys.Stdio.write_out(pixels)?
+        }
+        for node in desk.scene() { desk.close_window(mut host,node.surface)? }
+        host.flush()
+        while desk.client_count() != 0 { desk.dispatch(mut host,100)? }
+    }
+}

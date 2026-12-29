@@ -20,7 +20,7 @@ after the native dispatcher has returned.
 
 The v0.1.3 tag predates the mapped and sealed swapchain, input validation
 and registry helpers on main. Compare benchmarks against both where
-possible. See the [0.1.5 verification log](RELEASE.md) for tested paths and limitations.
+possible. See the [0.1.6 verification log](RELEASE.md) for tested paths and limitations.
 
 ## Package boundaries
 

@@ -1,0 +1,118 @@
+name: Wayland echo stability
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['validation/**']
+    paths:
+      - '.github/workflows/stability.yml'
+      - 'tests/bench/stress.sh'
+      - 'tests/compare.sh'
+      - 'tests/bench.sh'
+      - 'client/**'
+      - 'server/**'
+      - 'shared/**'
+      - 'examples/echo-server/**'
+      - 'tests/bench/*.blood'
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora@sha256:a902c83c2c6880bc8db135c12e27e16e201ece0a80e56dcf62f8803ae8540552
+    timeout-minutes: 165
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_TOOLCHAIN: local
+      STRESS_SECONDS: "7200"
+      STRESS_CLIENTS: "4"
+    steps:
+      - name: Prepare the same Fedora and Blood toolchain as CI
+        timeout-minutes: 15
+        run: |
+          mkdir "$RUNNER_TEMP/soak"
+          echo "STRESS_LOG_DIR=$RUNNER_TEMP/soak" >> "$GITHUB_ENV"
+          dnf install -y --setopt=install_weak_deps=False git-core clang lld gcc pkgconf-pkg-config \
+            wayland-devel wayland-protocols-devel gawk diffutils findutils tar gzip util-linux
+          archive=blood-0.0.26-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.26/$archive"
+          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  $archive" | sha256sum -c -
+          mkdir -p /opt/blood
+          tar -xzf "$archive" -C /opt/blood
+          rm "$archive"
+          echo /opt/blood >> "$GITHUB_PATH"
+
+      - name: Check out the exact dispatch revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify revision and versions
+        run: |
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+          blood --version | grep -F 'blood 0.0.26 ('
+          test "$(pkg-config --modversion wayland-client)" = 1.26.0
+          test "$(pkg-config --modversion wayland-server)" = 1.26.0
+          test "$(pkg-config --modversion wayland-protocols)" = 1.50
+
+      - name: Run four clients against one private echo server for two hours
+        id: stress
+        run: |
+          # Leave time to record a timeout and upload the last completed samples.
+          set +e
+          timeout -k 30s 135m tests/bench.sh soak 2>&1 | tee "$STRESS_LOG_DIR/run.log"
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          echo "${codes[0]}" > "$STRESS_LOG_DIR/exit-code"
+          if ((codes[0])); then exit "${codes[0]}"; fi
+          exit "${codes[1]}"
+
+      - name: Classify the run and retain the last observation
+        if: always()
+        env:
+          OUTCOME: ${{ steps.stress.outcome }}
+          CANCELLED: ${{ job.status == 'cancelled' }}
+        run: |
+          dir="$RUNNER_TEMP/soak"
+          mkdir -p "$dir"
+          code=unavailable
+          if [[ -s $dir/exit-code ]]; then code=$(cat "$dir/exit-code"); fi
+          status=failed
+          if [[ $CANCELLED == true || $OUTCOME == cancelled || $code =~ ^(124|129|130|137|143)$ ]]; then
+            status=interrupted
+          elif [[ $code == unavailable && $OUTCOME != skipped ]]; then
+            status=interrupted
+          elif [[ $OUTCOME == success && $code == 0 ]]; then
+            if [[ ! -s $dir/final.tsv ]]; then
+              status=interrupted
+            elif awk -v seconds="$STRESS_SECONDS" -v clients="$STRESS_CLIENTS" '
+              NR == 2 { ok = NF == 5 && $1 >= seconds && $2 > 0 && $2 % clients == 0 &&
+                             $3 == $2 * 9216 && $4 > 0 && $5 > 0 }
+              END { exit !(NR == 2 && ok) }' "$dir/final.tsv"; then
+              status=success
+            fi
+          fi
+          {
+            echo "revision=$GITHUB_SHA"
+            echo "target_seconds=$STRESS_SECONDS"
+            echo "clients=$STRESS_CLIENTS"
+            echo "status=$status"
+            echo "exit_code=$code"
+            if [[ -s $dir/samples.tsv ]]; then
+              awk 'NR == 1 { print } NF == 5 && NR > 1 { last = $0 } END { if (last) print last }' "$dir/samples.tsv"
+            fi
+          } | tee "$dir/result.txt"
+          [[ $status == success ]]
+
+      - name: Upload partial samples, log and result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/soak/
+          if-no-files-found: error

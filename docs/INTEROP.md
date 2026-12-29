@@ -1,10 +1,14 @@
-# Interoperability in 0.1.5
+# Interoperability in 0.1.6
 
 The [six-way study](PERFORMANCE.md) pins
-[ribelo/bwl](https://github.com/ribelo/bwl/tree/aa7d38f68448aaf0fcc33115183c6bf0edb7e929),
-[libwayland-blood](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13)
+[ribelo/bwl](https://github.com/ribelo/bwl/tree/335d45f87b1c9036a18ca0253fdb9b46f4ddc1f4),
+[libwayland-blood](https://github.com/spinualexandru/libwayland-blood/tree/3237cc9efb23bb764a33bb207dd05bc254a979a6)
 and [Bloodland](https://tangled.org/rockorager.dev/bloodland/tree/accc40dd81067bc0e2747779275d8f215b69b584).
-The old bwl pin remains available without `--current`.
+The default still checks bwl at `61fefe7`. Select `--current` for the 0.1.6
+pins above. Select `--v015` with Blood 0.0.23 for the archived 0.1.5 pair,
+[bwl aa7d38f](https://github.com/ribelo/bwl/tree/aa7d38f68448aaf0fcc33115183c6bf0edb7e929)
+and [libwayland-blood 62082a1](https://github.com/spinualexandru/libwayland-blood/tree/62082a193da23414ef19616a7362713cb2c8ba13).
+These are fixed revisions. Neither option tracks a moving branch.
 
 ## Native client scaling
 
@@ -22,24 +26,25 @@ host executable. Each client uses its public size API and draws the
 same markers. The server checks pixels and logical extents identically.
 The runner checks the recorded buffer sizes separately.
 
-| Preferred scale | Logical size | NativeWindow | bwl WaylandWindow aa7d38f |
+| Preferred scale | Logical size | NativeWindow | bwl WaylandWindow 335d45f |
 | --- | --- | --- | --- |
 | 125%, frames 1 and 2 | 321 × 181 | 401 × 226 | 321 × 181 |
 | 150%, frames 3 and 4 | 321 × 181 | 482 × 272 | 321 × 181 |
 | 100%, frame 5 | 640 × 360 | 640 × 360 | 640 × 360 |
 
-[Both runs completed](perf/0.1.5/windows.log). The difference measures
+[Both runs completed](perf/0.1.6/windows.log). The difference measures
 client buffer negotiation on this software compositor. It says nothing
 about the bwl compositor's own scaling support or perceived image quality.
 
 ## Shared library compatibility
 
 Run `ABI_PORT=/path/to/libwayland-blood tests/interop.sh --current --fetch`
-with Blood 0.0.23, nm, ldd and the normal test prerequisites.
+with Blood 0.0.26, nm, ldd and the normal test prerequisites.
 The [ABI runner](../tests/bench/abi.sh) exports the pinned port into
 a temporary directory and adds `-fPIC` to the two packages compiling C
 objects for the shared libraries. This fixes a Fedora linker relocation
-against stderr. No system installation or desktop-wide override is needed.
+against stderr. For the 0.1.6 pin it also builds the port's assembly entry
+points and uses its upstream link order. No system installation or desktop-wide override is needed.
 
 The test checks the loader path and all 22 client and 42 server imports.
 It runs the same two SDK binaries with all four combinations of system and
@@ -51,7 +56,9 @@ benchmark separately uses the port's Blood package.
 
 ---
 
-# 0.1.4 interoperability with ribelo/bwl
+# Historical 0.1.4 interoperability with ribelo/bwl
+
+Use the v0.1.4 SDK tag for the commands and revisions in this section.
 
 Run from the SDK root on Linux x86-64 with Blood, Git, a C23 compiler,
 pkg-config, Wayland development files and wayland-protocols. The optional

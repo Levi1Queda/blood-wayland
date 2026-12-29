@@ -77,12 +77,22 @@ pub fn Desktop.remove_output(mut d: Desktop, mut host: wlserver.Server, number: 
     d.outputs.retain { b => b.number != number }
     d.monitors.retain { m => m.head.number != number }
     let primary = bounds(d.config)
+    let finish_resize: Option<wlserver.Resource> = .None
     for s in mut d.surfaces {
         if s.role == .Toplevel && !d.monitors.any({ m => !clipped(s.layout,extent(m.head)).empty() }) {
             s.layout.x = primary.x
             s.layout.y = primary.y
+            // A move or resize still anchored to the unplugged head would undo
+            // this migration on the very next pointer motion.
+            if d.grab is .Some(g) && g.id == s.id {
+                if g.edges != 0 { finish_resize = .Some(s.id) }
+                d.grab = .None
+                d.buttons.clear()
+                d.press = .None
+            }
         }
     }
+    if finish_resize is .Some(id) { configure(mut d,mut host,index_of(d,id)?)? }
     outputs_changed(mut d,mut host)?
 }
 

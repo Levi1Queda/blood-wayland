@@ -1,0 +1,9 @@
+Package {
+    name: "wlui"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlrender" }
+    ]
+}

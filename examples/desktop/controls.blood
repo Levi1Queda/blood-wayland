@@ -1,0 +1,54 @@
+namespace desktop
+
+// F1-F4 switch workspaces. Hold the left Super key and drag with the
+// primary button to place a toplevel. Forward all other input to the seat.
+priv struct Controls {
+    super_down: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    drag: Option<wlserver.Resource> = .None
+    dx: i32 = 0
+    dy: i32 = 0
+}
+
+priv fn input(mut desk: wlcompositor.Desktop, mut host: wlserver.Server, mut ctl: Controls, event: wlwindow.Event) needs { wlserver.Native } fails { wlserver.Error } {
+    match event {
+        .Pointer { x, y, .. } => {
+            ctl.x = x.to_i32()
+            ctl.y = y.to_i32()
+            if ctl.drag is .Some(id) {
+                desk.place(id,ctl.x-ctl.dx,ctl.y-ctl.dy) catch {
+                    wlserver.Error.Closed => { ctl.drag = .None }
+                    reason => fail reason
+                }
+            } else { desk.motion(mut host,ctl.x,ctl.y)? }
+        }
+        .Button { button: 272, down: true, .. } if ctl.super_down => {
+            if desk.hit(ctl.x,ctl.y) is .Some(node) && node.role == .Toplevel {
+                ctl.drag = .Some(node.surface)
+                ctl.dx = ctl.x-node.area.x
+                ctl.dy = ctl.y-node.area.y
+                desk.raise(node.surface)?
+                desk.focus(mut host,ctl.drag)?
+            }
+        }
+        .Button { button: 272, down: false, .. } if ctl.drag.is_some() => {
+            ctl.drag = .None
+            desk.motion(mut host,ctl.x,ctl.y)?
+        }
+        .Button { button, down, .. } => desk.button(mut host,button,down)?
+        .Key { key: 125, down, .. } => ctl.super_down = down
+        .Key { key, down, .. } if key >= 59 && key <= 62 => {
+            if down { desk.switch_to(key-59) }
+        }
+        .Key { key, down, .. } => desk.key(mut host,key,down)?
+        .Swipe(.Begin { arg_fingers, .. }) => desk.gesture_begin(mut host,.Swipe,arg_fingers)?
+        .Pinch(.Begin { arg_fingers, .. }) => desk.gesture_begin(mut host,.Pinch,arg_fingers)?
+        .Hold(.Begin { arg_fingers, .. }) => desk.gesture_begin(mut host,.Hold,arg_fingers)?
+        .Swipe(.Update { arg_dx, arg_dy, .. }) => desk.gesture_update(mut host,.Swipe,arg_dx,arg_dy)?
+        .Pinch(.Update { arg_dx, arg_dy, arg_scale, arg_rotation, .. }) => desk.gesture_update(mut host,.Pinch,arg_dx,arg_dy,arg_scale,arg_rotation)?
+        .Swipe(.End { arg_cancelled, .. }) | .Pinch(.End { arg_cancelled, .. }) | .Hold(.End { arg_cancelled, .. }) => desk.gesture_end(mut host,arg_cancelled != 0)?
+        .Scroll { axis, value, .. } => desk.axis(mut host,axis,(value*256.0).to_i32())?
+        _ => ()
+    }
+}

@@ -76,10 +76,10 @@ The exporter derives callback grants from the generated `@c_symbol` declarations
 
 ## Use a release
 
-Build the scanner and templates from the same tag. These commands reproduce 0.1.5.
+Build the scanner and templates from the same tag. These commands reproduce 0.1.6.
 
 ```sh
-git clone --branch v0.1.5 https://github.com/Levi1Queda/blood-wayland.git
+git clone --branch v0.1.6 https://github.com/Levi1Queda/blood-wayland.git
 cd blood-wayland
 scripts/export-local-git.sh /tmp/blood-wayland-packages tests/echo.xml
 ```

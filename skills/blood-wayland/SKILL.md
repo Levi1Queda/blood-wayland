@@ -1,59 +1,61 @@
 ---
 name: blood-wayland
-description: Build or debug native Wayland clients, servers and custom XML bindings in Anomaly's Blood language with blood-wayland. Use for wlwindow, wlinput, wlrender, wlcompositor, wlgen, wlserver, wlnative, wl-scan, bwl and Wayland CI.
+description: Build, test, migrate or debug Wayland clients, panels, compositors and XML bindings in Anomaly's Blood language using blood-wayland. Use for wlwindow, wlui, wlcompositor, wlgen, wlserver, wlnative and the SDK's ./bwl CLI.
 license: MIT
 ---
 
 # Wayland development in Blood
 
-Use the project's existing SDK revision when available. The examples below target the 0.1.5 Native Performance release. Run commands from the SDK root. The supported target is little-endian Linux x86-64.
+## Match the consumer's revision
 
-## Verify the environment
-
-Check `blood --version`, `clang --version` and `pkg-config --modversion wayland-client wayland-server wayland-protocols`. The example needs Bash, Git, Clang 16+ and Wayland development files. The scanner pins Blood 0.0.26.
+Start at the SDK checkout used by the project. This skill travels with [blood-wayland](https://github.com/Levi1Queda/blood-wayland). If copied elsewhere, resolve the paths below from the SDK root. The local `./bwl` command belongs to this SDK. The separate `ribelo/bwl` repository has a different API.
 
 ```sh
-./bwl doctor
-./examples/window.sh --blood
+./bwl version
+./bwl doctor --json
 ```
 
-Expect `frame 640x360 XRGB8888` and `buffers released, window closed`. The private server checks pixels. Use this mode in CI. The plain window command connects to the active desktop and `--headless` uses an external compositor.
+Compare the reported SDK and compiler with `bwl.lock`, `workspace.blood` and the consumer's `package.lock` where present. For Git exports, compare each generated package revision with its entry in `REVISIONS.txt`. The scanner tag and generated package SHAs serve different purposes.
 
-## Optional packages
+Use the matching checkout's `docs/API.md`, `docs/MIGRATION.md` and `docs/PROTOCOLS.md`. For generated signatures, inspect the assembled package with `blood map --sig 'wlgen/protocol_*.blood'`. A root `blood check` covers the scanner. Build the consumer to catch errors in its app and selected protocols. When upgrading, review the lockfile diff after regeneration.
 
-- Use `./bwl init my-app --template app` then `./bwl -C my-app build` for the 18-line example. For a client workspace use `scripts/sdk.sh --client-only NEW_DIR hello`. Provide wlgen.Native, defer App.close and present only when dirty and ready. Use the physical size after polling the entire batch.
-- Use `scripts/sdk.sh NEW_DIR desktop panel` for a nested compositor. The wlcompositor package depends only on wlserver. Keep policy in the shell. Use a private XDG_RUNTIME_DIR, unset inherited WAYLAND_SOCKET and bound client resources.
-- Consult [tested scope](https://github.com/Levi1Queda/blood-wayland/blob/main/docs/PROTOCOLS.md) before claiming support. EGL, XKB, native wire and GPU tests are opt-in. One DMA-BUF transfer is insufficient evidence of zero-copy.
-- Use `./bwl trace --json` for redacted probe metadata only. Avoid sharing inspect output or enabling WAYLAND_DEBUG around sensitive inputs. Use `tests/window-sdk.sh`, `tests/native.sh` and `tests/compositor.sh` for isolated regression checks.
+## Choose the smallest working example
 
-## Choose the right output
+- **Window or panel.** Start with `examples/hello/main.blood` or `examples/panel/main.blood`. Use `wlwindow.App` for input and clipboard. Provide `wlgen.Native`, defer close, handle the whole poll batch, check `ready(id)` and draw at the latest physical `size(id)`. Keep dirty state if presentation returns false. Check `is_panel(id)` for XDG fallback.
+- **Official UI.** When `ui-adapter/` is present, follow `docs/UI-ADAPTER.md`. Keep a model and a `wlui.Surface` per window. Route the poll batch before presenting. With XKB, use one keyboard per surface and route each event once through `xkb_event`. The optional adapter has limited painting and text support.
+- **Protocol without a window.** See `examples/inspect/main.blood` for globals. Check advertised versions after roundtrip. Generated XML alone cannot enable a missing global.
+- **Server or compositor.** Use `examples/headless-server/main.blood` for one private display and `examples/desktop/` for a shell. Keep desktop policy in the shell. Check resource liveness before delayed replies. Pair `render_output` with `present_output` for independent clocks. See `docs/COMPOSITOR.md`.
+- **Transport.** Default packages use system libwayland. Choose `wlnative` for direct wire I/O and `NativeWindow` for the experimental single-window client. The C ABI fixtures in `tests/` are process-local tests. Never install them over system libraries.
 
-- For an editable app with pinned Git dependencies, use the starter below. Change `tests/echo.xml` to the protocol files the app uses. Core Wayland is automatic.
-- For a client workspace, run `./assemble.sh ./wlgen tests/echo.xml`. For a server, use `./assemble.sh --server ./wlserver tests/echo.xml`. The assembly directories contain source, while the starter also supplies Git commits and callback grants.
+## Build and verify
+
+For a new project, choose an unused directory. Use the `app`, `window`, `panel`, `client`, `server` or `compositor` template. Edit the sources under `app/`. For existing projects with a lockfile start with the locked build.
+
+```sh
+./bwl init my-app --template app
+./bwl -C my-app generate
+./bwl -C my-app build --locked
+./bwl -C my-app test --locked
+```
+
+To generate a client and server and consume both as Git dependencies, substitute the project's XML for the fixture. Core Wayland is automatic. Preserve the FFI and callback grants in the generated manifests.
 
 ```sh
 ./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
 ./my-wayland/app/run.sh
 ```
 
-Use fresh output paths. Expect `Created and destroyed a Wayland surface`. Edit `app/main.blood`. Keep both revisions from the same export and update the local Git URLs if moving the packages. For the [full manifest](https://github.com/Levi1Queda/blood-wayland/blob/main/docs/DISTRIBUTION.md), match FFI and callback grants to each dependency.
+Expect `Created and destroyed a Wayland surface`. For source-only assembly, use `./assemble.sh ./wlgen tests/echo.xml` or `./assemble.sh --server ./wlserver tests/echo.xml` with fresh paths.
 
-## Trace the first failure
+Pick the check matching the change. Verify the consumer's actual behavior as well.
 
-- **Missing global** — confirm the client uses the intended display and ran a registry roundtrip. Generating an interface only supplies code. The server must advertise a compatible version. Use a private server for the [echo protocol](https://github.com/Levi1Queda/blood-wayland/blob/main/docs/COOKBOOK.md).
-- **Blank window** — follow the [client](https://github.com/Levi1Queda/blood-wayland/blob/main/examples/window/main.blood) through the initial empty commit, configure, acknowledgment and first buffer commit. Wait for buffer release before reusing its storage. A frame callback alone is insufficient.
-- **Server protocol error** — see the [server example](https://github.com/Levi1Queda/blood-wayland/blob/main/examples/headless-server/main.blood). Route requests by interface and opcode, track SHM events in order and check resource liveness before replying.
-- **Loop stalls** — keep one reader per connection. Pair each successful prepare with a read or cancellation before unrelated work. See the [poll integration](https://github.com/Levi1Queda/blood-wayland/blob/main/docs/LOOP.md).
+- `./examples/window.sh --blood` checks a private 640 × 360 frame, release and close. Plain `window.sh` uses the live session.
+- `./examples/headless-scale.sh` checks five submitted and composited frames without a desktop.
+- `./examples/desktop-bridge.sh --headless --verify` checks two UI windows. It fetches pinned upstream sources unless `BLOOD_UI_SOURCE` names a local Git checkout. Use this workspace path if direct `.Blood` linking rejects a user-local Clang header.
+- `tests/compositor.sh --release` exercises input, SHM and virtual outputs. `tests/native.sh` covers native transport. For the SDK suite use `tests/verify.sh` and the release command in `docs/RELEASE.md`.
 
-For SDK changes run `tests/verify.sh` with a C compiler and `wayland-scanner` available. For app changes verify the app's actual protocol exchange in addition to the SDK example.
+## Diagnose failures
 
-## Release checks
+For a blank XDG window, check the initial empty commit, configure, acknowledgment and first buffer commit in order. A frame callback controls pacing. Wait for buffer release before reusing storage. For partial updates keep a complete image and retain accumulated damage until submission succeeds.
 
-Run `tests/compositor.sh --release` for gesture routing, workspace commit
-and foreign observer isolation. Use `SDK_SECURITY_CONTEXT=1 scripts/sdk.sh
---server-only NEW_DIR` only for an explicit issuer policy. Run
-`tests/extensions.sh` with private sockets. Keep the original and current
-interop pins separate. `tests/interop.sh --current --bench --fetch` requires
-network access. `BENCH_NATIVE=1 tests/compare.sh --bloodland CHECKOUT`
-includes the opt-in native transport. Report matched pairs within a run,
-including losing cases.
+If polling stalls, keep one reader per connection. Match every successful prepare-read with read-events or cancellation. See `docs/LOOP.md`. Use a private runtime directory with inherited display and socket variables cleared for test pairs. Live inspection and tracing connect to a session and may reveal desktop metadata.

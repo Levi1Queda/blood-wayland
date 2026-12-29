@@ -7,7 +7,9 @@ tmp=$1
 checkout=$2
 dir=$tmp/abi
 mkdir "$dir"
-git -C "$checkout" archive 62082a193da23414ef19616a7362713cb2c8ba13 | tar -x -C "$dir"
+revision=62082a193da23414ef19616a7362713cb2c8ba13
+if [[ ${3:-} == 0.1.6 ]]; then revision=3237cc9efb23bb764a33bb207dd05bc254a979a6; fi
+git -C "$checkout" archive "$revision" | tar -x -C "$dir"
 (
     cd "$dir"
     sed -i 's/common: Link { c_sources/common: Link { c_flags: ["-fPIC"], c_sources/' package.blood cabi/package.blood
@@ -17,12 +19,20 @@ git -C "$checkout" archive 62082a193da23414ef19616a7362713cb2c8ba13 | tar -x -C 
     mkdir -p build/lib
     blood build wayland.cabi --emit staticlib -o build/libwayland.a
     cc -O2 -fPIC -Wall -Wextra -c cabi/native/trap.c -o build/trap.o
+    objects=()
+    fallback=(build/trap.o)
+    if [[ -f cabi/native/entries.S ]]; then
+        # The new port uses upstream assembly entry points before the archive.
+        cc -c cabi/native/entries.S -o build/entries.o
+        objects=(-Wl,-z,muldefs build/trap.o build/entries.o)
+        fallback=()
+    fi
     for role in client server; do
         soname=libwayland-$role.so.0
         cc -shared -o "build/lib/$soname" -Wl,-soname,"$soname" \
             -Wl,--version-script="cabi/$role.map" -Wl,--no-undefined-version -Wl,--no-undefined \
-            -Wl,--gc-sections -Wl,--whole-archive build/libwayland.a -Wl,--no-whole-archive \
-            build/trap.o -lpthread -lm -ldl
+            -Wl,--gc-sections "${objects[@]}" -Wl,--whole-archive build/libwayland.a -Wl,--no-whole-archive \
+            "${fallback[@]}" -lpthread -lm -ldl
     done
 )
 lib=$dir/build/lib
