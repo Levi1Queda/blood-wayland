@@ -1,0 +1,28 @@
+namespace observer
+
+// This fixture expects a single test window and four workspaces.
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    provide { wlgen.Native } {
+        let c = wlgen.Connection.open()?
+        defer c.close()
+        let _ = c.roundtrip(1500)?
+        let _ = wlgen.ext_workspace_manager_v1_bind(mut c,1,1)?
+        let _ = wlgen.ext_foreign_toplevel_list_v1_bind(mut c,1,1)?
+        let names: Vec<str> = []
+        let titles: Vec<str> = []
+        for _ in 0..10 {
+            for e in c.dispatch(200)? {
+                if wlgen.ext_workspace_handle_v1_decode_event(c,e)? is .Some(.Name { arg_name }) {
+                    names.push(arg_name)
+                }
+                if wlgen.ext_foreign_toplevel_handle_v1_decode_event(c,e)? is .Some(.Title { arg_title }) {
+                    titles.push(arg_title)
+                }
+            }
+            if names.len() == 4 && titles.len() == 1 { break }
+        }
+        assert names == ["1","2","3","4"]
+        assert titles == ["Wayland in Blood"]
+        std.sys.Stdio.write_out("workspaces: ${std.text.join(names,", ")}\nwindow: ${titles[0]}\n")?
+    }
+}

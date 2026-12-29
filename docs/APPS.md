@@ -149,6 +149,9 @@ The [GIF](showcase/desktop.gif) is a scaled sequence of those captures.
 
 ## Follow workspace changes
 
+The [windowless observer](../examples/windowless-observer/) reads four workspace names
+and a separate client’s window title on a private compositor.
+
 [Panel](../examples/panel/main.blood) subscribes through
 `wlwindow.Workspaces.open(mut app.connection)?`. Feed Other events to
 `handle` in order. A true result makes the latest atomic snapshot available
