@@ -16,12 +16,21 @@ priv fn wire_size(fixed_bytes: u64, args: [Value]) -> u64 {
     size
 }
 
+@inline(always)
 priv fn encode(c: Connection, client: u64, message: Layout, args: [Value], mut words: [u64]) needs { Native } fails { Error } {
     if message.fields.len() > words.len() { fail .Unsupported }
-    if wire_size(message.fixed_bytes,args) > MAX_MESSAGE_BYTES { fail .Argument }
-    // wire_size includes the padded lengths of all strings and arrays.
-    // Reuse that bound for their data, with headers in a separate region.
+    fill_words(c,client,message,args,mut words) catch {
+        Error.Closed if wire_size(message.fixed_bytes,args) > MAX_MESSAGE_BYTES => { fail .Argument }
+        reason => { fail reason }
+    }
+}
+
+@inline(always)
+priv fn fill_words(c: Connection, client: u64, message: Layout, args: [Value], mut words: [u64]) needs { Native } fails { Error } {
+    // The remaining payload budget is always a multiple of four. Include the
+    // string terminator when checking it before the copy and padding.
     let payload = c.types.scratch
+    let limit = payload+MAX_MESSAGE_BYTES-message.fixed_bytes
     let index: u64 = 0
     for slot in 0..message.fields.len() {
         let field = message.fields[slot]
@@ -37,18 +46,21 @@ priv fn encode(c: Connection, client: u64, message: Layout, args: [Value], mut w
             .Int(n) if kind == 'i' => (n.to_i64()+4294967296i64).to_u64() & 4294967295u64
             .Fixed(n) if kind == 'f' => (n.to_i64()+4294967296i64).to_u64() & 4294967295u64
             .Text(text) if kind == 's' => {
-                if std.bytes.find_byte(text,0,text.len(),0) != text.len() { fail .Argument }
+                let n = text.len()
+                if n >= limit-payload || (n > 0 && Native.find_byte(text,0,n) != 0) { fail .Argument }
                 let p = payload
-                if !text.is_empty() { let _ = Native.write_bytes(p,text,text.len()) }
-                let _ = Native.write_bytes(p+text.len(),[0u8],1)
-                payload += ((text.len()+4)/4)*4
+                if n != 0 { let _ = Native.write_bytes(p,text,n) }
+                let _ = Native.write_bytes(p+n,[0u8],1)
+                payload += ((n+4)/4)*4
                 p
             }
             .Array(bytes) if kind == 'a' => {
+                let n = bytes.len()
+                if n > limit-payload { fail .Argument }
                 let header = c.types.scratch+MAX_MESSAGE_BYTES+slot*24
-                if !bytes.is_empty() { let _ = Native.write_bytes(payload,bytes,bytes.len()) }
-                store_words(header,[bytes.len(),bytes.len(),payload])
-                payload += ((bytes.len()+3)/4)*4
+                if n != 0 { let _ = Native.write_bytes(payload,bytes,n) }
+                store_words(header,[n,n,payload])
+                payload += ((n+3)/4)*4
                 header
             }
             .Fd(file) if kind == 'h' => file_number(c,file)?.to_u64()

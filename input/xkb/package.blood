@@ -1,6 +1,6 @@
 Package {
     name: "wlxkb"
-    version: "0.1.6"
+    version: "0.1.7"
     ffi: Ffi {
         symbols: [
             "xkb_context_new", "xkb_context_unref", "xkb_keymap_new_from_buffer",

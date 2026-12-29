@@ -3,8 +3,8 @@ namespace wlserver
 // All callbacks run synchronously inside libwayland. Only owned snapshots
 // cross into the next Blood dispatch batch. Linux x86-64, offsets in words.
 // Queue: head, tail, failure, next token, closing, batch state, self, client listener.
-// Resource data: queue, token, client token, wire ID, version, schema.
-// Node: next, kind, detail, argc, resource snapshot (5), then (kind,value) pairs.
+// Resource data: queue, token, client token, wire ID, version, schema, client data.
+// Node: next, kind, detail, layout address, resource snapshot (5), then values.
 priv const NODE: u64 = 9
 priv const CONNECT: u64 = 1
 priv const BIND: u64 = 2
@@ -30,6 +30,9 @@ priv fn notification(q: u64) -> u64 needs { Native } {
     let _ = Native.read_queue(mut queue,q,QUEUE_WORDS*8)
     let node = reserve(mut queue,NODE*8)
     if node == 0 { store_words(q+16,[1u64]); return 0 }
+    // Notifications have no wire layout. Initialize the tail link and
+    // layout slot even when reserve returns storage from a previous batch.
+    store_words(node,[0u64,0u64,0u64,0u64])
     append_node(mut queue,node)
     let _ = Native.write_queue(q,queue,QUEUE_WORDS*8)
     node
@@ -45,14 +48,14 @@ priv fn notify(q: u64, kind: u64, detail: u64, data: u64) needs { Native } {
 }
 
 priv fn discard_fds(node: u64) needs { Native } {
-    let n = load_word(node+24)
-    let pair: [u64; 2] = [0; 2]
-    for i in 0..n {
-        read_words(mut pair,node+(NODE+2*i)*8)
-        let kind = pair[0]
-        let value = pair[1]
-        if kind == FD { let _ = Native.close_fd((value & 4294967295u64).to_i32()) }
-    }
+    let meta = load_word(node+24)
+    if meta == 0 { return }
+    let wire = WireLayout {}
+    read_layout(mut wire,meta)
+    if (wire.flags & WIRE_FD) == 0 { return }
+    let words: [u64; 20] = [0; 20]
+    read_words(mut words[..wire.count],node+NODE*8)
+    close_wire_fds(wire,words)
 }
 
 priv fn free_queue(q: u64) needs { Native } {
@@ -69,15 +72,20 @@ priv fn free_queue(q: u64) needs { Native } {
 priv fn snapshot(owner: u64, data: u64) -> Resource needs { Native } {
     let words: [u64; 5] = [0; 5]
     read_words(mut words,data)
+    snapshot_words(owner,words)
+}
+
+@inline
+priv fn snapshot_words(owner: u64, words: [u64]) -> Resource {
     Resource {
         client: Client { owner, id: words[1] }
         serial: words[0], id: words[2].to_u32(), version: words[3].to_u32(), schema: words[4]
     }
 }
 
-priv fn decode_args(mut s: Server, node: u64, count: u64, mut batch: Batch) -> Vec<Value> needs { Native } fails { Error } {
-    let pair: [u64; 2] = [0; 2]
-    let args = arguments(mut batch,count)
+@inline
+priv fn decode_values(mut s: Server, node: u64, wire: WireLayout, mut batch: Batch, words: [u64]) -> Vec<Value> needs { Native } fails { Error } {
+    let args = arguments(mut batch,words.len())
     errdefer {
         // An earlier fd may have moved out of the node before a later
         // string failed UTF-8 validation.
@@ -85,14 +93,12 @@ priv fn decode_args(mut s: Server, node: u64, count: u64, mut batch: Batch) -> V
             if arg is .Fd(file) { let _ = try s.close_fd(file) }
         }
     }
-    for i in 0..count {
-        let at = node+(NODE+2*i)*8
-        read_words(mut pair,at)
-        let kind = pair[0]
-        let raw = pair[1]
+    for i in 0..words.len() {
+        let kind = wire.kinds[i].to_u64()
+        let raw = words[i]
         if kind == FD {
             let file = adopt(mut s,(raw & 4294967295u64).to_i32())
-            store_words(at,[0u64])
+            store_words(node+(NODE+i)*8,[std.u64.MAX])
             args.push(.Fd(file))
         } else if kind == OBJECT || kind == NEW_ID {
             if raw == 0 { args.push(.Null) }
@@ -102,36 +108,55 @@ priv fn decode_args(mut s: Server, node: u64, count: u64, mut batch: Batch) -> V
     args
 }
 
-priv fn fill(mut s: Server, mut batch: Batch) needs { Native } fails { Error } {
+priv fn decode_args(mut s: Server, node: u64, wire: WireLayout, mut batch: Batch) -> Vec<Value> needs { Native } fails { Error } {
+    let count = wire.count
+    if count <= 4 {
+        let words: [u64; 4] = [0; 4]
+        read_words(mut words[..count],node+NODE*8)
+        decode_values(mut s,node,wire,mut batch,words[..count])?
+    } else {
+        let words: [u64; 20] = [0; 20]
+        read_words(mut words[..count],node+NODE*8)
+        decode_values(mut s,node,wire,mut batch,words[..count])?
+    }
+}
 
+priv fn drain_requests(mut s: Server, mut batch: Batch) -> Vec<Client> needs { Native } fails { Error } {
     let rejected: Vec<Client> = []
     let node = load_word(s.queue)
+    let layout_ptr: u64 = 0
+    let wire = WireLayout {}
+    errdefer store_words(s.queue,[node])
     while node != 0 {
-        let h: [u64; 4] = [0; 4]
+        let h: [u64; 9] = [0; 9]
         read_words(mut h,node)
         let kind = h[1]
         let detail = h[2]
         if kind == READY {
             let source = Source { owner: s.opened, id: detail }
-            batch.rows.push(.Ready { source, mask: load_word(node+32).to_u32() })
+            batch.rows.push(.Ready { source, mask: h[4].to_u32() })
         } else if kind == CONNECT || kind == DISCONNECT || kind == REJECT {
             let client = Client { owner: s.opened, id: detail }
             if kind == CONNECT {
-                s.peers.insert(detail,load_word(node+32))
+                s.peers.insert(detail,h[4])
                 batch.rows.push(.Connected(client))
             } else if kind == DISCONNECT {
                 let _ = s.peers.remove(detail)
                 batch.rows.push(.Disconnected(client))
             } else { rejected.push(client) }
         } else {
-            let target = snapshot(s.opened,node+32)
+            let target = snapshot_words(s.opened,h[4..])
             if kind == BIND {
                 let global = Global { owner: s.opened, index: detail }
                 batch.rows.push(.Bound { global, resource: target })
             } else if kind == RELEASE { batch.rows.push(.Released(target)) }
             else {
+                if h[3] != layout_ptr {
+                    read_layout(mut wire,h[3])
+                    layout_ptr = h[3]
+                }
                 let valid = true
-                let args = decode_args(mut s,node,h[3],mut batch) catch {
+                let args = decode_args(mut s,node,wire,mut batch) catch {
                     Error.Protocol => { valid = false; [] }
                     reason => { fail reason }
                 }
@@ -147,10 +172,14 @@ priv fn fill(mut s: Server, mut batch: Batch) needs { Native } fails { Error } {
                 }
             }
         }
-        store_words(s.queue,[h[0]])
         node = h[0]
     }
     release_batch(s.queue)
+    rejected
+}
+
+priv fn fill(mut s: Server, mut batch: Batch) needs { Native } fails { Error } {
+    let rejected = drain_requests(mut s,mut batch)?
     // Disconnect only after unlinking the batch. Destruction callbacks
     // append lifecycle events, and the peer may already have disconnected.
     for client in rejected {

@@ -1,6 +1,32 @@
 # Release verification
 
-The scanner and package templates use version 0.1.6. Keep the SDK and each generated package pinned to their own revisions.
+The scanner and package templates use version 0.1.7. Keep the SDK and each generated package pinned to their own revisions.
+
+## 0.1.7 Headless Checks • 2026-12-29
+
+Fedora 45 Linux x86-64, Blood 0.0.26 (9278c48e), Clang 23.1.8,
+libwayland 1.26.0 and wayland-protocols 1.50.
+
+- `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 ALL_PROTOCOLS=1 tests/verify.sh
+  --release` passed 71 unit test executions. All three scanner modes
+  matched 64 XML files, 202 interfaces, 1,003 messages and 63 notices.
+  The run covered Git consumers, C and Blood peers, deadlines, descriptor
+  transfers, SHM, SDK examples and nested startup. It used private
+  sockets and software rendering on this host.
+- The distribution check reproduced both generated Git package revisions
+  and built a separate consumer. The site check verified six pages,
+  27 guides and the refreshed 0.1.7 desktop capture. The recording
+  contains 160 frames at 1280 × 720 and uses Wpet at `4cc238b`.
+- `tests/devtools.sh --templates` built all six templates and ran the
+  quick start from the generated `AGENTS.md` in a clean app directory.
+  The private compositor verified both original and edited pixels,
+  keyboard focus, SHM buffer release and close. An incorrect color,
+  stale lock, missing prerequisite and absent frame returned specific
+  failure messages. The locked builds preserved the lockfile.
+- [21 paired rounds](PERFORMANCE.md)
+  compared the standard SDK with `v0.1.6`. The median with 32 requests
+  in flight fell 7.43% against a 10% target. p95 was 0.66% higher with
+  one in flight and 7.54% lower with 32.
 
 ## 0.1.6 Desktop Bridge • 2026-12-29
 

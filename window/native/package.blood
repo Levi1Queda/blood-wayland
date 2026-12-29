@@ -1,5 +1,5 @@
 Package {
     name: "wlwindow"
-    version: "0.1.6"
+    version: "0.1.7"
     deps: [Dep { name: "wlnative", allow_ffi: true }]
 }

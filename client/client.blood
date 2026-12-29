@@ -148,20 +148,34 @@ priv fn update(mut globals: Vec<Global>, op: u32, args: Vec<Value>) fails { Erro
 }
 
 priv fn fill(mut c: Connection, mut batch: Batch) needs { Native } fails { Error } {
-
     let node = load_word(c.queue)
+    let previous: Option<Proxy> = .None
+    let previous_ptr: u64 = 0
+    let layout_ptr: u64 = 0
+    let wire = WireLayout {}
+    // Cleanup must start at the first unconsumed node if decoding fails.
+    errdefer store_words(c.queue,[node])
     while node != 0 {
         let h: [u64; 4] = [0; 4]
         read_words(mut h,node)
         let op = h[2].to_u32()
-        let args = decode(mut c,node,h[3],mut batch)?
+        if h[3] != layout_ptr {
+            read_layout(mut wire,h[3])
+            layout_ptr = h[3]
+        }
+        let args = decode(mut c,node,wire,mut batch)?
         if h[1] == c.registry { update(mut c.globals,op,args)?; c.revision += 1 }
         else {
-            let handle = object_for(c,h[1])?
+            let handle = if previous_ptr == h[1] && previous is .Some(handle) { handle }
+            else {
+                let handle = object_for(c,h[1])?
+                previous = .Some(handle)
+                previous_ptr = h[1]
+                handle
+            }
             let api = c.types.schemas[handle.schema]
             let index = op.to_u64()
-            if index >= api.events.len() || api.events[index].since > handle.version { fail .Protocol }
-            let terminal = api.events[index].destructor
+            if index >= api.events.len() || wire.since > handle.version { fail .Protocol }
             if c.trace.limit > 0 {
                 record(mut c.trace,.Event,handle.schema,0,Native.object_id(h[1]),handle.version,op,api.events[index],args)
             }
@@ -171,13 +185,13 @@ priv fn fill(mut c: Connection, mut batch: Batch) needs { Native } fails { Error
                 c.objects[handle.slot].in_flight = false
             }
             batch.rows.push(Event { source: handle, opcode: op, args: move args })
-            if terminal {
+            if (wire.flags & WIRE_DESTRUCTOR) != 0 {
+                previous = .None
                 Native.destroy(h[1])
                 forget(mut c,handle.slot)
             }
         }
         node = h[0]
-        store_words(c.queue,[node])
     }
     release_batch(c.queue)
 }

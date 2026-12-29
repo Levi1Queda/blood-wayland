@@ -21,13 +21,12 @@ priv fn disconnected(data: u64) needs { Native } {
 
 // Per-client counter in user data. The event-loop epoch resets the budget
 // lazily so a busy peer cannot consume its neighbours' allowance.
-priv fn permitted(peer: u64) -> bool needs { Native } {
-    let data = Native.data(peer)
+priv fn permitted(data: u64, epoch: u64, limit: u64) -> bool needs { Native } {
     if data == 0 { return false }
-    let queue = load_word(data)
-    let epoch = load_word(queue+80)
-    let count = if load_word(data+16) == epoch { load_word(data+24) } else { 0u64 }
-    if count >= load_word(queue+72) { return false }
+    let state: [u64; 2] = [0; 2]
+    read_words(mut state,data+16)
+    let count = if state[0] == epoch { state[1] } else { 0u64 }
+    if count >= limit { return false }
     store_words(data+16,[epoch,count+1])
     true
 }
@@ -40,11 +39,11 @@ priv fn install(peer: u64, ty: u64, version: u32, id: u32) -> u64 needs { Native
     let client: [u64; 2] = [0; 2]
     read_words(mut client,state)
     let q = client[0]
-    let data = Native.calloc(6,8)
+    let data = Native.calloc(7,8)
     if data == 0 { fail .Memory }
     let r = Native.resource(peer,ty,version.to_i32(),id)
     if r == 0 { Native.free(data); fail .Memory }
-    store_words(data,[q,token(q),client[1],Native.object_id(r).to_u64(),version.to_u64(),load_word(ty+40)])
+    store_words(data,[q,token(q),client[1],Native.object_id(r).to_u64(),version.to_u64(),load_word(ty+40),state])
     Native.listen(r,Native.dispatcher(),q,data,Native.released())
     r
 }
@@ -53,7 +52,7 @@ priv fn install(peer: u64, ty: u64, version: u32, id: u32) -> u64 needs { Native
 priv fn bound(peer: u64, context: u64, version: u32, id: u32) needs { Native } {
     let config: [u64; 3] = [0; 3]
     read_words(mut config,context)
-    if !permitted(peer) { Native.no_memory(peer); return }
+    if !permitted(Native.data(peer),load_word(config[0]+80),load_word(config[0]+72)) { Native.no_memory(peer); return }
     let result = try install(peer,config[1],version,id)
     if result is .Ok(r) { notify(config[0],BIND,config[2],Native.resource_data(r)) }
     else { Native.no_memory(peer) }
@@ -75,56 +74,60 @@ priv fn object_copy(mut q: Queue, peer: u64, r: u64) -> u64 needs { Native } fai
     copy
 }
 
-priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) needs { Native } fails { Error } {
-    let wire = WireArgs {}
-    let count = read_arguments(msg.signature,args,mut wire)?
-    let data = Native.resource_data(r)
-    let version = load_word(data+32).to_u32()
-    let meta = load_word(load_word(Native.resource_type(r)+48)+op.to_u64()*8)
-    if (meta >> 1) > version.to_u64() || !permitted(Native.owner(r)) {
-        for i in 0..count {
-            if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
-        }
-        fail .Protocol
-    }
-    let node = reserve(mut q,(NODE+2*count)*8)
-    if node == 0 {
-        for i in 0..count {
-            if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
-        }
-        fail .Memory
-    }
-    store_words(node+8,[REQUEST,op.to_u64(),count])
-    let _ = Native.copy_raw(node+32,data+8,40)
-    // Capture every fd first so error cleanup also covers later arguments.
-    for i in 0..count {
-        if wire.kinds[i].to_u64() == FD { store_words(node+(NODE+2*i)*8,[FD,wire.words[i]]) }
-    }
-    errdefer discard_fds(node)
-    let peer = Native.owner(r)
+@inline
+priv fn capture_words(mut q: Queue, r: u64, op: u32, msg: NativeMessage, meta: u64, wire: WireLayout, mut words: [u64]) needs { Native } fails { Error } {
+    let count = words.len()
+    errdefer close_wire_fds(wire,words)
+    let resource: [u64; 6] = [0; 6]
+    read_words(mut resource,Native.resource_data(r)+8)
+    let version = resource[3].to_u32()
+    // A live request's resource belongs to the client that installed it.
+    if wire.since > version || !permitted(resource[5],q.epoch,q.limit) { fail .Protocol }
+    let node = reserve(mut q,(NODE+count)*8)
+    if node == 0 { fail .Memory }
     // Validate and copy all existing arguments before installing any new_id
     // resource so a failed request never leaves a dangling resource on peer.
-    for i in 0..count {
-        let kind = wire.kinds[i].to_u64()
-        if kind == FD || kind == NEW_ID { continue }
-        let value = wire.words[i]
-        if kind == OBJECT { value = object_copy(mut q,peer,value)? }
-        else { value = copy_scalar(mut q,kind,value)? }
-        store_words(node+(NODE+2*i)*8,[kind,value])
+    let peer = if (wire.flags & (WIRE_OBJECT | WIRE_NEW_ID)) != 0 { Native.owner(r) } else { 0u64 }
+    if (wire.flags & (WIRE_OBJECT | WIRE_BYTES)) != 0 {
+        for i in 0..count {
+            let kind = wire.kinds[i].to_u64()
+            if kind == OBJECT { words[i] = object_copy(mut q,peer,words[i])? }
+            else if kind == STRING || kind == ARRAY { words[i] = copy_scalar(mut q,kind,words[i])? }
+        }
     }
-    for i in 0..count {
-        let kind = wire.kinds[i].to_u64()
-        if kind != NEW_ID { continue }
-        let ty = load_word(msg.types+i*8)
-        if ty == 0 { fail .Unsupported }
-        let snap = reserve(mut q,40)
-        if snap == 0 { fail .Memory }
-        let created = install(peer,ty,version,(wire.words[i] & 4294967295u64).to_u32())?
-        let _ = Native.copy_raw(snap,Native.resource_data(created)+8,40)
-        store_words(node+(NODE+2*i)*8,[kind,snap])
+    if (wire.flags & WIRE_NEW_ID) != 0 {
+        for i in 0..count {
+            if wire.kinds[i].to_u64() != NEW_ID { continue }
+            let ty = load_word(msg.types+i*8)
+            if ty == 0 { fail .Unsupported }
+            let snap = reserve(mut q,40)
+            if snap == 0 { fail .Memory }
+            let created = install(peer,ty,version,(words[i] & 4294967295u64).to_u32())?
+            let _ = Native.copy_raw(snap,Native.resource_data(created)+8,40)
+            words[i] = snap
+        }
     }
+    store_words(node,[0u64,REQUEST,op.to_u64(),meta])
+    store_words(node+32,resource[..5])
+    if count > 0 { store_words(node+NODE*8,words) }
     append_node(mut q,node)
-    if (meta & 1) != 0 { Native.release(r) }
+    if (wire.flags & WIRE_DESTRUCTOR) != 0 { Native.release(r) }
+}
+
+priv fn capture(mut q: Queue, r: u64, op: u32, msg: NativeMessage, args: u64) needs { Native } fails { Error } {
+    let meta = msg.signature-WIRE_LAYOUT_BYTES
+    let wire = WireLayout {}
+    read_layout(mut wire,meta)
+    let count = wire.count
+    if count <= 4 {
+        let words: [u64; 4] = [0; 4]
+        read_words(mut words[..count],args)
+        capture_words(mut q,r,op,msg,meta,wire,mut words[..count])?
+    } else {
+        let words: [u64; 20] = [0; 20]
+        read_words(mut words[..count],args)
+        capture_words(mut q,r,op,msg,meta,wire,mut words[..count])?
+    }
 }
 
 @c_fn("wlserver_request")

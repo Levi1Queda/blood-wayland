@@ -2,7 +2,7 @@ namespace wlgen
 
 // A callback cannot borrow the caller's stack. Queue one owned copy of each
 // event until dispatch returns. Header: head, tail, sync proxy, done, error.
-// Node words: next, proxy, opcode, argument count, then (type, value) pairs.
+// Node words: next, proxy, opcode, layout address, then argument values.
 priv const NODE: u64 = 4
 priv const STRING: u64 = 115
 priv const ARRAY: u64 = 97
@@ -10,15 +10,12 @@ priv const OBJECT: u64 = 111
 priv const FD: u64 = 104
 priv const NEW_ID: u64 = 110
 
-priv fn discard_node(node: u64) needs { Native } {
-    let n = load_word(node+24)
-    let pair: [u64; 2] = [0; 2]
-    for i in 0..n {
-        read_words(mut pair,node+(NODE+2*i)*8)
-        let kind = pair[0]
-        let value = pair[1]
-        if kind == NEW_ID && value != 0 { Native.destroy(value) }
-        if kind == FD { let _ = Native.close_fd((value & 4294967295u64).to_i32()) }
+priv fn discard_arguments(wire: WireLayout, words: [u64]) needs { Native } {
+    close_wire_fds(wire,words)
+    if (wire.flags & WIRE_NEW_ID) != 0 {
+        for i in 0..wire.count {
+            if wire.kinds[i].to_u64() == NEW_ID && words[i] != 0 { Native.destroy(words[i]) }
+        }
     }
 }
 
@@ -26,11 +23,42 @@ priv fn clear_queue(queue: u64) needs { Native } {
     let node = load_word(queue)
     while node != 0 {
         let next = load_word(node)
-        discard_node(node)
+        let wire = WireLayout {}
+        read_layout(mut wire,load_word(node+24))
+        if (wire.flags & (WIRE_FD | WIRE_NEW_ID)) != 0 {
+            let words: [u64; 20] = [0; 20]
+            read_words(mut words[..wire.count],node+NODE*8)
+            discard_arguments(wire,words)
+        }
         node = next
     }
     release_batch(queue)
     Native.free(queue)
+}
+
+@inline
+priv fn enqueue_words(mut queue: Queue, proxy: u64, opcode: u32, meta: u64, wire: WireLayout, mut words: [u64]) needs { Native } fails { Error } {
+    let count = words.len()
+    // The local words own the transferred descriptors and proxies until
+    // insertion. Only string and array slots are replaced during copying.
+    errdefer discard_arguments(wire,words)
+    let node = if queue.count >= queue.limit { 0u64 } else { reserve(mut queue,(NODE+count)*8) }
+    if node == 0 { fail .Memory }
+    if (wire.flags & (WIRE_BYTES | WIRE_NEW_ID)) != 0 {
+        for i in 0..count {
+            let kind = wire.kinds[i].to_u64()
+            let value = words[i]
+            if kind == NEW_ID {
+                // The child can receive messages in this same dispatch batch.
+                if value == 0 || Native.listen(value,Native.callback(),queue.self_ptr,0) != 0 { fail .Protocol }
+            } else if kind == STRING || kind == ARRAY {
+                words[i] = copy_scalar(mut queue,kind,value)?
+            }
+        }
+    }
+    store_words(node,[0u64,proxy,opcode.to_u64(),meta])
+    if count > 0 { store_words(node+NODE*8,words) }
+    append_node(mut queue,node)
 }
 
 priv fn enqueue(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, args: u64) needs { Native } fails { Error } {
@@ -38,36 +66,19 @@ priv fn enqueue(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, a
         queue.sync_done = 1
         return
     }
-    let wire = WireArgs {}
-    let count = read_arguments(msg.signature,args,mut wire)?
-    let node = if queue.count >= queue.limit { 0u64 } else { reserve(mut queue,(NODE+2*count)*8) }
-    if node == 0 {
-        for i in 0..count {
-            if wire.kinds[i].to_u64() == NEW_ID && wire.words[i] != 0 { Native.destroy(wire.words[i]) }
-            if wire.kinds[i].to_u64() == FD { let _ = Native.close_fd((wire.words[i] & 4294967295u64).to_i32()) }
-        }
-        fail .Memory
+    let meta = msg.signature-WIRE_LAYOUT_BYTES
+    let wire = WireLayout {}
+    read_layout(mut wire,meta)
+    let count = wire.count
+    if count <= 4 {
+        let words: [u64; 4] = [0; 4]
+        read_words(mut words[..count],args)
+        enqueue_words(mut queue,proxy,opcode,meta,wire,mut words[..count])?
+    } else {
+        let words: [u64; 20] = [0; 20]
+        read_words(mut words[..count],args)
+        enqueue_words(mut queue,proxy,opcode,meta,wire,mut words[..count])?
     }
-    store_words(node,[0u64,proxy,opcode.to_u64(),count])
-    // Own all descriptors and new objects before any fallible deep copy.
-    for i in 0..count {
-        let kind = wire.kinds[i].to_u64()
-        if kind == FD || kind == NEW_ID { store_words(node+(NODE+2*i)*8,[kind,wire.words[i]]) }
-    }
-    errdefer discard_node(node)
-    for i in 0..count {
-        let kind = wire.kinds[i].to_u64()
-        let value = wire.words[i]
-        if kind == FD { continue }
-        if kind == NEW_ID {
-            // The child can receive messages in this same dispatch batch.
-            if value == 0 || Native.listen(value,Native.callback(),queue.self_ptr,0) != 0 { fail .Protocol }
-            continue
-        }
-        value = copy_scalar(mut queue,kind,value)?
-        store_words(node+(NODE+2*i)*8,[kind,value])
-    }
-    append_node(mut queue,node)
 }
 
 @c_fn("wlgen_dispatch")
@@ -80,25 +91,23 @@ priv fn receive(mut queue: Queue, proxy: u64, opcode: u32, msg: NativeMessage, a
     0
 }
 
-priv fn decode(mut c: Connection, node: u64, count: u64, mut batch: Batch) -> Vec<Value> needs { Native } fails { Error } {
-    let pair: [u64; 2] = [0; 2]
-    let args = arguments(mut batch,count)
-    for i in 0..count {
-        let at = node+(NODE+2*i)*8
-        read_words(mut pair,at)
-        let kind = pair[0]
-        let raw = pair[1]
+@inline
+priv fn decode_words(mut c: Connection, node: u64, wire: WireLayout, mut batch: Batch, words: [u64]) -> Vec<Value> needs { Native } fails { Error } {
+    let args = arguments(mut batch,words.len())
+    for i in 0..words.len() {
+        let kind = wire.kinds[i].to_u64()
+        let raw = words[i]
         let bits = raw & 4294967295u64
         if kind == FD {
             let file = adopt(mut c,bits.to_i32())
             // The slot now owns the descriptor, so node cleanup must skip it.
-            store_words(at,[0u64])
+            store_words(node+(NODE+i)*8,[std.u64.MAX])
             args.push(.Fd(file))
         } else if kind == NEW_ID {
             let name = read_text(Native.class_name(raw))?
             let schema = resolve(c.types,name)?
             let handle = remember(mut c,raw,schema,Native.version(raw))
-            store_words(at,[0u64])
+            store_words(node+(NODE+i)*8,[0u64])
             args.push(.Object(handle))
         } else if kind == OBJECT {
             if raw == 0 { args.push(.Null) }
@@ -106,6 +115,19 @@ priv fn decode(mut c: Connection, node: u64, count: u64, mut batch: Batch) -> Ve
         } else { args.push(decode_scalar(kind,raw)?) }
     }
     args
+}
+
+priv fn decode(mut c: Connection, node: u64, wire: WireLayout, mut batch: Batch) -> Vec<Value> needs { Native } fails { Error } {
+    let count = wire.count
+    if count <= 4 {
+        let words: [u64; 4] = [0; 4]
+        read_words(mut words[..count],node+NODE*8)
+        decode_words(mut c,node,wire,mut batch,words[..count])?
+    } else {
+        let words: [u64; 20] = [0; 20]
+        read_words(mut words[..count],node+NODE*8)
+        decode_words(mut c,node,wire,mut batch,words[..count])?
+    }
 }
 
 /// Bound callback storage, including events held by a roundtrip barrier.

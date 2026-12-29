@@ -1,3 +1,50 @@
+# Standard SDK transport • 0.1.7 development measurements
+
+[21 paired rounds](perf/0.1.7/echo-paired.tsv) compared `v0.1.6` (`e8d62cb`)
+with the development SDK on Fedora 45 x86-64, logical CPU 4 of a Ryzen 5
+PRO 4650U. Both builds used Blood 0.0.26 (9278c48e) in release mode, Clang
+23.1.8 and libwayland 1.26.0. GCC 16.2.1 built the independent C peer.
+Each round alternated which SDK ran first, warmed up with 1,024 echoes
+and timed 8,192 checked replies. Times are µs per reply. p95 is the 95th
+percentile of the per-round times.
+
+| Pair (client / server) | In flight | Median 0.1.6 → candidate | p95 0.1.6 → candidate |
+| --- | ---: | ---: | ---: |
+| SDK / SDK | 1 | 16.589 → 16.387 | 17.028 → 17.140 |
+| SDK / SDK | 32 | 1.397 → 1.293 | 1.451 → 1.341 |
+| SDK / C | 1 | 15.433 → 15.441 | 15.982 → 16.131 |
+| SDK / C | 32 | 1.260 → 1.233 | 1.330 → 1.350 |
+| C / SDK | 1 | 16.118 → 16.129 | 16.631 → 16.518 |
+| C / SDK | 32 | 1.348 → 1.271 | 1.403 → 1.329 |
+
+The full SDK reduced the 32-in-flight median by **7.43%** against a 10%
+target. Its p95 rose 0.66% with one in flight and fell 7.54% with 32.
+The split runs indicate a larger improvement in the server. The packed
+transport produced identical binaries and served as a timing control.
+
+The standard SDK prepares argument layouts when creating libwayland's
+message tables and copies argument words in bulk. It also reuses layout
+and resource lookups for consecutive messages. The echo client uses
+ordinary `dispatch` and the example server uses `dispatch_into`. Both use
+the SDK's generated typed send and decode methods.
+
+```sh
+base=$(mktemp -d)
+git archive v0.1.6 | tar -x -C "$base"
+BENCH_CPU=4 BENCH_SPLIT=1 BENCH_ROUNDS=21 tests/bench/paired.sh "$base" /tmp/echo-017.tsv
+```
+
+The [dispatch benchmark](perf/0.1.7/dispatch.tsv) runs both peers on one
+thread. With one client and one proxy, the median for 8,192 replies was
+9.408 ms with owned `dispatch` and 8.880 ms with `dispatch_into` and
+borrowed send arguments. The owned path measured 16,896 Blood heap
+allocations (3,543,040 bytes). The reusable path measured zero Blood
+heap allocations after warmup. The counters cover the Blood heap.
+
+```sh
+taskset -c 4 benchmarks/dispatch.sh > /tmp/dispatch-017.tsv
+```
+
 # Desktop Bridge client ABI
 
 Fedora 45 x86-64, Ryzen 5 PRO 4650U, CPU 8, Blood 0.0.26 (9278c48e)

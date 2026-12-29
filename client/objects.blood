@@ -89,6 +89,16 @@ priv fn wire_object(c: Connection, _client: u64, other: Proxy, want: Option<u64>
     obj.ptr
 }
 
+@inline
+priv fn request_encoded(mut c: Connection, target: Proxy, ptr: u64, op: u32, flags: u32, ty: u64, m: Layout, args: [Value], mut words: [u64]) -> u64 needs { Native } fails { Error } {
+    encode(c,0,m,args,mut words)?
+    if c.trace.limit > 0 {
+        record(mut c.trace,.Request,target.schema,0,Native.object_id(ptr),target.version,op,m,args)
+    }
+    Native.request(ptr,op,ty,target.version,flags,words)
+}
+
+@inline(always)
 priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], construct: bool, expected: str = "") -> Option<Proxy> needs { Native } fails { Error } {
     let slot = checked(c,target)?
     let obj = c.objects[slot]
@@ -103,14 +113,15 @@ priv fn marshal(mut c: Connection, target: Proxy, op: u32, args: [Value], constr
         .Unsupported if construct => fail .Unsupported
         _ => fail .Argument
     }
-    let words: [u64; 20] = [0; 20]
-    encode(c,0,m,args,mut words)?
     let flags = if m.destructor { 1u32 } else { 0u32 }
     let ty = if construct { c.types.pointers[child] } else { 0u64 }
-    if c.trace.limit > 0 {
-        record(mut c.trace,.Request,target.schema,0,Native.object_id(obj.ptr),target.version,op,m,args)
+    let ptr = if m.fields.len() <= 4 {
+        let words: [u64; 4] = [0; 4]
+        request_encoded(mut c,target,obj.ptr,op,flags,ty,m,args,mut words)?
+    } else {
+        let words: [u64; 20] = [0; 20]
+        request_encoded(mut c,target,obj.ptr,op,flags,ty,m,args,mut words)?
     }
-    let ptr = Native.request(obj.ptr,op,ty,target.version,flags,words)
     // Every attachment replaces the basis for partial uploads, including
     // a manual attach or detach. present_shm_damaged restores only its own
     // mapping after the matching commit succeeds.

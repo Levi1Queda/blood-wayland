@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## [0.1.7] - 2026-12-29 · Headless Checks
+
+- Precompute callback argument layouts for the standard `wlgen` and `wlserver` transport and collect received arguments in batches.
+- Generate an `AGENTS.md` with the app template and verify the consumer's first window with [`bwl test --locked --headless --json`](docs/DEVTOOLS.md#verify-your-first-window).
+- Include the [paired benchmark](docs/PERFORMANCE.md) against 0.1.6. The standard SDK's median time per reply with 32 requests in flight fell from 1.397 to 1.293 µs.
+
 ## [0.1.6] - 2026-12-29 · Desktop Bridge
 
 - Refresh the [agent skill](skills/blood-wayland/SKILL.md), [desktop recording](docs/showcase/desktop.gif) and [cross-library comparison](docs/INTEROP.md). Keep the 0.1.5 comparison pins available with `--v015`.
@@ -114,6 +120,7 @@ First public developer preview.
 - Tested on Fedora Linux x86-64, Blood 0.0.23, libwayland-client/server 1.26.0, wayland-protocols 1.50. See [TESTING](docs/TESTING.md).
 - API is a 0.x preview and may change between minor releases.
 
+[0.1.7]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.7
 [0.1.6]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.5
 [0.1.4]: https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.4

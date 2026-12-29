@@ -54,6 +54,11 @@ priv fn store_words(p: u64, data: [u64]) needs { Native } {
 
 priv fn read_sized_text(p: u64, n: u64) -> str needs { Native } fails { Error } {
     if n == 0 { return "" }
+    if n <= 24 {
+        let bytes: [u8; 24] = [0; 24]
+        let _ = Native.read_bytes(mut bytes,p,n)
+        return std.text.from_utf8_slice(bytes[..n]) catch { _ => { fail .Protocol } }
+    }
     if n <= 64 {
         let bytes: [u8; 64] = [0; 64]
         let _ = Native.read_bytes(mut bytes,p,n)
@@ -68,28 +73,36 @@ priv fn read_text(p: u64) -> str needs { Native } fails { Error } {
     read_sized_text(p,Native.length(p))?
 }
 
-// libwayland 1.26 limits a closure to 20 arguments. Allow one nullable
-// marker per argument and a ten-digit version prefix in the signature.
-priv struct WireArgs {
-    kinds: [u8; 50] = [0; 50]
-    words: [u64; 20] = [0; 20]
+// These dispatchers are only registered on objects using our own wl_message
+// tables. Keep the parsed layout immediately before the NUL-terminated
+// signature that libwayland reads. Its public wl_message layout is unchanged.
+@repr(C)
+@derive(Copy)
+priv struct WireLayout {
+    count: u64 = 0
+    since: u32 = 0
+    flags: u32 = 0
+    kinds: [u8; 24] = [0; 24]
+}
+priv const WIRE_LAYOUT_BYTES: u64 = 40
+priv const WIRE_FD: u32 = 1
+priv const WIRE_NEW_ID: u32 = 2
+priv const WIRE_DESTRUCTOR: u32 = 4
+priv const WIRE_BYTES: u32 = 8
+priv const WIRE_OBJECT: u32 = 16
+
+@inline
+priv fn read_layout(mut layout: WireLayout, at: u64) needs { Native } {
+    let _ = Native.read_layout(mut layout,at,WIRE_LAYOUT_BYTES)
 }
 
-priv fn read_arguments(sig: u64, args: u64, mut wire: WireArgs) -> u64 needs { Native } fails { Error } {
-    let n = Native.length(sig)
-    if n > wire.kinds.len() { fail .Protocol }
-    if n == 0 { return 0 }
-    let _ = Native.read_bytes(mut wire.kinds,sig,n)
-    let count: u64 = 0
-    for i in 0..n {
-        let kind = wire.kinds[i]
-        if kind == 63 || (kind >= 48 && kind <= 57) { continue }
-        if count >= wire.words.len() { fail .Protocol }
-        wire.kinds[count] = kind
-        count += 1
+priv fn close_wire_fds(layout: WireLayout, words: [u64]) needs { Native } {
+    if (layout.flags & WIRE_FD) == 0 { return }
+    for i in 0..layout.count {
+        if layout.kinds[i] == 'h' && words[i] != std.u64.MAX {
+            let _ = Native.close_fd((words[i] & 4294967295u64).to_i32())
+        }
     }
-    if count > 0 { let _ = Native.copy(mut wire.words,args,count*8) }
-    count
 }
 
 // The libwayland dispatcher retains the table and its strings past the call.
@@ -195,13 +208,24 @@ priv fn messages(mut s: Storage, rows: Vec<Message>, names: Map<str,u64>, pointe
         let info = layout(m,names)?
         let count = info.fields.len()
         let types = if count == 0 { 0u64 } else { allocate(mut s,count*8)? }
+        if count > 20 { fail .Unsupported }
+        let wire = WireLayout { count, since: m.since, flags: if m.destructor { WIRE_DESTRUCTOR } else { 0u32 } }
         for k in 0..count {
+            let kind = info.fields[k].kind
+            wire.kinds[k] = kind.to_u8()
+            if kind == 'h' { wire.flags |= WIRE_FD }
+            if kind == 'n' { wire.flags |= WIRE_NEW_ID }
+            if kind == 's' || kind == 'a' { wire.flags |= WIRE_BYTES }
+            if kind == 'o' { wire.flags |= WIRE_OBJECT }
             if info.fields[k].schema is .Some(index) {
                 store_words(types+k*8,[pointers[index]])
             }
         }
         let name = put_text(mut s,m.name)?
-        let sig = put_text(mut s,m.signature)?
+        let meta = allocate(mut s,WIRE_LAYOUT_BYTES+m.signature.len()+1)?
+        let _ = Native.write_layout(meta,wire,WIRE_LAYOUT_BYTES)
+        let sig = meta+WIRE_LAYOUT_BYTES
+        if !m.signature.is_empty() { let _ = Native.write_bytes(sig,m.signature,m.signature.len()) }
         store_words(base+i*24,[name,sig,types])
         layouts.push(move info)
     }
@@ -219,9 +243,8 @@ priv fn tables(move interfaces: Vec<Interface>) -> Tables needs { Native } fails
     for api in interfaces {
         if names.contains(api.name) { fail .Protocol }
         names.insert(api.name.clone(),pointers.len())
-        // Reserve two private words after the 40-byte wl_interface. The
-        // server uses these to find the schema and destructor flags in callbacks.
-        pointers.push(allocate(mut storage,56)?)
+        // One private word after wl_interface records the server's schema.
+        pointers.push(allocate(mut storage,48)?)
     }
     for i in 0..interfaces.len() {
         let api = interfaces[i]
@@ -230,7 +253,7 @@ priv fn tables(move interfaces: Vec<Interface>) -> Tables needs { Native } fails
         let (evt,events) = messages(mut storage,api.events,names,pointers)?
         // wl_interface has adjacent int fields, a pointer and a padded int.
         let counts = api.version.to_u64() | (api.requests.len() << 32)
-        store_words(pointers[i],[name,counts,req,api.events.len(),evt])
+        store_words(pointers[i],[name,counts,req,api.events.len(),evt,i])
         schemas.push(Schema { name: api.name.clone(), requests: move requests, events: move events })
     }
     // Each send has exclusive use until libwayland finishes marshalling.

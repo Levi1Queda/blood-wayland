@@ -1,0 +1,8 @@
+Package {
+    name: "bwl_headless"
+    entry: "bwl_headless.main"
+    deps: [
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlcompositor" }
+    ]
+}

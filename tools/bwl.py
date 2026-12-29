@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -138,8 +140,14 @@ def init(args):
         protocols.append("xdg-shell")
     if template in ("panel", "compositor"):
         protocols.append(LAYER.stem)
-    write(folder / MANIFEST, encoded({"format": 1, "template": template,
-                                      "protocols": protocols, "interfaces": []}))
+    manifest = {"format": 1, "template": template, "protocols": protocols, "interfaces": []}
+    if template == "app":
+        manifest["headless"] = {"pixels": [{"x": 0, "y": 0, "rgb": "#140f14"},
+                                           {"x": 160, "y": 90, "rgb": "#ff3045"}]}
+        agents = (ROOT / "tools/app-agents.md").read_text()
+        path = shlex.quote(os.path.relpath(ROOT / "bwl", folder.resolve()))
+        write(folder / "AGENTS.md", agents.replace("@SDK_VERSION@", VERSION).replace("@BWL@", path).encode())
+    write(folder / MANIFEST, encoded(manifest))
     write(folder / ".gitignore", b"/generated/\n/build/\n")
     print(f"Created {template} project in {folder}")
 
@@ -157,7 +165,7 @@ def project():
             ("template" in data and (not isinstance(data["template"], str) or
              data["template"] not in TEMPLATES or "core" not in data["protocols"])) or
             not strings(data.get("interfaces", [])) or
-            set(data) - {"format", "template", "protocols", "interfaces"}):
+            set(data) - {"format", "template", "protocols", "interfaces", "headless"}):
         raise ValueError("invalid bwl.json (expected format 1, unique protocols, optional interfaces and a valid template with core for apps)")
     return data
 
@@ -231,12 +239,107 @@ def lockfile(data, files, locked):
     return content
 
 
-def build(args):
+def headless_pixels(data):
+    config = data.get("headless")
+    if not isinstance(config, dict) or set(config) != {"pixels"}:
+        raise ValueError("set headless.pixels in bwl.json, see docs/DEVTOOLS.md in the SDK")
+    pixels = config["pixels"]
+    if not isinstance(pixels, list) or not 1 <= len(pixels) <= 16:
+        raise ValueError("headless.pixels must contain 1 to 16 pixel expectations")
+    seen = set()
+    for pixel in pixels:
+        if (not isinstance(pixel, dict) or set(pixel) != {"x", "y", "rgb"}
+                or any(type(pixel[axis]) is not int or not 0 <= pixel[axis] <= 8191 for axis in ("x", "y"))
+                or not isinstance(pixel["rgb"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", pixel["rgb"])):
+            raise ValueError("each headless pixel needs integer x and y in 0..8191 and rgb in #RRGGBB form")
+        point = pixel["x"], pixel["y"]
+        if point in seen:
+            raise ValueError("headless pixels must have distinct coordinates")
+        seen.add(point)
+    return pixels
+
+
+def verify_window(app, compositor, work, pixels, report):
+    runtime = work / "runtime"
+    runtime.mkdir(mode=0o700)
+    env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime)}
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "DBUS_SESSION_BUS_ADDRESS"):
+        env.pop(key, None)
+    coords = [str(pixel[axis]) for pixel in pixels for axis in ("x", "y")]
+    log = work / "headless.log"
+    host_socket, app_socket = socket.socketpair()
+    processes = []
+    timed_out = False
+    with host_socket, app_socket, log.open("w") as output:
+        try:
+            host = subprocess.Popen([compositor, str(host_socket.fileno()), *coords],
+                                    env=env, pass_fds=(host_socket.fileno(),), stdout=output)
+            processes.append(host)
+            host_socket.close()
+            client = subprocess.Popen([app], env={**env, "WAYLAND_SOCKET": str(app_socket.fileno())},
+                                      pass_fds=(app_socket.fileno(),), stdout=sys.stderr)
+            processes.append(client)
+            app_socket.close()
+            deadline = time.monotonic() + 8
+            host.wait(timeout=max(0, deadline-time.monotonic()))
+            client.wait(timeout=max(0, deadline-time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+
+    lines = log.read_text().splitlines()
+    frame = next((row[6:] for row in lines if row.startswith("frame ")), None)
+    report["checks"] = {"first_frame": False, **{key: key in lines for key in ("focus", "buffer_release", "close")}}
+    report["app_exit"] = client.returncode
+    report["compositor_exit"] = host.returncode
+    report["stage"] = "first_frame"
+    if frame is None:
+        state = "within 8 seconds" if timed_out else "before the app or compositor exited"
+        raise ValueError(f"no frame {state}. Check configure, acknowledgment and the first buffer commit")
+    frame = json.loads(frame)
+    report["frame"] = {"width": frame["width"], "height": frame["height"], "pixels": []}
+    if len(frame["pixels"]) != len(pixels):
+        raise ValueError("the compositor returned an incomplete pixel report")
+    for pixel, color in zip(pixels, frame["pixels"]):
+        actual = None if color == -1 else f"#{color:06x}"
+        report["frame"]["pixels"].append({"x": pixel["x"], "y": pixel["y"],
+                                          "expected": pixel["rgb"].lower(), "actual": actual})
+    for pixel in report["frame"]["pixels"]:
+        if pixel["actual"] != pixel["expected"]:
+            actual = pixel["actual"] or "outside the window"
+            raise ValueError(f"pixel ({pixel['x']}, {pixel['y']}) expected {pixel['expected']}, got {actual}")
+    report["checks"]["first_frame"] = True
+
+    for stage, message in {
+        "focus": "the first window did not gain keyboard focus. Check the wl_seat binding and keyboard setup",
+        "buffer_release": "the compositor did not release the first frame's SHM buffer",
+        "close": "the first window did not disconnect and release its surface after xdg_toplevel.close",
+    }.items():
+        report["stage"] = stage
+        if not report["checks"][stage]:
+            raise ValueError(f"{message} (8-second deadline)" if timed_out else message)
+    if timed_out or client.returncode or host.returncode:
+        report["checks"]["close"] = False
+        raise ValueError("the app and compositor must both exit successfully before the deadline")
+
+
+def build(args, report=None):
     data = project()
     if "template" not in data:
         raise ValueError("scanner-only manifest, use bwl generate or bwl validate")
+    if report is not None:
+        if data["template"] != "app":
+            raise ValueError("the headless window check expects the app template")
+        pixels = headless_pixels(data)
+        report["stage"] = "lock"
     files = resolve(data["protocols"])
     lock = lockfile(data, files, args.locked)
+    if report is not None:
+        report["stage"] = "generate"
     scanner = binary("wl-scan")
     run(scanner, "--validate", *select(data.get("interfaces", [])), *files)
     manifest = Path("app/package.blood").read_text()
@@ -252,11 +355,29 @@ def build(args):
     dest = Path("build/app")
     dest.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent.resolve()) as tmp:
-        work = Path(tmp) / "workspace"
-        run(ROOT / "scripts/sdk.sh", work, "app", env=env)
+        stage = Path(tmp)
+        work = stage / "workspace"
+        packages = ["app"]
+        if report is not None:
+            sources = stage / "sources"
+            sources.mkdir()
+            (sources / "app").symlink_to(Path("app").resolve(), target_is_directory=True)
+            (sources / "bwl_headless").symlink_to(ROOT / "tools/headless", target_is_directory=True)
+            env["SDK_EXAMPLE_DIR"] = str(sources)
+            packages.append("bwl_headless")
+        run(ROOT / "scripts/sdk.sh", work, *packages, env=env)
         if args.command == "test":
+            if report is not None:
+                report["stage"] = "tests"
             run("blood", "check", cwd=work)
             run("blood", "test", cwd=work)
+            if report is not None:
+                report["stage"] = "build"
+                app, compositor = stage / "app", stage / "compositor"
+                run("blood", "build", entry[1], "--dev", "-o", app, cwd=work)
+                run("blood", "build", "bwl_headless.main", "--dev", "-o", compositor, cwd=work)
+                report["stage"] = "launch"
+                verify_window(app, compositor, stage, pixels, report)
         else:
             profile = "--release" if args.release else "--dev"
             run("blood", "build", entry[1], profile, "-o", work / "binary", cwd=work)
@@ -264,6 +385,33 @@ def build(args):
             print(dest)
     if not args.locked:
         write(LOCK, lock)
+
+
+def test(args):
+    if not args.headless:
+        if args.json:
+            raise ValueError("test --json requires --headless")
+        return build(args)
+    result = {"format": 1, "ok": False, "stage": "prerequisites"}
+    try:
+        missing = [name for name, value in offline_checks().items() if not value]
+        if missing:
+            raise ValueError(f"missing {', '.join(missing)}. Run bwl doctor --json and see the SDK requirements")
+        result["stage"] = "project"
+        if not MANIFEST.is_file():
+            raise ValueError("bwl.json missing. Run bwl init or select your app directory with -C")
+        build(args, report=result)
+    except (OSError, ValueError, subprocess.SubprocessError, KeyError) as error:
+        result["message"] = str(error)
+    else:
+        result.update(ok=True, stage="complete")
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    elif result["ok"]:
+        print("Headless window verified pixels, keyboard focus, buffer release and close")
+    else:
+        print(f"bwl: {result['stage']}: {result['message']}", file=sys.stderr)
+    return int(not result["ok"])
 
 
 def generate(args):
@@ -388,7 +536,7 @@ def validate(args):
     return subprocess.call([scanner, "--validate", *flags, *files])
 
 
-def doctor(args):
+def offline_checks():
     checks = {}
     for name, cmd in {
         "blood": ("blood", "--version"), "clang": ("clang", "--version"),
@@ -410,6 +558,20 @@ def doctor(args):
     clang = re.search(r"version (\d+)", checks["clang"] or "")
     if clang and int(clang[1]) < 16:
         checks["clang 16+"] = None
+    blood = re.match(r"blood (\S+)", checks["blood"] or "")
+    if (blood and blood[1] != TOOLCHAIN and not os.getenv("BLOOD_TOOLCHAIN")
+            and os.getenv("BLOOD_TOOLCHAIN_AUTO") != "1"):
+        try:
+            installed_toolchains = read("blood", "toolchain", "list").splitlines()
+        except (OSError, subprocess.CalledProcessError):
+            return checks
+        if not any(line.lstrip("* ").split()[:1] == [TOOLCHAIN] for line in installed_toolchains):
+            checks[f"Blood toolchain {TOOLCHAIN}"] = None
+    return checks
+
+
+def doctor(args):
+    checks = offline_checks()
     if args.live:
         # Only expose interface names and highest advertised versions here.
         result = subprocess.run([binary("probe"), "inspect"], stdout=subprocess.PIPE,
@@ -553,13 +715,16 @@ def main():
         p.add_argument("--locked", action="store_true")
         if name == "build":
             p.add_argument("--release", action="store_true")
-        p.set_defaults(handler=build)
+        else:
+            p.add_argument("--headless", action="store_true", help="check the built app on a private compositor")
+            p.add_argument("--json", action="store_true", help="print a structured headless result")
+        p.set_defaults(handler=build if name == "build" else test)
     sub.add_parser("version", help="print the SDK version").set_defaults(
         handler=lambda args: print(f"blood-wayland {VERSION}"))
     args = parser.parse_args()
     if args.cwd:
         os.chdir(args.cwd)
-    if args.command == "test" and not MANIFEST.exists():
+    if args.command == "test" and not args.headless and not args.json and not MANIFEST.exists():
         if args.locked:
             raise ValueError("--locked requires project inputs")
         return subprocess.call(["blood", "test"], cwd=ROOT / "scan")

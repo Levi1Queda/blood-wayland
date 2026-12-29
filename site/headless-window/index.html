@@ -26,7 +26,7 @@
     "@type": "SoftwareSourceCode",
     "@id": "https://levi1queda.github.io/blood-wayland/#sdk",
     "name": "blood-wayland",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "codeRepository": "https://github.com/Levi1Queda/blood-wayland"
   },
   "author": {
@@ -46,12 +46,12 @@
 <a href="../">← blood-wayland</a>
 <h1>Test a native Wayland window in Blood without a desktop</h1>
 <p class="lead">Run an xdg-shell client and a private Wayland server together in Linux CI. The server checks the pixels the client submitted through shared memory.</p>
-<p><a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.6#quick-start">v0.1.6 release</a> · Linux x86-64 · Blood 0.0.26</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.7#quick-start">v0.1.7 release</a> · Linux x86-64 · Blood 0.0.26</p>
 </header>
 <section>
 <h2>Run the window test</h2>
 <p>Use Bash with Git, Clang 16+, pkg-config, the libwayland client and server development files, and wayland-protocols. The scanner pins Blood 0.0.26.</p>
-<pre><code>git clone --depth 1 --branch v0.1.6 https://github.com/Levi1Queda/blood-wayland.git
+<pre><code>git clone --depth 1 --branch v0.1.7 https://github.com/Levi1Queda/blood-wayland.git
 cd blood-wayland
 ./examples/window.sh --blood</code></pre>
 <p>In a CI checkout, run the last line from the SDK root. A successful run exits with status zero and includes these messages.</p>
@@ -62,19 +62,19 @@ Blood compositor: 640x360, SHM pixels and close verified</code></pre>
 </section>
 <section>
 <h2>What the test exercises</h2>
-<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/examples/window.sh">build script</a> generates the client and server packages from the same xdg-shell XML. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/tests/blood-pair.sh">test runner</a> creates a private runtime directory and passes the server’s socket name to the client.</p>
-<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/examples/window/main.blood">client</a> discovers three globals and creates the surface and its role. These calls come from <code>open_window</code> after the registry roundtrip.</p>
+<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/examples/window.sh">build script</a> generates the client and server packages from the same xdg-shell XML. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/tests/blood-pair.sh">test runner</a> creates a private runtime directory and passes the server’s socket name to the client.</p>
+<p>The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/examples/window/main.blood">client</a> discovers three globals and creates the surface and its role. These calls come from <code>open_window</code> after the registry roundtrip.</p>
 <pre><code>let comp = wlgen.wl_compositor_bind(mut c,1,4)?
 let wm = wlgen.xdg_wm_base_bind(mut c,1,1)?
 let shm = wlgen.wl_shm_bind(mut c,1,1)?
 let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
 let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,wm,surface)?
 let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?</code></pre>
-<p>The first commit carries no buffer. The server proposes 640 × 360. After acknowledging the configure serial, the client draws the sunset into XRGB8888 memory and commits a buffer. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/examples/headless-server/main.blood">server</a> checks the geometry, format and two pixel samples. This catches a blank submission, though it cannot verify every pixel.</p>
+<p>The first commit carries no buffer. The server proposes 640 × 360. After acknowledging the configure serial, the client draws the sunset into XRGB8888 memory and commits a buffer. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/examples/headless-server/main.blood">server</a> checks the geometry, format and two pixel samples. This catches a blank submission, though it cannot verify every pixel.</p>
 </section>
 <section>
 <h2>If the first frame stalls</h2>
-<p>A frame callback signals that the client can plan another frame. Only a buffer release tells it when it can reuse that buffer’s storage. Track those events separately in the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/LOOP.md">client loop</a>.</p>
+<p>A frame callback signals that the client can plan another frame. Only a buffer release tells it when it can reuse that buffer’s storage. Track those events separately in the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/docs/LOOP.md">client loop</a>.</p>
 <p>For a visible window in the current Wayland session, use <code>./examples/window.sh</code>. The <code>--headless</code> option uses an external compositor. For the self-contained Blood pair, use <code>--blood</code>.</p>
 </section>
 </article>

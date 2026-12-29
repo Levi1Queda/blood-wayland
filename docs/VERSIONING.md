@@ -25,7 +25,7 @@ Dep {
 }
 ```
 
-The SDK tag identifies the scanner, runtime templates and documentation. Use `git rev-parse 'v0.1.6^{commit}'` in the SDK checkout to record its commit. Also record the Blood, libwayland, wayland-protocols and XML revisions when reproducing a build.
+The SDK tag identifies the scanner, runtime templates and documentation. Use `git rev-parse 'v0.1.7^{commit}'` in the SDK checkout to record its commit. Also record the Blood, libwayland, wayland-protocols and XML revisions when reproducing a build.
 
 ## Compatibility
 

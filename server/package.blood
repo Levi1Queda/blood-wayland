@@ -1,6 +1,6 @@
 Package {
     name: "wlserver"
-    version: "0.1.6"
+    version: "0.1.7"
     ffi: Ffi {
         symbols: [
             "wl_display_create", "wl_display_destroy", "wl_display_destroy_clients",
@@ -30,7 +30,7 @@ Package {
             "wlserver_timer",
             "wlserver_signal",
             "wlserver_fd",
-            "calloc", "free", "memcpy", "memset", "strlen",
+            "calloc", "free", "memcpy", "memchr", "strlen",
             "mmap", "munmap", "getrandom", "memfd_create", "pread", "pwrite", "close", "fcntl"
         ]
         linux: Link { libs: ["wayland-server"] }

@@ -54,10 +54,7 @@ priv fn append_node(mut q: Queue, node: u64) needs { Native } {
 
 priv fn release_batch(q: u64) needs { Native } {
     let block = load_word(q+48)
-    // The error paths walk partially populated nodes. Restore calloc's zero
-    // invariant, including unused fd slots, before recycling any storage.
-    let left = if block == 0 { load_word(q+56) } else { 0u64 }
-    if left < INLINE_BYTES { let _ = Native.zero(q+INLINE_OFFSET+left,0,INLINE_BYTES-left) }
+    // Queue nodes initialize their link and cleanup metadata before insertion.
     store_words(q,[0u64,0u64])
     store_words(q+40,[0u64,0u64,INLINE_BYTES])
     while block != 0 {

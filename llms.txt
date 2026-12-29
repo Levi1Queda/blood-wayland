@@ -1,6 +1,6 @@
 # blood-wayland
 
-> Wayland SDK for Anomaly's Blood programming language on Linux x86-64. Generate typed client (wlgen) and server (wlserver) bindings from Wayland protocol XML. The runtime calls system libwayland through FFI. MIT, 0.1.6 Desktop Bridge developer preview.
+> Wayland SDK for Anomaly's Blood programming language on Linux x86-64. Generate typed client (wlgen) and server (wlserver) bindings from Wayland protocol XML. The runtime calls system libwayland through FFI. MIT, 0.1.7 Headless Checks developer preview.
 
 The repository name is blood-wayland (sometimes searched as bloodwayland). Use the scanner for standard or custom protocols. The headless example runs a real xdg-shell client and a private server without a desktop or GPU. wlwindow handles application state. wlcompositor is experimental and supports virtual software outputs. The standalone native wire backend is opt-in. Applications must provide management policy.
 

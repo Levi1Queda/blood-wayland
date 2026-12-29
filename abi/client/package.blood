@@ -1,6 +1,6 @@
 Package {
     name: "wlclientabi"
-    version: "0.1.6"
+    version: "0.1.7"
     ffi: Ffi {
         symbols: [
             "bw_adopt", "bw_connect", "bw_marshal",

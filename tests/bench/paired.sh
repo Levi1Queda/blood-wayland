@@ -46,27 +46,37 @@ wayland-scanner -s private-code < "$root/tests/echo.xml" > "$tmp/echo.c"
 cc -std=c11 -O3 -Wall -Wextra -Werror -I"$tmp" "$root/tests/bench/peer.c" "$tmp/echo.c" \
     -o "$tmp/peer" $(pkg-config --cflags --libs wayland-client wayland-server)
 python3 - "$tmp" "$rounds" "$out" <<'PY'
-import csv, os, statistics, subprocess, sys
+import csv, math, os, statistics, subprocess, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 if os.getenv('BENCH_CPU'):
     os.sched_setaffinity(0, {int(os.environ['BENCH_CPU'])})
 samples = {}
+cases = [('Blood', 'client', 'server'), ('Native', 'native', 'native')]
+if os.getenv('BENCH_SPLIT') == '1':
+    cases += [('Blood-client', 'client', 'C'), ('Blood-server', 'C', 'server')]
 with open(sys.argv[3], 'x', newline='') as file:
     out = csv.writer(file, delimiter='\t', lineterminator='\n')
     out.writerow(['round', 'transport', 'batch', 'baseline_ns_8192', 'candidate_ns_8192'])
     for trial in range(int(sys.argv[2])):
-        for transport, client, server in [('Blood', 'client', 'server'), ('Native', 'native', 'native')]:
-            for batch in ('1','32'):
+        for transport, client, server in cases:
+            for batch in ('1', '32'):
                 values = {}
-                for name in (('baseline','candidate') if trial%2 == 0 else ('candidate','baseline')):
+                for name in (('baseline', 'candidate') if trial % 2 == 0 else ('candidate', 'baseline')):
                     path = root / name
+                    peers = [peer if peer == 'C' else path/peer for peer in (client, server)]
                     values[name] = int(subprocess.check_output(
-                        [root/'peer', path/client, path/server, batch], timeout=12))
+                        [root/'peer', *peers, batch], timeout=12))
+                    if values[name] <= 0:
+                        raise ValueError('expected a positive echo duration')
                 old, new = values['baseline'], values['candidate']
                 out.writerow([trial+1, transport, batch, old, new])
                 samples.setdefault((transport,batch), []).append((old,new))
 for key, rows in samples.items():
-    a,b = [statistics.median(col)/8192000 for col in zip(*rows)]
-    print(*key, f'{a:.3f} -> {b:.3f} us, {100*(b/a-1):+.2f}%')
+    baseline, candidate = zip(*rows)
+    a, b = (statistics.median(col)/8192000 for col in (baseline, candidate))
+    rank = math.ceil(.95*len(rows))-1
+    p, q = (sorted(col)[rank]/8192000 for col in (baseline, candidate))
+    print(*key, f'median {a:.3f} -> {b:.3f} us ({100*(b/a-1):+.2f}%)',
+          f'p95 {p:.3f} -> {q:.3f} us ({100*(q/p-1):+.2f}%)')
 PY

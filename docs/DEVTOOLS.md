@@ -8,11 +8,11 @@ change the working directory, including the base for XML paths.
 
 ```sh
 ./bwl version
-./bwl doctor
+./bwl doctor --json
 ./bwl init my-app --template app
 ./bwl -C my-app generate
 ./bwl -C my-app build --locked
-./bwl -C my-app test --locked
+./bwl -C my-app test --locked --headless --json
 ./my-app/build/app
 ```
 
@@ -30,7 +30,8 @@ The default binary cache is `$XDG_CACHE_HOME/blood-wayland` or
 `init` creates a new directory and refuses to overwrite an existing one.
 Choose a template with `-t` or `--template`.
 
-- `app` is the default. It opens the small [hello window](../examples/hello/).
+- `app` is the default. It opens the small [hello window](../examples/hello/)
+  and adds an `AGENTS.md` with the matching SDK's build and verification commands.
 - `client` lists globals using the [registry client](../examples/inspect/).
 - `server` runs an [echo server](../examples/echo-server/) with its local
   copy of the custom echo XML.
@@ -44,6 +45,41 @@ a fresh temporary SDK workspace with the edited app and extra XML. It
 publishes `build/app` after success. Use `build --release` for an optimized
 build. `test` checks and runs tests in that workspace, including SDK package
 tests. At the SDK root, `./bwl test` runs the scanner tests.
+
+## Verify your first window
+
+Run `./bwl -C my-app test --locked --headless --json` on an `app` project.
+The check runs the Blood tests and builds the edited app in a temporary
+workspace. It launches that executable and the SDK's software compositor
+on a private socket pair with an eight-second runtime deadline. It needs
+the usual SDK development tools and works without a desktop or GPU.
+
+The compositor samples the first mapped XDG toplevel at integer scale.
+It verifies keyboard focus and `wl_buffer.release` for the first SHM
+buffer, sends `xdg_toplevel.close`, and checks surface release and clean
+exit. The template's 320 × 180 window checks two colors configured in
+`bwl.json`.
+
+```json
+"headless": {
+  "pixels": [
+    {"x": 0, "y": 0, "rgb": "#140f14"},
+    {"x": 160, "y": 90, "rgb": "#ff3045"}
+  ]
+}
+```
+
+Coordinates start at the top left of the window. Set one to sixteen
+distinct points. When editing a color in `app/main.blood`, update its
+expectation here. Older `app` projects can add the same `headless` field
+with their own colors. Only protocol generation inputs affect `bwl.lock`.
+
+The JSON result has `format`, `ok` and `stage`. It includes `checks` and
+exit codes after launch, and `frame` contains measured and expected RGB
+values when the compositor saw a frame. An out-of-bounds sample has
+`actual: null`. Failures include a `message` and exit nonzero. Use
+`doctor --json` for missing prerequisites, `generate` for a deliberate
+lock update, and [troubleshooting](TROUBLESHOOTING.md) for an absent frame.
 
 ## SDK protocol lists
 

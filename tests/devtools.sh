@@ -153,12 +153,58 @@ BLOOD
     bwl test --locked
     cmp "$project/app/main.blood" "$tmp/edited"
     test -x "$project/build/app"
-    for name in server window app panel compositor; do
+    for name in server window panel compositor; do
         project="$tmp/$name"
         ./bwl init "$project" --template "$name"
         bwl build
         test -x "$project/build/app"
         bwl validate --locked
     done
+    project="$tmp/app project"
+    ./bwl init "$project" --template app
+    grep -Fx '"$BWL" -C . test --locked --headless --json' "$project/AGENTS.md"
+    # Execute the generated quick start from the consumer's directory.
+    sed -n '/^```sh$/,/^```$/{ /^```/d; p; }' "$project/AGENTS.md" | (
+        cd "$project"
+        WAYLAND_SOCKET=0 WAYLAND_DISPLAY=nonexistent bash -eu
+    ) >"$tmp/window-workflow.log"
+    tail -n 1 "$tmp/window-workflow.log" >"$tmp/window-original.json"
+    test -x "$project/build/app"
+    bwl validate --locked
     echo "Built all six project templates"
+    cp "$project/bwl.lock" "$tmp/app-lock"
+    sed -i 's/0xffff3045/0xff2589df/' "$project/app/main.blood"
+    if bwl test --locked --headless --json >"$tmp/window-mismatch.json"; then exit 1; fi
+    sed -i 's/#ff3045/#2589df/' "$project/bwl.json"
+    bwl build --locked
+    bwl test --locked --headless --json >"$tmp/window-edited.json"
+    cmp "$tmp/app-lock" "$project/bwl.lock"
+
+    printf '{}\n' >"$project/bwl.lock"
+    if bwl test --locked --headless --json >"$tmp/window-lock.json"; then exit 1; fi
+    cp "$tmp/app-lock" "$project/bwl.lock"
+    if PKG_CONFIG_LIBDIR=/nonexistent bwl test --locked --headless --json >"$tmp/window-tool.json"; then exit 1; fi
+    sed -i 's/dirty = !app.present(id,image.bytes())?/dirty = false/' "$project/app/main.blood"
+    if bwl test --locked --headless --json >"$tmp/window-no-frame.json"; then exit 1; fi
+    python3 - "$tmp" <<'PY'
+import json, pathlib, sys
+tmp = pathlib.Path(sys.argv[1])
+read = lambda suffix: json.loads((tmp / f"window-{suffix}.json").read_text())
+for name, color in (("original", "#ff3045"), ("edited", "#2589df")):
+    result = read(name)
+    assert result["ok"] and result["stage"] == "complete"
+    assert result["checks"] == dict.fromkeys(("first_frame", "focus", "buffer_release", "close"), True)
+    assert result["app_exit"] == result["compositor_exit"] == 0
+    frame = result["frame"]
+    assert (frame["width"], frame["height"]) == (320, 180)
+    assert frame["pixels"][1] == {"x": 160, "y": 90, "expected": color, "actual": color}
+mismatch = read("mismatch")
+assert not mismatch["ok"] and mismatch["stage"] == "first_frame"
+assert mismatch["frame"]["pixels"][1] == {"x": 160, "y": 90, "expected": "#ff3045", "actual": "#2589df"}
+assert "bwl generate" in read("lock")["message"] and read("lock")["stage"] == "lock"
+assert "bwl doctor --json" in read("tool")["message"] and read("tool")["stage"] == "prerequisites"
+no_frame = read("no-frame")
+assert not no_frame["ok"] and no_frame["stage"] == "first_frame" and "within 8 seconds" in no_frame["message"]
+print("Consumer window, changed pixel, focus, release, close and structured failure checks passed")
+PY
 fi

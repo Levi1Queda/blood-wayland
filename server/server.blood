@@ -32,6 +32,9 @@ pub enum Event {
 @derive(Copy)
 priv struct Publication { global: u64, data: u64, removed: bool }
 
+@derive(Copy)
+priv struct PostTarget { resource: Resource, ptr: u64 }
+
 pub linear struct Server {
     priv display: u64
     priv queue: u64
@@ -48,6 +51,7 @@ pub linear struct Server {
     priv listening: bool
     priv sources: Vec<Registration> = []
     priv trace: Trace = Trace {}
+    priv post_target: Option<PostTarget> = .None
 }
 
 /// Open a display without creating a socket. The caller owns the event loop.
@@ -57,13 +61,6 @@ pub fn Server.open() -> Server needs { Native } fails { Error } {
     errdefer Native.destroy(display)
     let types = tables(protocol_interfaces())?
     errdefer release(types.storage)
-    for i in 0..types.schemas.len() {
-        let requests = types.schemas[i].requests
-        let flags: Vec<u64> = [(m.since.to_u64() << 1) | (if m.destructor { 1u64 } else { 0u64 }) for m in requests]
-        let ptr = allocate(mut types.storage,8*std.num.max(1u64,flags.len()))?
-        if !flags.is_empty() { store_words(ptr,flags) }
-        store_words(types.pointers[i]+40,[i,ptr])
-    }
     let q = new_queue_storage()?
     // A wl_listener is a wl_list link followed by a callback pointer.
     let listener = q + QUEUE_WORDS*8
@@ -243,6 +240,7 @@ priv fn pump_server(mut s: Server, timeout_ms: u32) needs { Native } fails { Err
     if s.failed { fail .Closed }
     if timeout_ms > 2147483647 { fail .Argument }
     errdefer { s.failed = true }
+    s.post_target = .None
     Native.flush(s.display)
     if !s.has_pending() {
         store_words(s.queue+80,[load_word(s.queue+80)+1])
@@ -258,16 +256,8 @@ priv fn wire_object(s: Server, client: u64, other: Resource, want: Option<u64>) 
     ptr
 }
 
-priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: bool, expected: str = "") -> Option<Resource> needs { Native } fails { Error } {
-    let r = resource_ptr(s,target)?
-    let api = s.types.schemas[target.schema]
-    if !expected.is_empty() && api.name != expected { fail .Argument }
-    if op.to_u64() >= api.events.len() { fail .Argument }
-    let m = api.events[op.to_u64()]
-    if m.since > target.version { fail .Version }
-    let creates = !(m.constructor is .None)
-    if creates != spawn { fail .Argument }
-    let words: [u64; 20] = [0; 20]
+@inline
+priv fn post_event(mut s: Server, target: Resource, r: u64, op: u32, m: Layout, args: [Value], spawn: bool, mut words: [u64]) -> Option<Resource> needs { Native } fails { Error } {
     encode(s,target.client.id,m,args,mut words)?
     let child: Option<Resource> = .None
     if spawn {
@@ -282,6 +272,34 @@ priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: boo
     Native.post(r,op,words)
     if m.destructor { Native.release(r) }
     child
+}
+
+@inline(always)
+priv fn emit(mut s: Server, target: Resource, op: u32, args: [Value], spawn: bool, expected: str = "") -> Option<Resource> needs { Native } fails { Error } {
+    // A burst of replies often targets one resource. Retirement and failure
+    // notifications invalidate native addresses before the next drain, and
+    // pump_server clears the cache before consuming those notifications.
+    let r = if !s.failed && s.post_target is .Some(cached) && cached.resource == target
+        && !s.has_pending() && load_word(s.queue+16) == 0 { cached.ptr }
+    else {
+        let ptr = resource_ptr(s,target)?
+        s.post_target = .Some(PostTarget { resource: target, ptr })
+        ptr
+    }
+    let api = s.types.schemas[target.schema]
+    if !expected.is_empty() && api.name != expected { fail .Argument }
+    if op.to_u64() >= api.events.len() { fail .Argument }
+    let m = api.events[op.to_u64()]
+    if m.since > target.version { fail .Version }
+    let creates = !(m.constructor is .None)
+    if creates != spawn { fail .Argument }
+    if m.fields.len() <= 4 {
+        let words: [u64; 4] = [0; 4]
+        post_event(mut s,target,r,op,m,args,spawn,mut words)?
+    } else {
+        let words: [u64; 20] = [0; 20]
+        post_event(mut s,target,r,op,m,args,spawn,mut words)?
+    }
 }
 
 /// Queue an event for this client's resource. Flush after a batch of replies.

@@ -1,0 +1,118 @@
+namespace bwl_headless
+
+priv const WIDTH: i32 = 640
+priv const HEIGHT: i32 = 360
+
+priv struct Point { x: i32, y: i32 }
+
+@derive(std.Json)
+priv struct Frame { width: i32, height: i32, pixels: Vec<i32> }
+
+priv fn sample(mut desk: wlcompositor.Desktop, node: wlcompositor.Node, points: Vec<Point>) -> Frame {
+    let image: Vec<u8> = []
+    let _ = desk.render(mut image)
+    let area = node.area
+    let pixels: Vec<i32> = []
+    for point in points {
+        let x = area.x+point.x
+        let y = area.y+point.y
+        if point.x >= area.width || point.y >= area.height || x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT {
+            pixels.push(-1)
+            continue
+        }
+        let i = (y*WIDTH+x).to_u64()*4
+        pixels.push((image[i+2].to_i32() << 16) | (image[i+1].to_i32() << 8) | image[i].to_i32())
+    }
+    Frame { width: area.width, height: area.height, pixels: move pixels }
+}
+
+priv fn verify(mut host: wlserver.Server, mut desk: wlcompositor.Desktop, points: Vec<Point>)
+    needs { wlserver.Native, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    let batch = wlserver.Batch.new()
+    let attached: Map<u32,u32> = Map.new()
+    let first: Option<wlserver.Resource> = .None
+    let buffer_id: u32 = 0
+    let focused = false
+    let released = false
+    let closing = false
+    let destroyed = false
+    loop {
+        host.dispatch_into(50,mut batch)?
+        for e in batch.events() {
+            desk.handle(mut host,e)?
+            if closing && e is .Released(id) && first == .Some(id) { destroyed = true }
+            if first.is_some() { continue }
+            let .Request { target, .. } = e else { continue }
+            if wlserver.wl_surface_decode_request(host,e)? is .Some(req) {
+                match req {
+                    .Attach { arg_buffer: .Some(buffer), .. } => attached.insert(target.id,buffer.id)
+                    .Attach { .. } => { let _ = attached.remove(target.id) }
+                    .Commit => {
+                        // Observe the first mapping before a later commit in
+                        // the same libwayland batch can replace its pixels.
+                        for node in desk.scene() {
+                            if node.surface != target || node.role != .Toplevel { continue }
+                            buffer_id = attached.get(target.id) catch { _ => { fail wlserver.Error.Protocol } }
+                            let frame = sample(mut desk,node,points)
+                            std.sys.Stdio.write_out("frame ${std.json.encode(frame)}\n")?
+                            first = .Some(target)
+                            break
+                        }
+                    }
+                    _ => ()
+                }
+            }
+        }
+        desk.refresh(mut host)?
+        let trace = host.take_trace()
+        if trace.dropped > 0 || desk.rejections() != 0 { fail wlserver.Error.Protocol }
+        if first is .Some(surface) {
+            for entry in trace.entries {
+                if entry.client_id != surface.client.id { continue }
+                if !focused && desk.focused() == .Some(surface) && entry.direction == .Event
+                    && entry.interface == "wl_keyboard" && entry.message == "enter" {
+                    focused = true
+                    std.sys.Stdio.write_out("focus\n")?
+                }
+                if !released && entry.direction == .Event && entry.object_id == buffer_id
+                    && entry.interface == "wl_buffer" && entry.message == "release" {
+                    released = true
+                    std.sys.Stdio.write_out("buffer_release\n")?
+                }
+            }
+            if focused && released && !closing {
+                desk.present(mut host)?
+                desk.close_window(mut host,surface)?
+                host.flush()
+                closing = true
+            }
+        }
+        if desk.client_count() == 0 {
+            if !destroyed { fail wlserver.Error.Protocol }
+            std.sys.Stdio.write_out("close\n")?
+            return
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 3 || args.len()%2 != 1 { fail .Argument }
+    let points: Vec<Point> = []
+    for i in 0..(args.len()-1)/2 {
+        let x = std.num.parse_u64(args[2*i+1]) catch { _ => { fail wlserver.Error.Argument } }
+        let y = std.num.parse_u64(args[2*i+2]) catch { _ => { fail wlserver.Error.Argument } }
+        points.push(Point { x: x.to_i32(), y: y.to_i32() })
+    }
+    let fd = std.num.parse_u64(args[0]) catch { _ => { fail wlserver.Error.Argument } }
+    provide { wlserver.Native } {
+        let host = wlserver.Server.open()?
+        defer host.close()
+        let desk = wlcompositor.Desktop.open(mut host,wlcompositor.Output { width: WIDTH, height: HEIGHT },
+            wlcompositor.Policy { width: 320, height: 180 },wlcompositor.Limits { clients: 1 })?
+        host.set_request_limit(1024)?
+        host.set_trace_limit(4096)
+        let _ = host.attach(std.os.from_raw(fd.to_i32()))?
+        verify(mut host,mut desk,points)?
+    }
+}
