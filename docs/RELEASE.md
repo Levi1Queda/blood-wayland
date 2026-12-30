@@ -1,8 +1,11 @@
 # Release verification
 
-The scanner and package templates use version 0.1.7. Keep the SDK and each generated package pinned to their own revisions.
+The scanner and package templates use version 0.1.8. Keep the SDK and each generated package pinned to their own revisions.
 
-## 0.1.8 external renderer preview
+## 0.1.8 GPU & Diagnostics
+
+The release refreshes the desktop GIF and Notes captures with Wpet at
+`4cc238b`. The site check passed six pages and 30 indexed guides.
 
 Local Fedora Linux x86-64 run on 2026-12-30 with Blood 0.0.28
 (`de7e0ab5`), libwayland 1.26.0 and wayland-protocols 1.50.

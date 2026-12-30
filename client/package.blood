@@ -1,6 +1,6 @@
 Package {
     name: "wlgen"
-    version: "0.1.7"
+    version: "0.1.8"
     ffi: Ffi {
         symbols: [
             "wl_display_connect", "wl_display_connect_to_fd", "wl_display_disconnect", "wl_display_get_fd",

@@ -1,8 +1,8 @@
 {
-  "version": "0.1.7",
+  "version": "0.1.8",
   "sha256": {
-    "desktop.gif": "44c3d6c062bfcd19e09f633282e6b2c78deb74abdc3f8bb9e9f9d15b863032b0",
-    "desktop.png": "348e836c0a9f3199c2b7f77b4ecb49c40a94f54cab18264c66ff74b9a0865df6",
-    "notes.png": "d97bc1ebae1d05446d53117b0447109ce7d3f267534876ada947237e9262ad4d"
+    "desktop.gif": "be5be64cfba161a7ccbea5df9b141075b3365189a3a5024847c12fb0b1500c35",
+    "desktop.png": "914df4b3a246888555cca231d48759e68e84ac8631f0c455b4a96cc6ded056e2",
+    "notes.png": "fbea8570fa5da320fa05ade567e0fdfc052f5634815da6e80d081016de987016"
   }
 }

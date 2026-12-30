@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml/badge.svg)](https://github.com/Levi1Queda/blood-wayland/actions/workflows/ci.yml)
 
-**blood-wayland 0.1.7 · Headless Checks** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
+**blood-wayland 0.1.8 · GPU & Diagnostics** is a Wayland SDK for [Blood](https://github.com/anomalyco/blood) on Linux x86-64.
 Open windows, handle input, build a nested compositor or generate just the
 bindings for a custom protocol. libwayland remains the default transport.
 The runtime distributes Blood source, with C confined to test peers.
@@ -20,6 +20,8 @@ The desktop replays Super-drag and brush strokes in a private compositor.
 Panel, Paint, Notes and [Wpet](https://github.com/Levi1Queda/Wpet) render the four surfaces.
 [Full-size capture](docs/showcase/desktop.png) · [Reproduce](docs/APPS.md#capture-a-private-desktop) · [Scope and limits](docs/PROTOCOLS.md)
 
+[Download 0.1.8](https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.8) · [GPU presentation](docs/EXTERNAL-RENDERER.md) · [Diagnose a blank window](docs/DIAGNOSE.md)
+
 ## Quick start
 
 Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28),
@@ -36,7 +38,7 @@ pixels before and after composition.
 ./examples/headless-scale.sh
 ```
 
-The 0.1.8 preview supports [GPU presentation](docs/EXTERNAL-RENDERER.md).
+Version 0.1.8 supports [GPU presentation](docs/EXTERNAL-RENDERER.md).
 Run `./examples/headless-gpu.sh` on a supported GPU to verify Vulkan and
 OpenGL ES frames through DMA-BUF on a private Cage output. For the
 five-frame Vulkan scale check with Mesa lavapipe, run
@@ -45,7 +47,7 @@ five-frame Vulkan scale check with Mesa lavapipe, run
 The [NV12 and DRM syncobj example](docs/EGL.md#nv12-and-drm-syncobj-timelines)
 transfers two DMA-BUF planes, waits for the producer and uses an EGL
 fence to release the buffer. See the [six-way transport benchmark](docs/PERFORMANCE.md)
-for the 0.1.8 preview.
+for version 0.1.8.
 
 For Desktop Bridge, put the Blood 0.0.26 compiler on PATH. The first
 command below fetches the pinned upstream sources for this run. For offline
@@ -105,7 +107,7 @@ SHM pixels and the window prints `frame 640x360 XRGB8888` followed by
 - [wlgen and wlserver](docs/BINDINGS.md) expose generated calls, typed decoders, bounded queues and reusable event batches. [wlnative](docs/NATIVE.md) is an experimental independent transport with a separate API.
 - [bwl](docs/DEVTOOLS.md) creates six template types, builds, inspects and traces its own connection. [wl-scan](docs/SCANNER.md) checks XML, generates documentation, selects interfaces and compares protocol revisions.
 
-[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.7 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
+[API reference](docs/API.md) · [Security contexts](docs/EXTENSIONS.md) · [Peer comparisons](docs/INTEROP.md) · [Applications and screenshots](docs/APPS.md) · [Migration](docs/MIGRATION.md) · [Performance data](docs/PERFORMANCE.md) · [Verification](docs/TESTING.md) · [0.1.8 status](docs/RELEASE.md) · [Changelog](CHANGELOG.md)
 
 ## Integration experiments
 

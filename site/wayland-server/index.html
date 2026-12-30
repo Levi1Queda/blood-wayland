@@ -26,7 +26,7 @@
     "@type": "SoftwareSourceCode",
     "@id": "https://levi1queda.github.io/blood-wayland/#sdk",
     "name": "blood-wayland",
-    "version": "0.1.7",
+    "version": "0.1.8",
     "codeRepository": "https://github.com/Levi1Queda/blood-wayland"
   },
   "author": {
@@ -46,11 +46,11 @@
 <a href="../">← blood-wayland</a>
 <h1>Build a Wayland server in Blood with wlserver</h1>
 <p class="lead">Use a private Wayland display to configure an xdg-shell client, read XRGB8888 pixels and release its buffer. The example handles one window on the CPU.</p>
-<p><a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.7#quick-start">v0.1.7 release</a> · Linux x86-64 · Blood 0.0.26</p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.8#quick-start">v0.1.8 release</a> · Linux x86-64 · Blood 0.0.28</p>
 </header>
 <section>
 <h2>Create a private display</h2>
-<p>After the <a href="../#quick-start">toolchain setup</a>, run <code>./examples/window.sh --blood</code> at the SDK root. Open the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/examples/headless-server/main.blood">server source</a> alongside the output. The main function starts a display under <code>provide { wlserver.Native }</code> and publishes the globals the client expects.</p>
+<p>After the <a href="../#quick-start">toolchain setup</a>, run <code>./examples/window.sh --blood</code> at the SDK root. Open the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/examples/headless-server/main.blood">server source</a> alongside the output. The main function starts a display under <code>provide { wlserver.Native }</code> and publishes the globals the client expects.</p>
 <pre><code>let host = wlserver.Server.open()?
 defer host.close()
 let _ = host.publish(wlserver.wl_compositor_interface(),4)?
@@ -74,7 +74,7 @@ if pixel[2] &lt;= 220 || pixel[0] &gt;= 190 { fail .Protocol }</code></pre>
 <section>
 <h2>Finish the frame and release storage</h2>
 <p>The server completes the frame callback, releases the buffer after the final read and asks the toplevel to close. A general compositor also needs policies for input, placement, output and multiple clients. For a multi-client server, check <code>host.alive(target)</code> before replying because a resource can be destroyed in the same batch.</p>
-<p>Read the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/docs/SERVER.md">server integration guide</a> for descriptor ownership, timers and private globals. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.7/docs/TESTING.md">compatibility report</a> separates these tests from external compositor and client runs.</p>
+<p>Read the <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/SERVER.md">server integration guide</a> for descriptor ownership, timers and private globals. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/TESTING.md">compatibility report</a> separates these tests from external compositor and client runs.</p>
 </section>
 </article>
 <footer>

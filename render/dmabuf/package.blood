@@ -1,5 +1,5 @@
 Package {
     name: "wldmabuf"
-    version: "0.1.7"
+    version: "0.1.8"
     deps: [Dep { name: "wlgen", allow_ffi: true }]
 }

@@ -6,6 +6,14 @@ license: MIT
 
 # Wayland development in Blood
 
+## Graphics and first-window checks
+
+Use `docs/DIAGNOSE.md` to trace a disposable XDG/SHM client with
+`./bwl diagnose --headless --json -- COMMAND`. The probe stops the client.
+For Vulkan handles or caller-owned buffers use `docs/EXTERNAL-RENDERER.md`.
+For linear NV12 and DRM syncobj use `SDK_GPU=1` and `docs/EGL.md`.
+Start with `tests/planes.sh --check` on machines without a GPU.
+
 ## Match the consumer's revision
 
 Start at the SDK checkout used by the project. This skill travels with [blood-wayland](https://github.com/Levi1Queda/blood-wayland). If copied elsewhere, resolve the paths below from the SDK root. The local `./bwl` command belongs to this SDK. The separate `ribelo/bwl` repository has a different API.

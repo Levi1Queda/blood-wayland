@@ -1,6 +1,6 @@
 Package {
     name: "wlsync"
-    version: "0.1.7"
+    version: "0.1.8"
     deps: [Dep { name: "wlgen", allow_ffi: true }]
     ffi: Ffi { symbols: ["ioctl","close","fcntl","clock_gettime","calloc","free","memcpy"] }
 }

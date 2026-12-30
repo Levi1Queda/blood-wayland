@@ -1,3 +1,14 @@
+# Moving from 0.1.7 to 0.1.8
+
+Use Blood 0.0.28. Regenerate the client and server packages from the same
+tag and refresh the consumer lockfile. The default window path still uses
+SHM. Repeated preferred scale events no longer emit redundant resize events.
+
+For [GPU presentation](EXTERNAL-RENDERER.md), choose external rendering
+when creating the window. Keep the borrowed Wayland handles alive until
+the renderer shuts down. The [NV12 and timeline helpers](EGL.md) are
+optional. The separate Desktop Bridge demo still uses Blood 0.0.26.
+
 # Moving from 0.1.5 to 0.1.6
 
 Keep Blood 0.0.26. Export both generated packages from the same checkout,

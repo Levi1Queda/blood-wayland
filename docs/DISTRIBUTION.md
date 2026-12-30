@@ -76,10 +76,10 @@ The exporter derives callback grants from the generated `@c_symbol` declarations
 
 ## Use a release
 
-Build the scanner and templates from the same tag. These commands reproduce 0.1.7.
+Build the scanner and templates from the same tag. These commands reproduce 0.1.8.
 
 ```sh
-git clone --branch v0.1.7 https://github.com/Levi1Queda/blood-wayland.git
+git clone --branch v0.1.8 https://github.com/Levi1Queda/blood-wayland.git
 cd blood-wayland
 scripts/export-local-git.sh /tmp/blood-wayland-packages tests/echo.xml
 ```
@@ -88,7 +88,7 @@ Use the revisions from `REVISIONS.txt` in the consumer manifest above. Record th
 
 ## Continuous integration
 
-[GitHub Actions](../.github/workflows/ci.yml) uses a disposable Fedora 45 container on a GitHub-hosted x86-64 runner. It verifies the Blood 0.0.23, 0.0.25 and 0.0.26 downloads against pinned SHA-256 digests and checks the Wayland library and protocol versions. The workflow runs the [development and release suites](TESTING.md), including Weston headless, interoperability with pinned bwl, and the Git distribution test. The window tests use private sockets.
+[GitHub Actions](../.github/workflows/ci.yml) uses a disposable Fedora 45 container on a GitHub-hosted x86-64 runner. It verifies the Blood 0.0.23, 0.0.25, 0.0.26 and 0.0.28 downloads against pinned SHA-256 digests and checks the Wayland library and protocol versions. The workflow runs the [development and release suites](TESTING.md), including Weston headless, interoperability with pinned bwl, and the Git distribution test. The window tests use private sockets.
 
 ## Optional local workspace
 

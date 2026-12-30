@@ -72,6 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
         expected = [sizes[i].replace("x", " × ") for i in (frame, frame + 5)]
         assert re.findall(r"<span>(.*?)</span>", panel) == expected
         assert f'id="s{scale}"' in comparison and f'for="s{scale}"' in comparison
+    samples = samples.parent / "0.1.8"
     with (samples / "echo.tsv").open() as data:
         rows = list(csv.DictReader(data, delimiter="\t"))
     # The 0.1.5 report must work independently of any legacy TSV files.
@@ -81,16 +82,16 @@ with tempfile.TemporaryDirectory() as tmp:
     current = subprocess.check_output([sys.executable, root / "benchmarks/report.py", samples], text=True)
     assert "1 Native " in current and "32 Native " in current
     peers = {r["client"] for r in rows}
-    assert len(rows) == 1296 and len(peers) == 6
+    assert len(rows) == 648 and len(peers) == 6
     for peer in peers:
         for batch in ("1", "32"):
             values = [int(r["echo_ns_8192"]) / 8192000 for r in rows
                       if r["client"] == r["server"] == peer and r["batch"] == batch]
-            assert len(values) == 18
+            assert len(values) == 9
             row = re.search(fr'<tr data-peer="{peer}">(.*?)</tr>', comparison)[1]
             assert re.findall(r"<td>(.*?)</td>", row)[int(batch == "32")] == f"{median(values):.3f}"
     # Validate the recorded candidate comparison, never a timing threshold on a CI host.
-    data_dir = samples
+    data_dir = samples.parent / "0.1.6"
     measurements = (root / "docs/PERFORMANCE.md").read_text()
     with (data_dir / "client-abi.tsv").open() as data:
         latency = list(csv.DictReader(data, delimiter="\t"))
