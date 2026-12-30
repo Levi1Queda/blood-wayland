@@ -1,0 +1,12 @@
+Package {
+    name: "vulkan"
+    entry: "vulkan.main"
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+    ]
+    ffi: Ffi {
+        symbols: ["probe_present", "probe_close"]
+        linux: Link { libs: ["wsi_probe"] }
+    }
+}

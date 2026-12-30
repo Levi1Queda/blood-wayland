@@ -1,0 +1,93 @@
+namespace gpu_window
+
+// Draw top-down for the exported texture. Its first row becomes the top of the window.
+priv const VERTEX: str = "attribute vec3 a_position; void main(){gl_Position=vec4(a_position,1.0);}"
+priv const FRAGMENT: str = """
+    precision mediump float;
+    uniform vec4 u_frame;
+    void main() {
+        float blue = (32.0 + 96.0 * u_frame.z) / 255.0;
+        gl_FragColor = gl_FragCoord.y < u_frame.y * 0.5
+            ? vec4(240.0/255.0, 0.0, blue, 1.0)
+            : vec4(0.0, 240.0/255.0, blue, 1.0);
+    }
+    """
+
+priv fn submit(mut c: wlgen.Connection, factory: wlgen.Proxy, formats: [wlgen.DmabufFormat], r: wlegl.Renderer) -> wlgen.Proxy
+    needs { wlgen.Native, wlegl.Native, wlegl.Extensions } fails { wlgen.Error, wlegl.Error } {
+    let image = r.export_dmabuf()?
+    let format = wlgen.DmabufFormat { fourcc: image.fourcc(), modifier: image.modifier() }
+    let offset = image.offset().to_u32()
+    let stride = image.stride().to_u32()
+    let file = c.adopt_fd(image.take_fd())
+    defer { let _ = try c.close_fd(file) }
+    let .Some(choice) = wldmabuf.negotiate(formats,[format]) else { fail wlgen.Error.Unsupported }
+    wldmabuf.create(mut c,factory,r.width(),r.height(),choice,[wldmabuf.Plane { file, offset, stride }],.Unknown(0))?
+}
+
+priv fn run(mut app: wlwindow.App, id: u64, mut r: wlegl.Renderer, capture: bool) needs { wlgen.Native, wlegl.Native, wlegl.Extensions, std.sys.Stdio }
+    fails { wlgen.Error, wlegl.Error, std.sys.IoError } {
+    std.sys.Stdio.eprintln("GLES ${r.device()}")
+    let factory = wlgen.zwp_linux_dmabuf_v1_bind(mut app.connection,3,3)?
+    let formats: Vec<wlgen.DmabufFormat> = []
+    let pending: Option<wlgen.Proxy> = .None
+    let frames: u32 = 0
+    app.after(1,5000)?
+    while !app.closed(id) {
+        for event in app.poll(1000)? {
+            match event {
+                .Timer { .. } => fail wlgen.Error.Timeout
+                .Other(e) if e.source == factory => {
+                    if wlgen.zwp_linux_dmabuf_v1_decode_event(app.connection,e)? is .Some(.Modifier { arg_format, arg_modifier_hi, arg_modifier_lo }) {
+                        if formats.len() >= 65536 { fail wlgen.Error.Protocol }
+                        formats.push(wlgen.DmabufFormat.from_parts(arg_format,arg_modifier_hi,arg_modifier_lo))
+                    }
+                }
+                .Other(e) if pending == .Some(e.source) => {
+                    let result = wlgen.zwp_linux_buffer_params_v1_decode_event(app.connection,e)?
+                    wlgen.zwp_linux_buffer_params_v1_request_destroy_send(mut app.connection,e.source)?
+                    pending = .None
+                    let .Some(.Created { arg_buffer }) = result else { fail wlgen.Error.Unsupported }
+                    let size = wlwindow.Size { width: r.width(), height: r.height() }
+                    if app.present_buffer(id,arg_buffer,size)? { frames += 1 }
+                    // Every snapshot has independent backing. Never recycle its storage.
+                    wlgen.wl_buffer_request_destroy_send(mut app.connection,arg_buffer)?
+                }
+                .Frame { .. } => {
+                    if capture {
+                        std.sys.Stdio.write_out("frame $frames\n")?
+                        let ack = std.bytes.Bytes.new()
+                        let _ = std.sys.Stdio.read_in(mut ack)?
+                    }
+                    if frames == 3 { return }
+                }
+                _ => ()
+            }
+        }
+        if !app.ready(id) || pending.is_some() || formats.is_empty() { continue }
+        let size = app.size(id)?
+        r.resize(size.width,size.height)?
+        r.draw_gpu(frames.to_f32())?
+        pending = .Some(submit(mut app.connection,factory,formats,r)?)
+    }
+    fail wlgen.Error.Closed
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, wlegl.Error, std.sys.IoError } {
+    let capture = (std.sys.Env.arg(0) ?? "") == "--capture"
+    provide { wlgen.Native, wlegl.Native } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { title: "GPU window", external_renderer: true })?
+        let vertices: Vec<f32> = [
+            -1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+             3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+            -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0
+        ]
+        let renderer = wlegl.Renderer.open(1,1,VERTEX,FRAGMENT,vertices)?
+        defer renderer.close()
+        provide { std.Unsafe } {
+            provide { wlegl.Extensions } { run(mut app,id,mut renderer,capture)? }
+        }
+    }
+}

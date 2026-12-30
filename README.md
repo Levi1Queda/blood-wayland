@@ -22,9 +22,9 @@ Panel, Paint, Notes and [Wpet](https://github.com/Levi1Queda/Wpet) render the fo
 
 ## Quick start
 
-Use [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28),
 Clang 16+, Git, Bash, pkg-config, the Wayland client and server development
-files and wayland-protocols. The workspace pins Blood 0.0.26. The
+files and wayland-protocols. The workspace pins Blood 0.0.28. The
 optional bwl front end uses Python 3's standard library. Run these commands
 inside this checkout.
 
@@ -35,6 +35,17 @@ pixels before and after composition.
 ```sh
 ./examples/headless-scale.sh
 ```
+
+The 0.1.8 preview supports [GPU presentation](docs/EXTERNAL-RENDERER.md).
+Run `./examples/headless-gpu.sh` on a supported GPU to verify Vulkan and
+OpenGL ES frames through DMA-BUF on a private Cage output. For the
+five-frame Vulkan scale check with Mesa lavapipe, run
+`./examples/headless-vulkan.sh`. Both checks are optional.
+
+The [NV12 and DRM syncobj example](docs/EGL.md#nv12-and-drm-syncobj-timelines)
+transfers two DMA-BUF planes, waits for the producer and uses an EGL
+fence to release the buffer. See the [six-way transport benchmark](docs/PERFORMANCE.md)
+for the 0.1.8 preview.
 
 For Desktop Bridge, put the Blood 0.0.26 compiler on PATH. The first
 command below fetches the pinned upstream sources for this run. For offline
@@ -120,7 +131,7 @@ with byte budgets and owned messages.
 
 ## Build the Wayland scanner
 
-The [workspace.blood](workspace.blood) builds the standalone `wl-scan` program. Its [package manifest](scan/package.blood) selects [scan.main](scan/main.blood). The [parser](scan/xml.blood) reads protocol XML and the [emitter](scan/emit.blood) writes Blood source. From the repository root, run these commands with Blood 0.0.26 and Clang 16+.
+The [workspace.blood](workspace.blood) builds the standalone `wl-scan` program. Its [package manifest](scan/package.blood) selects [scan.main](scan/main.blood). The [parser](scan/xml.blood) reads protocol XML and the [emitter](scan/emit.blood) writes Blood source. From the repository root, run these commands with Blood 0.0.28 and Clang 16+.
 
 ```sh
 blood check

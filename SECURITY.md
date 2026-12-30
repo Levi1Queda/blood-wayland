@@ -21,14 +21,18 @@ experimental native transport in the same way. The scanner reports these
 deliberately:
 
 - `FFI_SELF` in `client/package.blood`, `server/package.blood`,
-  `render/egl/package.blood`, `input/xkb/package.blood`,
+  `render/egl/package.blood`, `render/syncobj/package.blood`, `input/xkb/package.blood`,
   `native/package.blood`, `extensions/package.blood` and the corresponding test
   manifests: each declares only the symbols or libraries that package links.
   The packages ship Blood source and link system libraries; they do not load
   arbitrary native code.
 - `FFI_DEP` in examples, compositor and test manifests: native calls are granted
-  only to reviewed local SDK packages (`wlgen`, `wlserver`, `wlegl`, `wldmabuf`,
+  only to reviewed local SDK packages (`wlgen`, `wlserver`, `wlegl`, `wldmabuf`, `wlsync`,
   `wlrender`, `wlwindow`, `wlxkb`, `wlext`, `wlnative` and `wlcompositor`).
+- The optional `wlsync` package issues Linux x86-64 DRM ioctls. Use
+  dedicated render-node descriptors and trusted DMA-BUF producers.
+  The test fixture alone opens /dev/udmabuf. Validation of pitch and
+  offsets cannot prove that a foreign allocation is safe to import.
 - `LIBC_BYPASS` in `tests/interop/client.blood`,
   `tests/interop/compositor.blood` and `tests/bwl-peer/echo.blood`: the `bwl`
   interoperability peer uses `ScmSys` and socket helpers that sit on

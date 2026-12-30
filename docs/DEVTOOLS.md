@@ -19,7 +19,7 @@ change the working directory, including the base for XML paths.
 The last command opens a window. Generation, validation, builds and tests
 can run without a display. `doctor --json` checks Blood, Clang, pkg-config,
 Wayland libraries and SDK XML availability without connecting to a session.
-Add `--live` to check advertised versions and the integer or fractional scale path. This connects to the selected display and reports missing prerequisites for an xdg window. Use Blood 0.0.26 and the [Linux SDK requirements](../README.md). The CLI
+Add `--live` to check advertised versions and the integer or fractional scale path. This connects to the selected display and reports missing prerequisites for an xdg window. Use Blood 0.0.28 and the [Linux SDK requirements](../README.md). The CLI
 does not install tools. Set `WL_SCAN` to the absolute path of a matching
 scanner to skip compiling it. `WAYLAND_XML` overrides the core XML path.
 The default binary cache is `$XDG_CACHE_HOME/blood-wayland` or
@@ -45,6 +45,15 @@ a fresh temporary SDK workspace with the edited app and extra XML. It
 publishes `build/app` after success. Use `build --release` for an optimized
 build. `test` checks and runs tests in that workspace, including SDK package
 tests. At the SDK root, `./bwl test` runs the scanner tests.
+
+## Diagnose an existing executable
+
+Run `./bwl diagnose --headless -- ./my-app` with headless Cage, or
+`./bwl diagnose -- ./my-app` on the selected Wayland display. Use a
+disposable client. The command stops the process after probing its first
+XDG/SHM window. Add `--json` before `--` for CI. The standalone Python
+probe works without Blood. See [the GNOME Calculator case](DIAGNOSE.md)
+for the observed failure, reproduction and limitations.
 
 ## Verify your first window
 
@@ -80,6 +89,10 @@ values when the compositor saw a frame. An out-of-bounds sample has
 `actual: null`. Failures include a `message` and exit nonzero. Use
 `doctor --json` for missing prerequisites, `generate` for a deliberate
 lock update, and [troubleshooting](TROUBLESHOOTING.md) for an absent frame.
+
+For a reproducible missing ACK, run `python3 tests/first_window.py` from
+the SDK checkout. The [first-window pilot](FIRST-WINDOW.md) compares
+the same instrumented XDG/SHM client here and on headless Weston.
 
 ## SDK protocol lists
 

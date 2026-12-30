@@ -4,6 +4,11 @@
 
 ![Blood Cube rendered with GLES and captured from a private Cage display](../examples/cube/cube.png)
 
+For hardware presentation without client pixel readback, see the
+[DMA-BUF window example](EXTERNAL-RENDERER.md#present-a-buffer-from-blood).
+It uses the same renderer with `draw_gpu`, `export_dmabuf` and
+`App.present_buffer`.
+
 ## Run the demo
 
 Use Linux x86-64, Blood 0.0.23 and the [SDK prerequisites](../README.md). For this optional build, the system needs EGL 1.5, the GLESv2 library, linkable development files, and a driver supporting the Mesa surfaceless platform and ES 2 pbuffers. Choose a new workspace directory.
@@ -96,7 +101,70 @@ release fence that the client waits on. The producer and consumer share
 a context in this test. No universal cross-device support follows.
 `DmaBuf.from_rgb` consumes a trusted negotiated FD, checks dimensions and
 layout bounds, and leaves driver validation to EGL. The protocol builder
-accepts up to four planes. Only the single-plane ABGR8888 path has pixel
-evidence. No direct scanout, general multi-plane import, DRM syncobj
-timeline, Vulkan backend or zero-copy claim. The visible Cube and Desktop
-examples continue to use SHM.
+accepts up to four planes. This sync_file test uses single-plane
+ABGR8888. The visible Cube and Desktop examples continue to use SHM.
+
+## NV12 and DRM syncobj timelines
+
+The optional 0.1.8 packages support linear NV12 import and explicit
+acquire and release points over a private Wayland connection. Assemble
+them with the installed protocol XMLs and the existing EGL/GLES libraries.
+
+```sh
+SDK_GPU=1 scripts/sdk.sh ./gpu-sdk
+tests/planes.sh --check
+tests/planes.sh --release
+```
+
+The offline check runs layout, point encoding and format negotiation
+tests. The hardware run needs Linux x86-64, a timeline-capable
+`/dev/dri/renderD128`, `/dev/udmabuf` for fixture allocation, and a driver
+with EGL DMA-BUF modifier import, external OES textures and Android native
+fences. The kernel must support importing sync_file fences at timeline
+points. These device requirements apply only to the integration test.
+
+### Buffer layout and ownership
+
+The [fixture](../tests/planes/main.blood) sends two distinct DMA-BUF FDs
+with `wldmabuf.create`. For linear NV12 the builder checks that there are
+two planes, each stride covers its samples and the last row fits the
+32-bit layout. The first plane is Y. The second stores interleaved UV
+with half the row count. Layout checks cannot validate the physical
+allocation behind a descriptor.
+
+On receipt, pass each trusted descriptor to `wlegl.VideoPlane.adopt` and
+defer its `close`. For planes sharing one allocation use separate
+duplicates with their own offsets. Use `Renderer.draw_nv12(y,uv)` with
+a matching even pbuffer size. It borrows both planes, requests limited
+range BT.601, and treats row zero as the top edge. The renderer caches
+its video shader and vertex buffer and restores the application pipeline.
+Use `readback()` only when CPU access to the latest frame is needed.
+Other YUV formats, tiled modifiers and arbitrary color spaces remain
+outside the tested path.
+
+### Synchronization
+
+1. Negotiate `wp_linux_drm_syncobj_manager_v1` and create one sync surface
+   for a manually committed wl_surface. Keep this separate from driver-owned
+   Vulkan/EGL window commits and the older explicit sync protocol.
+2. Use `wlsync.Timeline.create` with a fresh open of the render node.
+   `publish` imports the timeline into the Wayland connection. On the
+   compositor side `Timeline.adopt` takes another fresh open and the
+   received opaque syncobj FD. Close both timelines and destroy their
+   protocol objects when done.
+3. Set both `wlsync.Point` values with `wlsync.set_points` before the
+   buffer commit. Use a separate timeline per independently reusable
+   buffer. On one timeline the acquire value must precede release.
+   The helper checks identical proxies. Callers must also avoid aliasing
+   one underlying timeline through several proxies.
+4. Signal completed CPU work with `signal`, or submit a GPU sync_file
+   with `import_fence`. The latter consumes the FD even on error. Wait
+   for acquire before sampling, then submit the GPU completion fence
+   to the release point. A bounded `wait` returns false on timeout.
+   Reuse the storage only after the release point completes.
+
+The fixture drives both ends on one thread. It verifies that waits time
+out before submission, uses points above 2³², checks every pixel of the
+128 × 64 image and switches between NV12 and the ordinary shader.
+This tests kernel timelines, wire requests and EGL import. The software
+desktop compositor does not advertise a general GPU backend.

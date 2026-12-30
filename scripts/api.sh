@@ -9,15 +9,10 @@ if [[ -z ${WL_SCAN:-} ]]; then
     export WL_SCAN="$tmp/scan"
     (cd scan && blood build scan.main --release -o "$WL_SCAN") >&2
 fi
-base=$(pkg-config --variable=pkgdatadir wayland-protocols)
-export SDK_EXTRA_XML
-SDK_EXTRA_XML=$(printf '%s\n' "$base/stable/linux-dmabuf/linux-dmabuf-v1.xml" "$base/unstable/linux-explicit-synchronization/linux-explicit-synchronization-unstable-v1.xml")
-SDK_NATIVE_WINDOW=1 SDK_SECURITY_CONTEXT=1 scripts/sdk.sh "$tmp/work" >&2
+SDK_GPU=1 SDK_NATIVE_WINDOW=1 SDK_SECURITY_CONTEXT=1 scripts/sdk.sh "$tmp/work" >&2
 cp -r input/xkb "$tmp/work/wlxkb"
-cp -r render/egl "$tmp/work/wlegl"
-cp -r render/dmabuf "$tmp/work/wldmabuf"
 cd "$tmp/work"
-sed -i 's/members: \[/members: ["wlxkb","wlegl","wldmabuf",/' workspace.blood
+sed -i 's/members: \[/members: ["wlxkb",/' workspace.blood
 blood pkg lock >&2
 cat <<'MD'
 # SDK signature index
@@ -30,7 +25,7 @@ workspace. Refer to [applications](APPS.md), [server](SERVER.md),
 for lifetimes, required XML, errors and limits.
 
 MD
-for package in wlwindow wlinput wlxkb wlrender wlcompositor wlext wlegl wldmabuf wlnative wlgen wlserver; do
+for package in wlwindow wlinput wlxkb wlrender wlcompositor wlext wlegl wldmabuf wlsync wlnative wlgen wlserver; do
     printf '## %s\n\n```text\n' "$package"
     paths=()
     for file in "$package"/*.blood; do

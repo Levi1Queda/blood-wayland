@@ -1,3 +1,32 @@
+# 0.1.8 peer revisions
+
+The `--v018` option pins the default-branch tips checked on 2026-12-30.
+
+- [ribelo/bwl c2fad92](https://github.com/ribelo/bwl/commit/c2fad922707dc11ca03b377faafd6f76bd6e63de)
+- [libwayland-blood fdc522f](https://github.com/spinualexandru/libwayland-blood/commit/fdc522fb6d24823b3c74a92adf1cef1a8f31d4e0)
+- [Bloodland accc40d](https://tangled.org/rockorager.dev/bloodland/tree/accc40dd81067bc0e2747779275d8f215b69b584)
+
+The [echo comparison](PERFORMANCE.md) passed all 36 pairings with
+Blood 0.0.28. Both directions of the window test passed. The native
+client submitted 401 × 226 and 482 × 272 while the bwl client submitted
+321 × 181 at both scales on the same private compositor. Both closed
+after the final 640 × 360 frame.
+
+`ABI_PORT="$PEERS/port" tests/interop.sh --v018 "$PEERS/bwl"` passed all six
+shared-library window pairings. The port targets Blood 0.0.27. Only the
+temporary copy uses a 0.0.28 XML lock, the matching workspace pin and
+the position-independent build flags used by the earlier ABI test.
+The archived `--current` and `--v015` options keep their existing pins.
+
+# First-window pilot for 0.1.8
+
+[See why GNOME Calculator failed to open](DIAGNOSE.md) on a small
+fullscreen output. This second pilot uses unmodified Fedora binaries.
+
+[Reproduce a missing XDG acknowledgment](FIRST-WINDOW.md) with one
+external Blood application on the SDK compositor and Weston. Compare
+the last client operation, protocol error and private pixel checks.
+
 # Interoperability in 0.1.6
 
 The [six-way study](PERFORMANCE.md) pins

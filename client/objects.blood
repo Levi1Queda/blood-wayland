@@ -165,3 +165,14 @@ priv fn incoming_type(c: Connection, source: Proxy, name: str) -> bool fails { E
     if source.owner != c.queue || source.opened != c.opened || source.schema >= c.types.schemas.len() { fail .Closed }
     name.is_empty() || c.types.schemas[source.schema].name == name
 }
+
+/// Borrow libwayland addresses for a foreign renderer. Neither pointer is owned.
+/// Destroy all renderer resources before destroying the surface or connection.
+@derive(Copy)
+pub struct SurfaceHandles { pub display: u64, pub surface: u64 }
+
+pub fn Connection.surface_handles(c: Connection, surface: Proxy) -> SurfaceHandles fails { Error } {
+    let slot = checked(c,surface)?
+    if surface.schema != resolve(c.types,"wl_surface")? { fail .Argument }
+    SurfaceHandles { display: c.display, surface: c.objects[slot].ptr }
+}

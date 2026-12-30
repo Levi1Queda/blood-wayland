@@ -8,12 +8,12 @@ extra=()
 bench=0
 peer=
 usage() {
-    echo 'usage: tests/interop.sh [--current|--v015] [--bench] (--fetch | PATH_TO_BWL_CHECKOUT)' >&2
+    echo 'usage: tests/interop.sh [--current|--v015|--v018] [--bench] (--fetch | PATH_TO_BWL_CHECKOUT)' >&2
     exit 2
 }
 for arg in "$@"; do
     case $arg in
-        --current|--v015)
+        --current|--v015|--v018)
             (( !current )) || usage
             current=1
             revision=aa7d38f68448aaf0fcc33115183c6bf0edb7e929
@@ -23,6 +23,11 @@ for arg in "$@"; do
             fi
             extra=(compositor_{outputs,seat_ext,security,surface_ext,toplevels,workspaces}.blood
                    protocols_ext_types.blood world_types.blood)
+            if [[ $arg == --v018 ]]; then
+                series=0.1.8
+                revision=c2fad922707dc11ca03b377faafd6f76bd6e63de
+                extra+=(compositor_input_grants.blood compositor_seats.blood input_grant_types.blood seat_types.blood)
+            fi
             ;;
         --bench) bench=1 ;;
         --fetch) [[ -z $peer ]] || usage; peer=--fetch ;;

@@ -1,0 +1,101 @@
+namespace wlsync
+
+// Linux x86-64 UAPI from drm.h. A timeline owns one dedicated render-node
+// file description and one handle. Only opaque syncobj FDs cross Wayland.
+pub extern service Native {
+    priv fn control(fd: i32, request: u64, @ptr mut words: [u64]) -> i32 fails { std.os.Errno } = "ioctl"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn fcntl(fd: i32, command: i32, ...value: i32) -> i32 = "fcntl"
+    priv fn clock(id: i32, @ptr mut time: [u64]) -> i32 = "clock_gettime"
+    priv fn allocate(n: u64, size: u64) -> u64 = "calloc"
+    priv fn free(address: u64) = "free"
+    priv fn store(address: u64, @ptr values: [u64], bytes: u64) -> u64 = "memcpy"
+}
+
+@derive(Copy, Eq, Show) pub enum Error { Device, Handle, Clock, Memory, Signal, Wait }
+priv const CREATE: u64 = 0xc00864bf
+priv const DESTROY: u64 = 0xc00864c0
+priv const TO_FD: u64 = 0xc01864c1
+priv const FROM_FD: u64 = 0xc01864c2
+priv const SIGNAL: u64 = 0xc01864cd
+priv const WAIT: u64 = 0xc03064ca
+
+pub linear struct Timeline { priv node: i32, priv handle: u64, priv scratch: u64 }
+
+priv fn init(node: i32, file: i32) -> Timeline needs { Native } fails { Error } {
+    if node < 0 { fail .Device }
+    errdefer { let _ = Native.close(node) }
+    // One u32 handle and one aligned u64 point, referenced by the ioctl.
+    let scratch = Native.allocate(2,8)
+    if scratch == 0 { fail .Memory }
+    errdefer Native.free(scratch)
+    let args: [u64; 3] = [0; 3]
+    if file >= 0 { args[1] = file.to_u64() }
+    let request = if file < 0 { CREATE } else { FROM_FD }
+    if (try Native.control(node,request,mut args)).is_err() { fail .Handle }
+    Timeline { node, handle: args[0] & 0xffffffff, scratch }
+}
+
+pub fn Timeline.create(move device: std.os.Fd) -> Timeline needs { Native } fails { Error } {
+    init(std.os.into_raw(move device),-1)?
+}
+
+/// Consume both FDs, including on failure. Supply a fresh open of the render node.
+pub fn Timeline.adopt(move device: std.os.Fd, move file: std.os.Fd) -> Timeline needs { Native } fails { Error } {
+    let node = std.os.into_raw(move device)
+    let fd = std.os.into_raw(move file)
+    if fd < 0 { let _ = Native.close(node); fail .Handle }
+    defer { let _ = Native.close(fd) }
+    init(node,fd)?
+}
+
+pub fn Timeline.close(move t: Timeline) needs { Native } {
+    let Timeline { node, handle, scratch } = move t
+    let args: [u64; 1] = [handle]
+    let _ = Native.control(node,DESTROY,mut args) ?? -1
+    Native.free(scratch)
+    let _ = Native.close(node)
+}
+
+pub fn Timeline.export_fd(t: Timeline) -> std.os.Fd needs { Native } fails { Error } {
+    let args: [u64; 3] = [t.handle,0,0]
+    if (try Native.control(t.node,TO_FD,mut args)).is_err() { fail .Handle }
+    let fd = args[1].to_i32()
+    if Native.fcntl(fd,2,1) != 0 { let _ = Native.close(fd); fail .Handle }
+    std.os.from_raw(fd)
+}
+
+/// Submit an EGL or Vulkan sync_file as a timeline point. The kernel
+/// retains the fence until completion. Consumes the FD on every path.
+pub fn Timeline.import_fence(mut t: Timeline, move file: std.os.Fd, point: u64) needs { Native } fails { Error } {
+    let fd = std.os.into_raw(move file)
+    if fd < 0 { fail .Handle }
+    defer { let _ = Native.close(fd) }
+    // DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE | TIMELINE.
+    let args: [u64; 3] = [t.handle | 0x300000000,fd.to_u64(),point]
+    if (try Native.control(t.node,FROM_FD,mut args)).is_err() { fail .Signal }
+}
+
+pub fn Timeline.signal(mut t: Timeline, point: u64) needs { Native } fails { Error } {
+    let _ = Native.store(t.scratch,[t.handle,point],16)
+    let args: [u64; 3] = [t.scratch,t.scratch+8,1]
+    if (try Native.control(t.node,SIGNAL,mut args)).is_err() { fail .Signal }
+}
+
+/// Bounded wait, including points not yet submitted. False means ETIME.
+pub fn Timeline.wait(mut t: Timeline, point: u64, timeout_ms: u32) -> bool needs { Native } fails { Error } {
+    let now: [u64; 2] = [0; 2]
+    if Native.clock(1,mut now) != 0 { fail .Clock }
+    let deadline = now[0]*1000000000+now[1]+timeout_ms.to_u64()*1000000
+    let _ = Native.store(t.scratch,[t.handle,point],16)
+    // count=1, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT=2.
+    let args: [u64; 6] = [t.scratch,t.scratch+8,deadline,0x200000001,0,0]
+    loop {
+        match try Native.control(t.node,WAIT,mut args) {
+            .Ok(_) => return true
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) if e.code == 62 => return false
+            _ => fail Error.Wait
+        }
+    }
+}

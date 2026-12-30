@@ -259,7 +259,7 @@ def headless_pixels(data):
     return pixels
 
 
-def verify_window(app, compositor, work, pixels, report):
+def verify_window(app, compositor, work, pixels, report, *, client_args=(), client_stdout=None):
     runtime = work / "runtime"
     runtime.mkdir(mode=0o700)
     env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime)}
@@ -276,8 +276,8 @@ def verify_window(app, compositor, work, pixels, report):
                                     env=env, pass_fds=(host_socket.fileno(),), stdout=output)
             processes.append(host)
             host_socket.close()
-            client = subprocess.Popen([app], env={**env, "WAYLAND_SOCKET": str(app_socket.fileno())},
-                                      pass_fds=(app_socket.fileno(),), stdout=sys.stderr)
+            client = subprocess.Popen([app, *client_args], env={**env, "WAYLAND_SOCKET": str(app_socket.fileno())},
+                                      pass_fds=(app_socket.fileno(),), stdout=client_stdout or sys.stderr)
             processes.append(client)
             app_socket.close()
             deadline = time.monotonic() + 8
@@ -285,6 +285,7 @@ def verify_window(app, compositor, work, pixels, report):
             client.wait(timeout=max(0, deadline-time.monotonic()))
         except subprocess.TimeoutExpired:
             timed_out = True
+            report["timed_out"] = True
         finally:
             for process in processes:
                 if process.poll() is None:
@@ -653,12 +654,17 @@ def benchmark(args):
 
 
 def main():
+    # The launcher uses python -I. Load the standalone diagnostic from the SDK.
+    sys.path.insert(0, str(ROOT / "tools"))
+    import diagnose
+
     os.environ.pop("BLOOD_DB", None)
     os.environ.pop("WAYLAND_DEBUG", None)
     parser = argparse.ArgumentParser(prog="bwl", description="Blood Wayland SDK tools")
     parser.add_argument("--version", action="version", version=f"blood-wayland {VERSION}")
     parser.add_argument("-C", "--directory", dest="cwd", type=Path, help="run in this directory")
     sub = parser.add_subparsers(dest="command", required=True)
+    diagnose.configure(sub.add_parser("diagnose", help="probe and stop a disposable external XDG/SHM client"))
     p = sub.add_parser("init", help="create an editable app and bwl.json")
     p.add_argument("directory", type=Path)
     p.add_argument("-t", "--template", choices=TEMPLATES, default="app")

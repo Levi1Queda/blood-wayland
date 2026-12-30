@@ -1,0 +1,113 @@
+namespace wlegl
+
+/// One owned, trusted DMA-BUF descriptor per NV12 plane. For shared storage,
+/// pass separate duplicates and the offsets supplied by the producer.
+pub linear struct VideoPlane {
+    priv fd: i32
+    priv stride: u32
+    priv offset: u32
+}
+
+pub fn VideoPlane.adopt(move file: std.os.Fd, stride: u32, offset: u32) -> VideoPlane needs { Extensions } fails { Error } {
+    let fd = std.os.into_raw(move file)
+    if fd < 0 { fail .Unsupported }
+    errdefer { let _ = Extensions.close(fd) }
+    if stride == 0 || stride > 2147483647 || offset > 2147483647 { fail .Size }
+    if Extensions.fcntl(fd,2,1) != 0 { fail .Unsupported }
+    VideoPlane { fd, stride, offset }
+}
+
+pub fn VideoPlane.close(move p: VideoPlane) needs { Extensions } {
+    let VideoPlane { fd, .. } = move p
+    let _ = Extensions.close(fd)
+}
+
+priv fn fits(width: u32, rows: u32, stride: u32, offset: u32) -> bool {
+    rows > 0 && width > 0 && stride >= width &&
+        offset.to_u64()+(rows.to_u64()-1)*stride.to_u64()+width.to_u64() <= 4294967296
+}
+
+test "NV12 padded rows, short pitch and overflowing last byte" {
+    assert fits(320,180,384,4096)
+    assert !fits(320,90,319,0)
+    assert !fits(320,90,2147483647,0)
+    assert !fits(320,0,384,0)
+}
+
+priv const EXTERNAL: u32 = 0x8d65
+priv const VIDEO_VERTEX: str = """
+    attribute vec3 a_position;
+    varying vec2 uv;
+    void main() {
+        gl_Position = vec4(a_position, 1.0);
+        uv = vec2(a_position.x, -a_position.y) * 0.5 + 0.5;
+    }
+    """
+priv const VIDEO_FRAGMENT: str = """
+    #extension GL_OES_EGL_image_external : require
+    precision mediump float;
+    uniform samplerExternalOES video;
+    varying vec2 uv;
+    void main() { gl_FragColor = texture2D(video, uv); }
+    """
+
+@derive(Copy)
+priv struct VideoPipeline { program: u32, buffer: u32 }
+
+priv fn video_pipeline() -> VideoPipeline needs { Native } fails { Error } {
+    let program = pipeline(VIDEO_VERTEX,VIDEO_FRAGMENT)?
+    errdefer Native.delete_program(program)
+    let vertices: Vec<f32> = [
+        -1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+         3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+        -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0
+    ]
+    let mesh = upload(vertices)?
+    VideoPipeline { program, buffer: mesh }
+}
+
+/// Draw a synchronized, linear NV12 image with top-down rows and BT.601
+/// limited range at the current pbuffer size. Both descriptors stay borrowed.
+pub fn Renderer.draw_nv12(mut r: Renderer, y: VideoPlane, uv: VideoPlane) needs { Native, Extensions } fails { Error } {
+    let w = r.width.to_u32()
+    let h = r.height.to_u32()
+    if w%2 != 0 || h%2 != 0 || !fits(w,h,y.stride,y.offset) || !fits(w,h/2,uv.stride,uv.offset) { fail .Size }
+    let bind = entry(r,"EGL_EXT_image_dma_buf_import",c"glEGLImageTargetTexture2DOES")?
+    if !r.supports(MODIFIERS) || !" ${text(Native.string(0x1f03))} ".contains(" GL_OES_EGL_image_external ") { fail .Unsupported }
+    // EGL_LINUX_DMA_BUF_EXT, DRM_FORMAT_NV12, explicit DRM_FORMAT_MOD_LINEAR.
+    let attrs: Vec<u64> = [
+        0x3057,w.to_u64(),0x3056,h.to_u64(),0x3271,0x3231564e,
+        0x3272,y.fd.to_u64(),0x3273,y.offset.to_u64(),0x3274,y.stride.to_u64(),
+        0x3275,uv.fd.to_u64(),0x3276,uv.offset.to_u64(),0x3277,uv.stride.to_u64(),
+        0x3443,0,0x3444,0,0x3445,0,0x3446,0,
+        0x327b,0x327f,0x327c,0x3283,0x3038
+    ]
+    let image = Extensions.image(r.display,0,0x3270,0,attrs)
+    if image == 0 { fail .Unsupported }
+    defer { let _ = Extensions.destroy(r.display,image) }
+    let ids: [u32; 1] = [0]
+    Extensions.textures(1,mut ids)
+    if ids[0] == 0 { fail .Unsupported }
+    defer Extensions.delete_textures(1,ids)
+    Extensions.bind_texture(EXTERNAL,ids[0])
+    Extensions.parameter(EXTERNAL,0x2801,0x2600)
+    Extensions.parameter(EXTERNAL,0x2800,0x2600)
+    Extensions.texture_image(bind,EXTERNAL,image)
+    check_gl()?
+    defer {
+        Native.use_program(r.program)
+        Native.bind_buffer(ARRAY_BUFFER,r.buffer)
+        attributes()
+    }
+    if r.video is .Some(v) {
+        Native.use_program(v.program)
+        Native.bind_buffer(ARRAY_BUFFER,v.buffer)
+        attributes()
+    } else { r.video = .Some(video_pipeline()?) }
+    r.rendered = false
+    Native.viewport(0,0,r.width,r.height)
+    Native.clear(0x4100)
+    Native.draw(4,0,3)
+    check_gl()?
+    r.rendered = true
+}

@@ -1,0 +1,30 @@
+namespace wlsync
+
+@derive(Copy)
+pub struct Point { pub timeline: wlgen.Proxy, pub value: u64 }
+
+pub fn Timeline.publish(t: Timeline, mut c: wlgen.Connection, manager: wlgen.Proxy) -> wlgen.Proxy
+    needs { Native, wlgen.Native } fails { Error, wlgen.Error } {
+    let file = c.adopt_fd(t.export_fd()?)
+    defer { let _ = try c.close_fd(file) }
+    wlgen.wp_linux_drm_syncobj_manager_v1_request_import_timeline_construct(mut c,manager,file)?
+}
+
+priv fn split(point: u64) -> (u32,u32) { ((point >> 32).to_u32(),(point & 0xffffffff).to_u32()) }
+
+/// Stage both points for a manual buffer attachment on this sync surface.
+/// Never combine with WSI-managed commits or the legacy sync_file protocol.
+pub fn set_points(mut c: wlgen.Connection, sync: wlgen.Proxy, acquire: Point, release: Point)
+    needs { wlgen.Native } fails { wlgen.Error } {
+    if acquire.timeline == release.timeline && acquire.value >= release.value { fail .Argument }
+    if c.interface_name(acquire.timeline)? != "wp_linux_drm_syncobj_timeline_v1"
+        || c.interface_name(release.timeline)? != "wp_linux_drm_syncobj_timeline_v1" { fail .Argument }
+    let (ah,al) = split(acquire.value)
+    let (rh,rl) = split(release.value)
+    wlgen.wp_linux_drm_syncobj_surface_v1_request_set_acquire_point_send(mut c,sync,acquire.timeline,ah,al)?
+    wlgen.wp_linux_drm_syncobj_surface_v1_request_set_release_point_send(mut c,sync,release.timeline,rh,rl)?
+}
+
+test "timeline points preserve both halves" {
+    assert split(0x12345678abcdef01) == (0x12345678u32,0xabcdef01u32)
+}

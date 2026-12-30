@@ -1,3 +1,46 @@
+# Six-way echo comparison • 0.1.8 preview
+
+On 2026-12-30 we measured [648 samples](perf/0.1.8/echo.tsv) across
+36 client/server pairings on Fedora 45 x86-64. The two processes shared
+logical CPU 8 of a Ryzen 5 PRO 4650U. All Blood adapters used Blood
+0.0.28 (`de7e0ab5`) in release mode. The C reference and standard
+SDK used libwayland 1.26.0. Each of nine rounds rotated the starting
+pair, warmed up with 1,024 messages and timed 8,192 checked echoes.
+
+Median microseconds per reply for matching client and server implementations,
+rounded to three decimal places.
+
+| Client and server | One outstanding | 32 outstanding |
+| --- | ---: | ---: |
+| Experimental native transport | 10.431 | 0.422 |
+| ribelo/bwl | 11.290 | 0.435 |
+| Bloodland | 12.505 | 0.476 |
+| libwayland-blood | 13.346 | 0.872 |
+| C reference | 15.148 | 1.205 |
+| Default SDK via libwayland | 16.382 | 1.307 |
+
+The experimental native pair took less time per reply than bwl in all
+nine rounds at each batch size. The default SDK pair took the most
+time at both sizes. With 32 outstanding, the figures measure amortized
+cost per reply. The small differences are specific to these adapters,
+this machine and this run. The test measures message exchange only.
+It cannot establish GPU throughput, frame latency or overall app speed.
+
+## Reproduce the 0.1.8 matrix
+
+Use local Git checkouts with the [pinned revisions](INTEROP.md#018-peer-revisions)
+at `$PEERS/bwl`, `$PEERS/land` and `$PEERS/port`. The runner builds from
+Git objects in a temporary directory. The Bloodland and libwayland-blood
+scanner locks are regenerated there to use the compiler's XML package.
+The bwl adapter omits its test and generator packages.
+
+```sh
+mkdir -p results/0.1.8
+MATRIX_PEERS="$PEERS" BENCH_ROUNDS=9 taskset -c 8 tests/interop.sh --v018 --bench "$PEERS/bwl" > results/run.log
+sed -n '/^round[[:space:]]client/,$p' results/run.log > results/0.1.8/echo.tsv
+python3 benchmarks/report.py results/0.1.8
+```
+
 # Standard SDK transport • 0.1.7 development measurements
 
 [21 paired rounds](perf/0.1.7/echo-paired.tsv) compared `v0.1.6` (`e8d62cb`)

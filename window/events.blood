@@ -116,11 +116,13 @@ priv fn handle(mut c: wlgen.Connection, mut w: Window, e: wlgen.Event, mut out: 
         }
     } else if w.fractional == .Some(e.source) {
         if wlgen.wp_fractional_scale_v1_decode_event(c,e)? is .Some(.PreferredScale { arg_scale }) {
+            if arg_scale == w.scale { return true }
             let logical = w.logical; configure(mut c,mut w,logical,arg_scale,mut out)?
         }
     } else if w.surface == e.source {
         if w.options.scale && w.viewport.is_none() && wlgen.wl_surface_decode_event(c,e)? is .Some(.PreferredBufferScale { arg_factor }) {
             if arg_factor < 1 || arg_factor > 8 { fail .Protocol }
+            if arg_factor.to_u32()*120 == w.scale { return true }
             let logical = w.logical; configure(mut c,mut w,logical,arg_factor.to_u32()*120,mut out)?
         }
     } else if w.frame == .Some(e.source) {

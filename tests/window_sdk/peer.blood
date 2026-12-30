@@ -66,6 +66,7 @@ priv fn commit(mut h: wlserver.Server, mut f: Fixture) needs { wlserver.Native, 
         wlserver.wp_presentation_feedback_event_presented_send(mut h,feedback,1,7,12,16666667,0,1,.Unknown(0))?
         let .Some(scale) = f.scale else { fail .Protocol }
         wlserver.wp_fractional_scale_v1_event_preferred_scale_send(mut h,scale,180)?
+        wlserver.wp_fractional_scale_v1_event_preferred_scale_send(mut h,scale,180)?
         wlserver.xdg_toplevel_event_configure_send(mut h,top,401,241,[1,0,0,0])?
         wlserver.xdg_surface_event_configure_send(mut h,role,101)?
         let .Some(input) = f.text else { fail .Protocol }

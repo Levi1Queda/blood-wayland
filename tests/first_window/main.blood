@@ -1,0 +1,86 @@
+namespace hello
+
+// Stream milestones so a blocked dispatch or a crash leaves a usable prefix.
+priv fn record(line: str) needs { std.sys.Stdio } {
+    assert (try std.sys.Stdio.write_out("$line\n")).is_ok()
+}
+
+priv fn first_frame(mut c: wlgen.Connection, omit_ack: bool)
+    needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error } {
+    let _ = c.roundtrip(1500)?
+    let comp = wlgen.wl_compositor_bind(mut c,1,4)?
+    let shm = wlgen.wl_shm_bind(mut c,1,1)?
+    let wm = wlgen.xdg_wm_base_bind(mut c,1,1)?
+    // The existing private smoke also requires keyboard focus.
+    if c.has_global("wl_seat") {
+        let seat = wlgen.wl_seat_bind(mut c,1,5)?
+        for e in c.roundtrip(1500)? {
+            if e.source == seat && wlgen.wl_seat_decode_event(c,e)? is .Some(.Capabilities { arg_capabilities })
+                && wlgen.wl_seat_enum_capability_contains(arg_capabilities,.Entry_keyboard) {
+                let _ = wlgen.wl_seat_request_get_keyboard_construct(mut c,seat)?
+            }
+        }
+    }
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let role = wlgen.xdg_wm_base_request_get_xdg_surface_construct(mut c,wm,surface)?
+    let top = wlgen.xdg_surface_request_get_toplevel_construct(mut c,role)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    record("commit.empty")
+    let width: i32 = 320
+    let height: i32 = 180
+    let callback: Option<wlgen.Proxy> = .None
+    loop {
+        for e in c.dispatch(500)? {
+            if e.source == wm && wlgen.xdg_wm_base_decode_event(c,e)? is .Some(.Ping { arg_serial }) {
+                wlgen.xdg_wm_base_request_pong_send(mut c,wm,arg_serial)?
+            } else if e.source == top && wlgen.xdg_toplevel_decode_event(c,e)? is .Some(.Configure { arg_width, arg_height, .. }) {
+                if arg_width > 0 { width = arg_width }
+                if arg_height > 0 { height = arg_height }
+            } else if callback.is_none() && e.source == role && wlgen.xdg_surface_decode_event(c,e)? is .Some(.Configure { arg_serial }) {
+                let id = c.object_id(role)?
+                record("configure $arg_serial xdg_surface#$id")
+                if !omit_ack {
+                    wlgen.xdg_surface_request_ack_configure_send(mut c,role,arg_serial)?
+                    record("ack_configure $arg_serial")
+                }
+                let image = wlrender.Canvas.new(width,height) catch { _ => { fail wlgen.Error.Argument } }
+                image.clear(0xff140f14)
+                image.circle(width/2,height/2,height/4,0xffff3045)
+                let buffer = c.create_shm_buffer(shm,width,height,width*4,.Entry_xrgb8888,image.bytes())?
+                callback = .Some(wlgen.wl_surface_request_frame_construct(mut c,surface)?)
+                wlgen.wl_surface_request_attach_send(mut c,surface,.Some(buffer),0,0)?
+                record("attach")
+                wlgen.wl_surface_request_damage_send(mut c,surface,0,0,width,height)?
+                wlgen.wl_surface_request_commit_send(mut c,surface)?
+                record("commit.buffer")
+            } else if callback == .Some(e.source) && wlgen.wl_callback_decode_event(c,e)? is .Some(.Done { .. }) {
+                record("frame.done")
+                wlgen.xdg_toplevel_request_destroy_send(mut c,top)?
+                wlgen.xdg_surface_request_destroy_send(mut c,role)?
+                wlgen.wl_surface_request_destroy_send(mut c,surface)?
+                let _ = c.roundtrip(1500)?
+                return
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error } {
+    provide { wlgen.Native } {
+        let c = wlgen.Connection.open()?
+        defer c.close()
+        if (try first_frame(mut c,(std.sys.Env.arg(0) ?? "") == "--omit-ack")) is .Err(reason) {
+            if c.protocol_error() is .Some(error) {
+                record("protocol_error ${error.interface} ${error.id} ${error.code}")
+            } else if reason == .Transport {
+                record("disconnect")
+            } else if reason == .Timeout {
+                record("timeout")
+            } else {
+                record("client_error ${reason.message()}")
+            }
+            return 1
+        }
+        0
+    }
+}

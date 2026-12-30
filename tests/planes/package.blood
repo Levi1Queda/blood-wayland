@@ -1,0 +1,12 @@
+Package {
+    name: "planes"
+    entry: "planes.main"
+    ffi: Ffi { symbols: ["open","ioctl","memfd_create","pwrite","fcntl","close"] }
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlserver", allow_ffi: true }
+        Dep { name: "wlegl", allow_ffi: true }
+        Dep { name: "wldmabuf" }
+        Dep { name: "wlsync", allow_ffi: true }
+    ]
+}

@@ -28,6 +28,9 @@ priv fn viewport() needs { wlserver.Native, wlgen.Native } fails { wlserver.Erro
     let viewporter = c.bind(advertised(globals,"wp_viewporter")?,wlgen.wp_viewporter_interface(),1)?
     let manager = c.bind(advertised(globals,"wp_fractional_scale_manager_v1")?,wlgen.wp_fractional_scale_manager_v1_interface(),1)?
     let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let handles = c.surface_handles(surface)?
+    assert handles.display != 0 && handles.surface != 0
+    assert (try c.surface_handles(comp)) is .Err(.Argument)
     let wrong = try wlgen.wp_viewporter_request_get_viewport_construct(mut c,viewporter,comp)
     assert wrong is .Err(.Argument)
     let viewport_proxy = wlgen.wp_viewporter_request_get_viewport_construct(mut c,viewporter,surface)?
@@ -59,6 +62,7 @@ priv fn viewport() needs { wlserver.Native, wlgen.Native } fails { wlserver.Erro
     wlgen.wp_fractional_scale_v1_request_destroy_send(mut c,scale)?
     wlgen.wp_viewport_request_destroy_send(mut c,viewport_proxy)?
     wlgen.wl_surface_request_destroy_send(mut c,surface)?
+    assert (try c.surface_handles(surface)) is .Err(.Closed)
     assert c.flush()?
     let _ = host.dispatch(500)?
     assert !host.alive(viewport_resource) && !host.alive(scale_resource) && !host.alive(surf)

@@ -2,6 +2,15 @@
 
 The supported ABI is little-endian Linux x86-64. The 0.1.4 release checks used Blood 0.0.23 and 0.0.25, libwayland 1.26.0 and wayland-protocols 1.50. Pin generated packages by revision while the API is in preview.
 
+The 0.1.8 preview pins Blood 0.0.28. The optional
+[Vulkan check](EXTERNAL-RENDERER.md) uses Mesa lavapipe on Linux x86-64.
+[Hardware verification](EXTERNAL-RENDERER.md#hardware-check) runs separately
+with `examples/headless-gpu.sh`. The [two-plane test](EGL.md#nv12-and-drm-syncobj-timelines) supports
+`tests/planes.sh --check` offline and `tests/planes.sh --release` on hardware.
+The standard suite needs no Vulkan
+development files. `tests/window-sdk.sh` exercises both the SDK swapchain
+and caller-owned buffers on the same CPU-only fixture.
+
 The 0.1.7 workspace pins Blood 0.0.26. Core compatibility tests also cover 0.0.23 and 0.0.25. See the [verification log](RELEASE.md) for the current matrix. Desktop Ready results below describe 0.1.4. Each compiler uses a separate workspace. The previously published 0.1.3 suite had 22 tests. [Current coverage](PROTOCOLS.md) distinguishes hardware, live compositors and controlled protocol peers. All three scanner modes matched the system scanner for 202 interfaces, 1,003 messages and 63 notices across 64 XML files. The checks below exercise a subset of those protocols over live connections.
 
 | Environment | Coverage |

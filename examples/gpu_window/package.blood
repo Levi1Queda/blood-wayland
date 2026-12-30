@@ -1,0 +1,11 @@
+Package {
+    name: "gpu_window"
+    entry: "gpu_window.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "wlgen", allow_ffi: true }
+        Dep { name: "wlwindow" }
+        Dep { name: "wlegl", allow_ffi: true }
+        Dep { name: "wldmabuf" }
+    ]
+}

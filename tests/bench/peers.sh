@@ -26,6 +26,9 @@ build_peers() {
         if [[ ${1:-} == 0.1.6 ]]; then
             revision=3237cc9efb23bb764a33bb207dd05bc254a979a6
             toolchain=0.0.26
+        elif [[ ${1:-} == 0.1.8 ]]; then
+            revision=fdc522fb6d24823b3c74a92adf1cef1a8f31d4e0
+            toolchain=0.0.28
         fi
         mkdir "$tmp/port"
         git -C "$port" archive "$revision" package.blood package.lock native src scanner cabi/include \
@@ -34,6 +37,7 @@ build_peers() {
         (
             cd "$tmp/port"
             printf 'Workspace { members: [".","scanner","examples"], toolchain: "%s" }\n' "$toolchain" > workspace.blood
+            if [[ ${1:-} == 0.1.8 ]]; then mv package.lock package.lock.upstream; blood pkg lock; fi
             blood pkg fetch
             blood build wayland.scanner.main --release -o ./scanner-bin
             for role in client server; do

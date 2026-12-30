@@ -2,6 +2,24 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## 0.1.8 (unreleased)
+
+- Import [two-plane linear NV12](docs/EGL.md#nv12-and-drm-syncobj-timelines)
+  on GLES. Add optional DRM syncobj timelines with 64-bit acquire and
+  release points and native GPU fence import.
+- Refresh the [six-way echo benchmark](docs/PERFORMANCE.md) on Blood 0.0.28.
+- Diagnose first-window failures with [bwl diagnose](docs/DIAGNOSE.md)
+  and reproduce a [missing XDG acknowledgment](docs/FIRST-WINDOW.md).
+- Borrow checked libwayland display and surface handles, prepare frames
+  for an external renderer and [verify Vulkan presentation](docs/EXTERNAL-RENDERER.md)
+  with five frames on a private compositor.
+- Present caller-owned buffers with `App.present_buffer`. The optional
+  [hardware check](examples/headless-gpu.sh) checks six Vulkan and OpenGL ES
+  frames via DMA-BUF, including every RGB pixel on the private output.
+- Ignore repeated preferred scale events while preserving initial configure
+  and scale-only resize notifications.
+- Pin the development workspace to Blood 0.0.28 and retain 0.0.26 in CI.
+
 ## [0.1.7] - 2026-12-29 · Headless Checks
 
 - Precompute callback argument layouts for the standard `wlgen` and `wlserver` transport and collect received arguments in batches.

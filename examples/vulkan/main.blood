@@ -1,0 +1,67 @@
+namespace vulkan
+
+// The independent Vulkan peer owns its swapchain, never the Wayland objects.
+pub extern service Renderer {
+    priv fn present(display: u64, surface: u64, width: i32, height: i32, blue: u32, hardware: i32) -> i32 = "probe_present"
+    priv fn close() = "probe_close"
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlgen.Error, std.sys.IoError } {
+    let gpu = (std.sys.Env.arg(0) ?? "") == "--gpu"
+    provide { wlgen.Native, Renderer } {
+        let app = wlwindow.App.open()?
+        defer app.close()
+        let id = app.window(wlwindow.Options { width: 321, height: 181, external_renderer: true, scale: !gpu })?
+        // Cage supplies a fixed logical output. Drive the backing sizes explicitly
+        // here. The software compositor instead sends preferred_scale events.
+        let viewport: Option<wlgen.Proxy> = .None
+        if gpu {
+            let surface = app.surface(id)?
+            let manager = wlgen.wp_viewporter_bind(mut app.connection,1,1)?
+            viewport = .Some(wlgen.wp_viewporter_request_get_viewport_construct(mut app.connection,manager,surface)?)
+            wlgen.wp_viewporter_request_destroy_send(mut app.connection,manager)?
+        }
+        defer {
+            Renderer.close()
+            if viewport is .Some(v) { let _ = try wlgen.wp_viewport_request_destroy_send(mut app.connection,v) }
+        }
+        assert (try app.prepare_external(id)) is .Err(.Argument)
+        let frames: u32 = 0
+        while !app.closed(id) {
+            for event in app.poll(1000)? {
+                if gpu && event is .Frame { .. } {
+                    // Hold the image while the independent capture checks the output.
+                    std.sys.Stdio.write_out("frame $frames\n")?
+                    let ack = std.bytes.Bytes.new()
+                    let _ = std.sys.Stdio.read_in(mut ack)?
+                    if frames == 3 { return }
+                }
+            }
+            if frames == 5 || !app.ready(id) { continue }
+            let size = app.size(id)?
+            if viewport is .Some(v) {
+                let logical = app.logical_size(id)?
+                wlgen.wp_viewport_request_set_destination_send(mut app.connection,v,logical.width,logical.height)?
+                let scales: [i32; 3] = [150,180,120]
+                let scale = scales[frames.to_u64()]
+                size.width = (logical.width*scale+60)/120
+                size.height = (logical.height*scale+60)/120
+            } else if frames < 4 {
+                assert app.logical_size(id)? == wlwindow.Size { width: 321, height: 181 }
+            }
+            if !gpu && frames == 0 {
+                let pixels = Vec.filled((size.width*size.height*4).to_u64(),0u8)
+                assert (try app.present(id,pixels)) is .Err(.Argument)
+            }
+            let handles = app.prepare_external(id)?
+            assert !app.ready(id)
+            assert (try app.prepare_external(id)) is .Err(.Argument)
+            let blue = if gpu { 32+frames*96 } else { 10+frames }
+            if Renderer.present(handles.display,handles.surface,size.width,size.height,blue,if gpu { 1i32 } else { 0i32 }) != 0 {
+                fail wlgen.Error.Transport
+            }
+            frames += 1
+        }
+        assert !gpu && frames == 5
+    }
+}

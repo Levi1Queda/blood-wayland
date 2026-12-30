@@ -1,0 +1,175 @@
+namespace planes
+
+priv extern service Fixture {
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
+    fn close(fd: i32) -> i32 = "close"
+    fn control(fd: i32, request: u64, @ptr args: [u64]) -> i32 = "ioctl"
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    fn write(fd: i32, @ptr data: [u8], length: u64, offset: i64) -> i64 = "pwrite"
+    fn seal(fd: i32, cmd: i32, ...flags: i32) -> i32 = "fcntl"
+}
+
+priv fn device() -> std.os.Fd needs { Fixture } fails { wlsync.Error } {
+    let fd = Fixture.open(c"/dev/dri/renderD128",0x80002)
+    if fd < 0 { fail .Device }
+    std.os.from_raw(fd)
+}
+
+// Two distinct linear buffers. Nonzero offsets, padded rows and different
+// luma and chroma heights make a swapped FD or an ignored stride visible.
+priv fn plane(chroma: bool) -> std.os.Fd needs { Fixture } fails { wlgen.Error } {
+    let data = Vec.zeroed_u8(if chroma { 12288u64 } else { 20480u64 })
+    for row in 0..(if chroma { 32u64 } else { 64u64 }) {
+        for x in 0..128 {
+            let i = 4096+row*256+x
+            if chroma {
+                data[i] = if row < 16 { if x%2 == 0 { 90u8 } else { 240u8 } }
+                    else { if x%2 == 0 { 240u8 } else { 110u8 } }
+            } else { data[i] = if row < 32 { 81u8 } else { 41u8 } }
+        }
+    }
+    let memory = Fixture.memfd(c"nv12",3)
+    if memory < 0 { fail .Memory }
+    defer { let _ = Fixture.close(memory) }
+    if Fixture.write(memory,data,data.len(),0) != data.len().to_i64() || Fixture.seal(memory,1033,2) != 0 { fail .Memory }
+    let dev = Fixture.open(c"/dev/udmabuf",0x80002)
+    if dev < 0 { fail .Unsupported }
+    defer { let _ = Fixture.close(dev) }
+    let fd = Fixture.control(dev,0x40187542,[memory.to_u64() | 0x100000000,0,data.len()])
+    if fd < 0 { fail .Unsupported }
+    std.os.from_raw(fd)
+}
+
+priv fn verify(y: wlegl.VideoPlane, uv: wlegl.VideoPlane, mut consumer: wlsync.Timeline, mut producer: wlsync.Timeline, release: u64)
+    needs { wlegl.Native, wlegl.Extensions, wlsync.Native, std.sys.Stdio } fails { wlegl.Error, wlsync.Error, std.sys.IoError } {
+    let r = wlegl.Renderer.open(128,64,
+        "attribute vec3 a_position; void main(){gl_Position=vec4(a_position,1.0);}",
+        "precision mediump float; void main(){gl_FragColor=vec4(0,1,0,1);}",
+        [-1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+          3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+         -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0])?
+    defer r.close()
+    std.sys.Stdio.eprintln("NV12 device ${r.device()}")
+    r.draw_nv12(y,uv)?
+    r.draw(0.0)?
+    assert r.bytes()[1] == 255
+    r.draw_nv12(y,uv)?
+    assert !producer.wait(release,0)?
+    consumer.import_fence(r.fence()?,release)?
+    assert producer.wait(release,2000)?
+    r.readback()?
+    let pixels = r.bytes()
+    for i in 0..8192 {
+        let red = i < 4096
+        assert pixels[4*i+3] == 255 && pixels[4*i+1] < 6
+        assert if red { pixels[4*i+2] > 249 && pixels[4*i] < 6 } else { pixels[4*i] > 249 && pixels[4*i+2] < 6 }
+    }
+    r.draw(0.0)?
+    assert r.bytes()[1] == 255
+    std.sys.Stdio.write_out("NV12 two planes and 8192 pixels verified\n")?
+}
+
+priv fn receive(mut host: wlserver.Server, e: wlserver.Event, index: u32) -> wlegl.VideoPlane
+    needs { wlserver.Native, wlegl.Extensions } fails { wlserver.Error, wlegl.Error } {
+    let .Some(.Add { arg_fd, arg_plane_idx, arg_offset, arg_stride, arg_modifier_hi: 0, arg_modifier_lo: 0 }) =
+        wlserver.zwp_linux_buffer_params_v1_decode_request(host,e)? else { fail wlserver.Error.Protocol }
+    assert arg_plane_idx == index && arg_offset == 4096 && arg_stride == 256
+    let fd = host.take_fd(arg_fd)?
+    wlegl.VideoPlane.adopt(move fd,arg_stride,arg_offset)?
+}
+
+priv fn run() needs { Fixture, wlgen.Native, wlserver.Native, wlsync.Native, wlegl.Native, wlegl.Extensions, std.sys.Stdio }
+    fails { wlgen.Error, wlserver.Error, wlsync.Error, wlegl.Error, std.sys.IoError } {
+    let host = wlserver.Server.open()?
+    defer host.close()
+    let _ = host.publish(wlserver.wl_compositor_interface(),4)?
+    let _ = host.publish(wlserver.zwp_linux_dmabuf_v1_interface(),3)?
+    let _ = host.publish(wlserver.wp_linux_drm_syncobj_manager_v1_interface(),1)?
+    let c = wlgen.Connection.open_named(host.listen_auto()?)?
+    defer c.close()
+    assert c.flush()?
+    let _ = host.dispatch(500)?
+    let _ = host.dispatch(500)?
+    host.flush()
+    let _ = c.dispatch(500)?
+    let comp = wlgen.wl_compositor_bind(mut c,4,4)?
+    let surface = wlgen.wl_compositor_request_create_surface_construct(mut c,comp)?
+    let factory = wlgen.zwp_linux_dmabuf_v1_bind(mut c,3,3)?
+    let manager = wlgen.wp_linux_drm_syncobj_manager_v1_bind(mut c,1,1)?
+    let sync = wlgen.wp_linux_drm_syncobj_manager_v1_request_get_surface_construct(mut c,manager,surface)?
+    let producer = wlsync.Timeline.create(device()?)?
+    defer producer.close()
+    let timeline = producer.publish(mut c,manager)?
+    assert c.flush()?
+    let setup = host.dispatch(500)?
+    let .Bound { resource: global, .. } = setup[2] else { fail wlserver.Error.Protocol }
+    let .Some(.GetSurface { arg_id: sync_id, .. }) = wlserver.wp_linux_drm_syncobj_manager_v1_decode_request(host,setup[4])? else { fail wlserver.Error.Protocol }
+    let .Some(.ImportTimeline { arg_id: timeline_id, arg_fd }) = wlserver.wp_linux_drm_syncobj_manager_v1_decode_request(host,setup[5])? else { fail wlserver.Error.Protocol }
+    let consumer = wlsync.Timeline.adopt(device()?,host.take_fd(arg_fd)?)?
+    defer consumer.close()
+    wlserver.zwp_linux_dmabuf_v1_event_modifier_send(mut host,global,0x3231564e,0,0)?
+    host.flush()
+    let advertised = c.dispatch(500)?
+    assert wlgen.zwp_linux_dmabuf_v1_decode_event(c,advertised[0])? is .Some(.Modifier { arg_format: 0x3231564e, arg_modifier_hi: 0, arg_modifier_lo: 0 })
+    let luma = c.adopt_fd(plane(false)?)
+    let chroma = c.adopt_fd(plane(true)?)
+    let format = wlgen.DmabufFormat { fourcc: 0x3231564e, modifier: 0 }
+    let first = wldmabuf.Plane { file: luma, offset: 4096, stride: 256 }
+    let short = wldmabuf.Plane { file: chroma, offset: 4096, stride: 127 }
+    assert (try wldmabuf.create(mut c,factory,128,64,format,[first],.Unknown(0))) is .Err(.Argument)
+    assert (try wldmabuf.create(mut c,factory,128,64,format,[first,short],.Unknown(0))) is .Err(.Argument)
+    let params = wldmabuf.create(mut c,factory,128,64,format,[
+        first,
+        wldmabuf.Plane { file: chroma, offset: 4096, stride: 256 }
+    ],.Unknown(0))?
+    c.close_fd(luma)?
+    c.close_fd(chroma)?
+    assert c.flush()?
+    let imports = host.dispatch(500)?
+    let .Some(.CreateParams { arg_params_id }) = wlserver.zwp_linux_dmabuf_v1_decode_request(host,imports[0])? else { fail wlserver.Error.Protocol }
+    let y = receive(mut host,imports[1],0)?
+    defer y.close()
+    let uv = receive(mut host,imports[2],1)?
+    defer uv.close()
+    assert wlserver.zwp_linux_buffer_params_v1_decode_request(host,imports[3])? is .Some(.Create { arg_width: 128, arg_height: 64, arg_format: 0x3231564e, .. })
+    let resource = wlserver.zwp_linux_buffer_params_v1_event_created_spawn(mut host,arg_params_id)?
+    host.flush()
+    let ready = c.dispatch(500)?
+    let .Some(.Created { arg_buffer }) = wlgen.zwp_linux_buffer_params_v1_decode_event(c,ready[0])? else { fail wlgen.Error.Protocol }
+    wlgen.zwp_linux_buffer_params_v1_request_destroy_send(mut c,params)?
+    let acquire = wlsync.Point { timeline, value: 0x100000005 }
+    let release = wlsync.Point { timeline, value: 0x100000006 }
+    assert (try wlsync.set_points(mut c,sync,release,acquire)) is .Err(.Argument)
+    assert (try wlsync.set_points(mut c,sync,acquire,acquire)) is .Err(.Argument)
+    wlsync.set_points(mut c,sync,acquire,release)?
+    wlgen.wl_surface_request_attach_send(mut c,surface,.Some(arg_buffer),0,0)?
+    wlgen.wl_surface_request_damage_buffer_send(mut c,surface,0,0,128,64)?
+    wlgen.wl_surface_request_commit_send(mut c,surface)?
+    assert c.flush()?
+    let commit = host.dispatch(500)?
+    commit.retain { e => e is .Request { .. } }
+    assert commit.len() == 6
+    let .Request { target, .. } = commit[1] else { fail wlserver.Error.Protocol }
+    assert target == sync_id
+    let .Some(.SetAcquirePoint { arg_timeline: a, arg_point_hi: 1, arg_point_lo: 5 }) =
+        wlserver.wp_linux_drm_syncobj_surface_v1_decode_request(host,commit[1])? else { fail wlserver.Error.Protocol }
+    let .Some(.SetReleasePoint { arg_timeline: b, arg_point_hi: 1, arg_point_lo: 6 }) =
+        wlserver.wp_linux_drm_syncobj_surface_v1_decode_request(host,commit[2])? else { fail wlserver.Error.Protocol }
+    assert a == timeline_id && b == timeline_id
+    let .Some(.Attach { arg_buffer: .Some(attached), .. }) = wlserver.wl_surface_decode_request(host,commit[3])? else { fail wlserver.Error.Protocol }
+    assert attached == resource && wlserver.wl_surface_decode_request(host,commit[5])? is .Some(.Commit)
+    assert !consumer.wait(acquire.value,0)?
+    producer.signal(acquire.value)?
+    assert consumer.wait(acquire.value,500)?
+    verify(y,uv,mut consumer,mut producer,release.value)?
+    wlgen.wl_buffer_request_destroy_send(mut c,arg_buffer)?
+    std.sys.Stdio.write_out("Wayland DRM syncobj acquire and release verified above 2^32\n")?
+}
+
+pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlserver.Error, wlsync.Error, wlegl.Error, std.sys.IoError } {
+    provide { Fixture, wlgen.Native, wlserver.Native, wlsync.Native, wlegl.Native } {
+        provide { std.Unsafe } {
+            provide { wlegl.Extensions } { run()? }
+        }
+    }
+}

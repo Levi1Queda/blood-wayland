@@ -9,10 +9,16 @@ dir=$tmp/abi
 mkdir "$dir"
 revision=62082a193da23414ef19616a7362713cb2c8ba13
 if [[ ${3:-} == 0.1.6 ]]; then revision=3237cc9efb23bb764a33bb207dd05bc254a979a6; fi
+if [[ ${3:-} == 0.1.8 ]]; then revision=fdc522fb6d24823b3c74a92adf1cef1a8f31d4e0; fi
 git -C "$checkout" archive "$revision" | tar -x -C "$dir"
 (
     cd "$dir"
     sed -i 's/common: Link { c_sources/common: Link { c_flags: ["-fPIC"], c_sources/' package.blood cabi/package.blood
+    if [[ ${3:-} == 0.1.8 ]]; then
+        sed -i 's/toolchain: "0.0.27"/toolchain: "0.0.28"/' workspace.blood
+        mv package.lock package.lock.upstream
+        blood pkg lock
+    fi
     blood pkg fetch
     # Build just the two libraries, with the upstream linker scripts. No
     # system install, headers, scanner build or extra build tools needed.

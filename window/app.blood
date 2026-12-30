@@ -17,6 +17,7 @@ pub struct Options {
     pub panel: bool = false
     pub decorations: Decorations = .Server
     pub presentation: bool = false
+    pub external_renderer: bool = false
 }
 
 priv struct Window {
@@ -239,6 +240,7 @@ pub fn App.present(mut app: App, id: u64, pixels: [u8]) -> bool needs { wlgen.Na
 pub fn App.present_damage(mut app: App, id: u64, pixels: [u8], damage: wlrender.Rect) -> bool needs { wlgen.Native } fails { wlgen.Error } {
     let i = slot(app,id)?
     let size = app.size(id)?
+    if app.windows[i].options.external_renderer { fail .Argument }
     if pixels.len() != (size.width*size.height*4).to_u64() { fail .Argument }
     let .Some(r) = damage.clip(size.width,size.height) else { return false }
     if !app.ready(id) { return false }
@@ -253,16 +255,46 @@ priv fn present(mut c: wlgen.Connection, shm: wlgen.Proxy, clock: Option<wlgen.P
         r = wlrender.Rect { x: 0, y: 0, width: size.width, height: size.height }
     }
     let .Some(chain) = w.chain else { fail .Protocol }
+    prepare_frame(mut c,clock,mut w)?
+    c.present_shm_damaged(chain,w.surface,pixels,r.x,r.y,r.width,r.height)?
+}
+
+priv fn prepare_frame(mut c: wlgen.Connection, clock: Option<wlgen.Proxy>, mut w: Window) needs { wlgen.Native } fails { wlgen.Error } {
     if w.viewport is .Some(v) { wlgen.wp_viewport_request_set_destination_send(mut c,v,w.logical.width,w.logical.height)? }
     else if w.options.scale { wlgen.wl_surface_request_set_buffer_scale_send(mut c,w.surface,(w.scale/120).to_i32())? }
     w.frame = .Some(wlgen.wl_surface_request_frame_construct(mut c,w.surface)?)
     if w.options.presentation && clock is .Some(p) && w.feedback.is_none() {
         w.feedback = .Some(wlgen.wp_presentation_request_feedback_construct(mut c,p,w.surface)?)
     }
-    c.present_shm_damaged(chain,w.surface,pixels,r.x,r.y,r.width,r.height)?
+}
+
+/// After ready(), stage viewport and callback state for the renderer's next commit.
+/// The renderer owns buffer attachment and commit. Keep the window alive until teardown.
+pub fn App.prepare_external(mut app: App, id: u64) -> wlgen.SurfaceHandles needs { wlgen.Native } fails { wlgen.Error } {
+    let i = slot(app,id)?
+    if !app.windows[i].options.external_renderer || !app.ready(id) { fail .Argument }
+    let handles = app.connection.surface_handles(app.windows[i].surface)?
+    prepare_frame(mut app.connection,app.presentation,mut app.windows[i])?
+    handles
+}
+
+/// Commit a caller-owned wl_buffer (for example, an imported DMA-BUF).
+/// The producer must finish writes first and owns release tracking and destruction.
+/// False means the window is busy or the submitted size has become stale.
+pub fn App.present_buffer(mut app: App, id: u64, buffer: wlgen.Proxy, size: Size) -> bool needs { wlgen.Native } fails { wlgen.Error } {
+    let i = slot(app,id)?
+    if !app.windows[i].options.external_renderer || app.connection.interface_name(buffer)? != "wl_buffer" { fail .Argument }
+    if !app.ready(id) || app.size(id)? != size { return false }
+    let surface = app.windows[i].surface
+    prepare_frame(mut app.connection,app.presentation,mut app.windows[i])?
+    wlgen.wl_surface_request_attach_send(mut app.connection,surface,.Some(buffer),0,0)?
+    wlgen.wl_surface_request_damage_buffer_send(mut app.connection,surface,0,0,size.width,size.height)?
+    wlgen.wl_surface_request_commit_send(mut app.connection,surface)?
+    true
 }
 
 test "pixel sizes round to nearest and reject oversized configurations" {
+    assert physical(Size { width: 323, height: 181 },180)? == Size { width: 485, height: 272 }
     assert physical(Size { width: 401, height: 242 },150)? == Size { width: 501, height: 303 }
     assert (try physical(Size { width: 8192, height: 8192 },120)) is .Err(.Argument)
     assert (try physical(Size { width: 100, height: 10 },std.u32.MAX)) is .Err(.Argument)

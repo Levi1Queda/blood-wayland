@@ -1,15 +1,17 @@
 namespace window_sdk
 
-priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
+priv fn client(external: bool) needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlrender.Error, std.sys.IoError } {
     let app = wlwindow.App.open()?
     defer app.close()
     app.enable_clipboard()?
-    let id = app.window(wlwindow.Options { title: "Extensions", buffers: 3, presentation: true })?
+    let id = app.window(wlwindow.Options { title: "Extensions", buffers: 3, presentation: true, external_renderer: external })?
+    let shm: Option<wlgen.Proxy> = if external { .Some(wlgen.wl_shm_bind(mut app.connection,1,1)?) } else { Option<wlgen.Proxy>.None }
     app.after(1,0)?
     app.after(2,0)?
     app.cancel(2)
     app.after(3,5000)?
     let frames: u32 = 0
+    let scale_changes: u32 = 0
     let pointers: u32 = 0
     let touches: u32 = 0
     let dirty = false
@@ -22,6 +24,7 @@ priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlre
             match e {
                 .Timer { token: 1 } => seen = seen | 1
                 .Timer { .. } => fail wlgen.Error.Timeout
+                .Resize { width: 480, height: 300, scale: 180, .. } => { scale_changes += 1; dirty = true }
                 .Resize { .. } => dirty = true
                 .Frame { .. } => frames += 1
                 .Presented { seconds: 4294967303, nsec: 12, refresh: 16666667, .. } => seen = seen | 2
@@ -36,6 +39,10 @@ priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlre
                     pointers += 1
                 }
                 .Other(raw) => {
+                    if external && wlgen.wl_buffer_decode_event(app.connection,raw)? is .Some(.Release) {
+                        wlgen.wl_buffer_request_destroy_send(mut app.connection,raw.source)?
+                        continue
+                    }
                     if wlgen.zwp_locked_pointer_v1_decode_event(app.connection,raw)? is .Some(.Locked) {
                         seen = seen | 8
                         assert app.capture(id,.Confined)?
@@ -77,6 +84,7 @@ priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlre
             let s = app.size(id)?
             assert !app.client_side(id)?
             if frames == 0 {
+                if !external { assert (try app.prepare_external(id)) is .Err(.Argument) }
                 assert s.width == 400 && s.height == 250
                 app.state(id,.Maximized)?
                 app.state(id,.Fullscreen)?
@@ -85,13 +93,26 @@ priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlre
             } else { assert s.width == 602 && s.height == 362 }
             let canvas = wlrender.Canvas.new(s.width,s.height)?
             canvas.clear(0xff901234)
-            assert app.present(id,canvas.bytes())?
+            if shm is .Some(factory) {
+                // Exercise the external buffer path in ordinary CI without a GPU.
+                let b = app.connection.create_shm_buffer(factory,s.width,s.height,s.width*4,.Entry_xrgb8888,canvas.bytes())?
+                let stale = wlwindow.Size { width: s.width+1, height: s.height }
+                assert !app.present_buffer(id,b,stale)?
+                assert (try app.present_buffer(id,factory,s)) is .Err(.Argument)
+                assert (try app.present(id,canvas.bytes())) is .Err(.Argument)
+                assert app.ready(id)
+                assert app.present_buffer(id,b,s)?
+                assert !app.present_buffer(id,b,s)?
+                // Keep the proxy alive for the peer's release event.
+            } else { assert app.present(id,canvas.bytes())? }
             assert !app.ready(id)
             dirty = false
         }
         if pointers == 2 && frames == 2 && doc == "ação" && seen == 262143 {
             assert touches == 2
-            std.sys.Stdio.write_out("SDK extensions: resize, scaling, presentation, seat replacement, gestures, locks, IME, primary retry, drop and cancelled drag verified\n")?
+            assert scale_changes == 1
+            let mode = if external { "external buffer" } else { "SHM swapchain" }
+            std.sys.Stdio.write_out("SDK extensions ($mode): resize, scaling, presentation, seat replacement, gestures, locks, IME, primary retry, drop and cancelled drag verified\n")?
             return
         }
     }
@@ -100,7 +121,10 @@ priv fn client() needs { wlgen.Native, std.sys.Stdio } fails { wlgen.Error, wlre
 
 pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { wlserver.Error, wlgen.Error, wlrender.Error, std.sys.IoError } {
     provide { wlserver.Native, Writer, wlgen.Native } {
-        if (std.sys.Env.arg(0) ?? "") == "--client" { client()? }
-        else { peer()? }
+        match std.sys.Env.arg(0) ?? "" {
+            "--client" => client(false)?
+            "--buffer-client" => client(true)?
+            _ => peer()?
+        }
     }
 }

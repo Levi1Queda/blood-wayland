@@ -100,9 +100,12 @@ if __name__ == "__main__":
         desktop(archive / "desktop")
         native_performance(archive / "0.1.5")
         echo_matrix(archive / "0.1.6", "0.1.6", 18)
+        echo_matrix(archive / "0.1.8", "0.1.8", 9)
     elif len(sys.argv) == 2:
         folder = Path(sys.argv[1])
-        if (folder / "client-abi.tsv").is_file():
+        if folder.name == "0.1.8":
+            echo_matrix(folder, "0.1.8", 9)
+        elif (folder / "client-abi.tsv").is_file():
             echo_matrix(folder, "0.1.6", 18)
         elif (folder / "echo.tsv").is_file():
             native_performance(folder)

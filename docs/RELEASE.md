@@ -2,6 +2,88 @@
 
 The scanner and package templates use version 0.1.7. Keep the SDK and each generated package pinned to their own revisions.
 
+## 0.1.8 external renderer preview
+
+Local Fedora Linux x86-64 run on 2026-12-30 with Blood 0.0.28
+(`de7e0ab5`), libwayland 1.26.0 and wayland-protocols 1.50.
+
+- Separate development workspaces passed `tests/verify.sh` on the
+  0.0.26 baseline and the 0.0.28 candidate, including scanner and external
+  consumers. All six project templates passed on 0.0.28.
+  The window SDK peer reproduced a duplicate resize before the
+  fix and passed with two identical preferred scales after the fix.
+- The 0.0.28 release suite passed with `ALL_PROTOCOLS=1`,
+  `BLOOD_NO_VERDICT_CACHE=1` and `BLOOD_RT_SCRUB=1`. It reported
+  71 unit test executions and matched 64 XML files, 202 interfaces,
+  1,003 messages and 63 notices in three modes. The window peer passed
+  with both the SDK swapchain and caller-owned buffers on 0.0.28 and
+  0.0.23. The GPU examples also passed check and lint on 0.0.23.
+- [Vulkan WSI](EXTERNAL-RENDERER.md) passed with lavapipe and LLVM 23.1.6.
+  Five frames used three swapchain extents with one Wayland surface.
+- `examples/headless-gpu.sh` passed on an integrated AMD Radeon Renoir
+  with Mesa 26.3.2, Cage 0.3.1 and grim 1.5.0. Vulkan (RADV) and GLES
+  (radeonsi) each presented three DMA-BUF frames to a 1280 × 720 output. All 5,529,600
+  output pixels matched. A separate lavapipe-only run rejected hardware mode.
+  With a fixed 1280 × 720 viewport the Vulkan client drove swapchain
+  extents of 1600 × 900, 1920 × 1080 and 1280 × 720. The software run
+  exercised compositor-issued preferred scales. SGL, direct scanout
+  and other GPUs remain untested.
+- `tests/gpu.sh` verified 230,400 bytes and both acquire and release
+  sync_file fences on the same AMD device in a separate EGL transport test.
+- The optional [NV12 and syncobj integration](EGL.md#nv12-and-drm-syncobj-timelines)
+  passed with `BLOOD_NO_VERDICT_CACHE=1 BLOOD_RT_SCRUB=1 tests/planes.sh --release`
+  on Linux 7.3.11. The Radeon sampled two padded DMA-BUF planes and all
+  8,192 pixels matched within the channel tolerances. The client waited
+  on a release point driven by an EGL native fence. The three offline
+  checks also passed with Blood 0.0.23.
+- The [updated peer series](PERFORMANCE.md) included nine rounds,
+  648 echo samples and six passing shared-library window pairings.
+- Both private first-window cases matched. `bwl diagnose --headless`
+  reached frame.done with foot under Cage. The Weston checks below are
+  from the earlier pilot and still need a 0.0.28 run.
+
+## 0.1.8 first-window pilot
+
+Local development run on 2026-12-29, based on 0.1.7 (`7e4f15e`).
+Fedora 45 x86-64, Blood 0.0.26 (`9278c48e`), Clang 23.1.8,
+Python 3.15.3, libwayland client/server 1.26.0 and wayland-protocols
+1.50. Weston 15.0.2 used headless Pixman and kiosk shell from signed
+Fedora RPMs extracted in a temporary directory.
+
+- `python3 tests/first_window.py --json` matched [four XDG/SHM
+  runs](FIRST-WINDOW.md). The baseline `bwl -C APP test --locked
+  --headless --json` passed the template and stopped at `first_frame`
+  after removing the XDG ACK in a temporary copy of `window/events.blood`.
+- `tests/verify.sh --weston` passed 53 unit test executions and compared
+  four XMLs, 33 interfaces, 212 messages and three notices in all three
+  modes. `tests/devtools.sh --templates` passed all six templates.
+  The pilot client also passed check, lint and a dev build.
+- Removing the ACK block in a separate copy failed both valid rows.
+  A wrong RGB expectation failed even after `frame.done`. Separate
+  blocked and signal-terminated test clients yielded `timeout` and
+  `crash` respectively on both runners.
+
+This is a local experiment. Independent CI adoption remains unverified.
+
+### External application pilot
+
+The [standalone diagnostic](DIAGNOSE.md) observed Fedora's GNOME
+Calculator 51.1 on GTK 4.24.2. Weston 15.0.2 kiosk shell returned
+`xdg_wm_base` error 4 at 640 × 360. With only the height increased to
+720 the same binary reached its frame callback. A minimal GTK client
+reproduced both outcomes without the relay. Cage 0.3.1 headless with
+Pixman completed the first callback for Calculator and foot 1.28.0.
+On seatless Weston, foot exited 230 at registry discovery. A direct run
+also reported no seats. No upstream report has been sent.
+
+On the same Fedora 45 host with Python 3.15.3 and libwayland 1.26.0,
+`tests/diagnose.sh` passed the independent C cases and process controls.
+The portable runs used a temporary copy of one Python file and an empty
+PATH. For SDK compatibility, `BLOOD_TOOLCHAIN=local tests/verify.sh
+--weston` passed 53 unit executions and `BLOOD_TOOLCHAIN=local python3
+tests/first_window.py --json` matched all four earlier cases with the
+available Blood 0.0.23 (`304e45c1`). This earlier pilot used the 0.0.26 workspace pin.
+
 ## 0.1.7 Headless Checks • 2026-12-29
 
 Fedora 45 Linux x86-64, Blood 0.0.26 (9278c48e), Clang 23.1.8,

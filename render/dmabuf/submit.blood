@@ -20,6 +20,17 @@ pub fn create(mut c: wlgen.Connection, factory: wlgen.Proxy, width: i32, height:
     planes: [Plane], flags: wlgen.zwp_linux_buffer_params_v1_enum_flags_Type) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error } {
     if width <= 0 || height <= 0 || planes.is_empty() || planes.len() > 4 { fail .Argument }
     if factory.version < 3 { fail .Version }
+    // Linear NV12 always has one full-size luma plane and one interleaved
+    // chroma plane. Nonlinear modifiers can have auxiliary planes.
+    if format.fourcc == 0x3231564e && format.modifier == 0 {
+        if planes.len() != 2 { fail .Argument }
+        for i in 0..2 {
+            let p = planes[i]
+            let rows = if i == 0 { height.to_u64() } else { (height.to_u64()+1)/2 }
+            let bytes = if i == 0 { width.to_u64() } else { ((width.to_u64()+1)/2)*2 }
+            if p.stride.to_u64() < bytes || p.offset.to_u64()+(rows-1)*p.stride.to_u64()+bytes > 4294967296 { fail .Argument }
+        }
+    }
     for p in planes {
         if p.stride == 0 || p.offset.to_u64()+p.stride.to_u64() > 4294967296 { fail .Argument }
     }

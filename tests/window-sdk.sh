@@ -19,3 +19,4 @@ scripts/sdk.sh "$tmp/sdk" window_sdk
     blood build window_sdk.main "$profile" -o "$tmp/check"
 )
 timeout -k 2 16 tests/blood-pair.sh "$tmp/check" "$tmp/check" --client
+timeout -k 2 16 tests/blood-pair.sh "$tmp/check" "$tmp/check" --buffer-client

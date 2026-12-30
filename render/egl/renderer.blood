@@ -72,6 +72,13 @@ priv fn pipeline(vertex: str, fragment: str) -> u32 needs { Native } fails { Err
     id
 }
 
+priv fn attributes() needs { Native } {
+    for slot in 0..3 {
+        Native.enable_attr(slot.to_u32())
+        Native.pointer(slot.to_u32(),if slot == 2 { 2i32 } else { 3i32 },0x1406,0,32,slot*12)
+    }
+}
+
 priv fn upload(vertices: [f32]) -> u32 needs { Native } fails { Error } {
     let id: [u32; 1] = [0]
     Native.buffers(1,mut id)
@@ -79,10 +86,7 @@ priv fn upload(vertices: [f32]) -> u32 needs { Native } fails { Error } {
     errdefer Native.delete_buffers(1,id)
     Native.bind_buffer(ARRAY_BUFFER,id[0])
     Native.upload(ARRAY_BUFFER,vertices.len()*4,vertices,0x88e4) // GL_STATIC_DRAW
-    for slot in 0..3 {
-        Native.enable_attr(slot.to_u32())
-        Native.pointer(slot.to_u32(),if slot == 2 { 2i32 } else { 3i32 },0x1406,0,32,slot*12)
-    }
+    attributes()
     Native.enable(0x0b71) // GL_DEPTH_TEST
     check_gl()?
     id[0]
@@ -112,6 +116,7 @@ pub linear struct Renderer {
     priv name: str
     priv extensions: str
     priv rendered: bool = false
+    priv video: Option<VideoPipeline> = .None
 }
 
 /// One static triangle list. Each vertex has position.xyz, normal.xyz, uv.xy.
@@ -148,8 +153,12 @@ pub fn Renderer.open(width: i32, height: i32, vertex: str, fragment: str, vertic
 }
 
 pub fn Renderer.close(move r: Renderer) needs { Native } {
-    let Renderer { display, context, surface, program, buffer, .. } = move r
+    let Renderer { display, context, surface, program, buffer, video, .. } = move r
     if Native.active() == context {
+        if video is .Some(v) {
+            Native.delete_buffers(1,[v.buffer])
+            Native.delete_program(v.program)
+        }
         Native.delete_buffers(1,[buffer])
         Native.use_program(0)
         Native.delete_program(program)
@@ -209,6 +218,13 @@ priv fn bgra(mut data: [u8], w: u64, h: u64) {
 /// Set u_frame = (pixel width, pixel height, time, control), draw and read.
 pub fn Renderer.draw(mut r: Renderer, time: f32, control: f32 = 0.0) needs { Native } fails { Error } {
     r.draw_gpu(time,control)?
+    r.readback()?
+}
+
+/// Refresh bytes() from the latest GPU draw without resubmitting the mesh.
+pub fn Renderer.readback(mut r: Renderer) needs { Native } fails { Error } {
+    if Native.active() != r.context { fail .Current }
+    if !r.rendered { fail .Unsupported }
     Native.pixels(0,0,r.width,r.height,0x1908,0x1401,mut r.pixels)
     check_gl()?
     bgra(mut r.pixels,r.width.to_u64(),r.height.to_u64())

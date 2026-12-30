@@ -32,7 +32,9 @@ pub fn App.open() -> App needs { wlgen.Native } fails { wlgen.Error }
 pub fn App.paste(mut app: App, kind: wlinput.Selection) -> bool needs { wlgen.Native } fails { wlgen.Error }
 pub fn App.poll(mut app: App, timeout_ms: u32) -> Vec<Event> needs { wlgen.Native } fails { wlgen.Error }
 pub fn App.popup(mut app: App, parent: u64, anchor: wlrender.Rect, size: Size) -> u64 needs { wlgen.Native } fails { wlgen.Error }
+pub fn App.prepare_external(mut app: App, id: u64) -> wlgen.SurfaceHandles needs { wlgen.Native } fails { wlgen.Error }
 pub fn App.present(mut app: App, id: u64, pixels: [u8]) -> bool needs { wlgen.Native } fails { wlgen.Error }
+pub fn App.present_buffer(mut app: App, id: u64, buffer: wlgen.Proxy, size: Size) -> bool needs { wlgen.Native } fails { wlgen.Error }
 pub fn App.present_damage(mut app: App, id: u64, pixels: [u8], damage: wlrender.Rect) -> bool needs { wlgen.Native } fails { wlgen.Error }
 pub fn App.ready(app: App, id: u64) -> bool
 pub fn App.repeat(mut app: App, key: u32)
@@ -254,6 +256,7 @@ pub fn Renderer.close(move r: Renderer) needs { Native }
 pub fn Renderer.device(r: Renderer) -> str
 pub fn Renderer.draw(mut r: Renderer, time: f32, control: f32 = 0.0) needs { Native } fails { Error }
 pub fn Renderer.draw_gpu(mut r: Renderer, time: f32, control: f32 = 0.0) needs { Native } fails { Error }
+pub fn Renderer.draw_nv12(mut r: Renderer, y: VideoPlane, uv: VideoPlane) needs { Native, Extensions } fails { Error }
 pub fn Renderer.export_dmabuf(r: Renderer) -> DmaBuf needs { Native, Extensions } fails { Error }
 pub fn Renderer.export_fenced(r: Renderer) -> (DmaBuf,std.os.Fd) needs { Native, Extensions } fails { Error }
 pub fn Renderer.fence(r: Renderer) -> std.os.Fd needs { Native, Extensions } fails { Error }
@@ -262,12 +265,16 @@ pub fn Renderer.height(r: Renderer) -> i32
 pub fn Renderer.modifiers(r: Renderer, fourcc: u32) -> Vec<Modifier> needs { Native, Extensions } fails { Error }
 pub fn Renderer.open(width: i32, height: i32, vertex: str, fragment: str, vertices: [f32]) -> Renderer needs { Native } fails { Error }
 pub fn Renderer.read_dmabuf(r: Renderer, b: DmaBuf) -> Vec<u8> needs { Native, Extensions } fails { Error }
+pub fn Renderer.readback(mut r: Renderer) needs { Native } fails { Error }
 pub fn Renderer.resize(mut r: Renderer, width: i32, height: i32) needs { Native } fails { Error }
 pub fn Renderer.supports(r: Renderer, extension: str) -> bool
 pub fn Renderer.wait_fence(r: Renderer, move file: std.os.Fd, timeout_ms: u32) -> bool needs { Native, Extensions } fails { Error }
 pub fn Renderer.width(r: Renderer) -> i32
+pub fn VideoPlane.adopt(move file: std.os.Fd, stride: u32, offset: u32) -> VideoPlane needs { Extensions } fails { Error }
+pub fn VideoPlane.close(move p: VideoPlane) needs { Extensions }
 pub linear struct DmaBuf
 pub linear struct Renderer
+pub linear struct VideoPlane
 pub struct Modifier
 ```
 
@@ -278,6 +285,24 @@ pub fn commit(mut c: wlgen.Connection, surface: wlgen.Proxy, sync: wlgen.Proxy, 
 pub fn create(mut c: wlgen.Connection, factory: wlgen.Proxy, width: i32, height: i32, format: wlgen.DmabufFormat, planes: [Plane], flags: wlgen.zwp_linux_buffer_params_v1_enum_flags_Type) -> wlgen.Proxy needs { wlgen.Native } fails { wlgen.Error }
 pub fn negotiate(advertised: [wlgen.DmabufFormat], local: [wlgen.DmabufFormat]) -> Option<wlgen.DmabufFormat>
 pub struct Plane
+```
+
+## wlsync
+
+```text
+pub enum Error
+pub extern service Native
+pub fn Timeline.adopt(move device: std.os.Fd, move file: std.os.Fd) -> Timeline needs { Native } fails { Error }
+pub fn Timeline.close(move t: Timeline) needs { Native }
+pub fn Timeline.create(move device: std.os.Fd) -> Timeline needs { Native } fails { Error }
+pub fn Timeline.export_fd(t: Timeline) -> std.os.Fd needs { Native } fails { Error }
+pub fn Timeline.import_fence(mut t: Timeline, move file: std.os.Fd, point: u64) needs { Native } fails { Error }
+pub fn Timeline.publish(t: Timeline, mut c: wlgen.Connection, manager: wlgen.Proxy) -> wlgen.Proxy needs { Native, wlgen.Native } fails { Error, wlgen.Error }
+pub fn Timeline.signal(mut t: Timeline, point: u64) needs { Native } fails { Error }
+pub fn Timeline.wait(mut t: Timeline, point: u64, timeout_ms: u32) -> bool needs { Native } fails { Error }
+pub fn set_points(mut c: wlgen.Connection, sync: wlgen.Proxy, acquire: Point, release: Point) needs { wlgen.Native } fails { wlgen.Error }
+pub linear struct Timeline
+pub struct Point
 ```
 
 ## wlnative
@@ -395,6 +420,7 @@ pub fn Connection.set_event_limit(mut c: Connection, limit: u32) needs { Native 
 pub fn Connection.set_queue(mut c: Connection, proxy: Proxy, queue: Option<EventQueue>) needs { Native } fails { Error }
 pub fn Connection.set_trace_limit(mut c: Connection, limit: u32)
 pub fn Connection.shm_ready(c: Connection, chain: ShmSwapchain) -> bool fails { Error }
+pub fn Connection.surface_handles(c: Connection, surface: Proxy) -> SurfaceHandles fails { Error }
 pub fn Connection.take_fd(mut c: Connection, file: Descriptor) -> std.os.Fd fails { Error }
 pub fn Connection.take_trace(mut c: Connection) -> TraceBatch
 pub fn Connection.wait(mut c: Connection, timeout_ms: u32, watches: [Watch]) -> Wake needs { Native } fails { Error }
@@ -422,6 +448,7 @@ pub struct Interface
 pub struct ProtocolError
 pub struct Proxy
 pub struct ShmSwapchain
+pub struct SurfaceHandles
 pub struct TraceBatch
 pub struct TraceEntry
 pub struct Wake
