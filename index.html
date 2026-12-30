@@ -5,14 +5,14 @@
 <meta name="google-site-verification" content="UhRjFB8v7M0WhvEpoPchvk57dgu_eW2GfDFlY1oLJk4" />
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0a0a0a">
-<title>blood-wayland — Desktop Bridge · Wayland SDK for Blood</title>
+<title>blood-wayland — GPU &amp; Diagnostics · Wayland SDK for Blood</title>
 <meta name="description" content="Build native Wayland windows and servers in Anomaly’s Blood programming language. Generate typed bindings from XML and test a headless xdg-shell window in Linux CI.">
 <link rel="canonical" href="https://levi1queda.github.io/blood-wayland/">
 <link rel="help" type="text/plain" title="Documentation index for coding agents" href="llms.txt">
 <link rel="sitemap" type="application/xml" href="sitemap.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 144' fill='%23dc1f3a'%3E%3Cpath fill-rule='evenodd' d='M64 0C55 20 4 54 4 86a60 58 0 0 0 120 0C124 54 73 20 64 0ZM18 72h18l10 31 10-31h16l10 31 10-31h18l-18 51H74L64 94l-10 29H36Z'/%3E%3C/svg%3E">
 <meta property="og:title" content="blood-wayland — Wayland SDK for Blood">
-<meta property="og:description" content="Typed Wayland client and server bindings generated from XML. Direct libwayland FFI, zero C sources.">
+<meta property="og:description" content="Build Wayland apps in Blood, diagnose blank windows and present GPU frames through DMA-BUF.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://levi1queda.github.io/blood-wayland/">
 <meta property="og:image" content="https://levi1queda.github.io/blood-wayland/assets/card.png">
@@ -30,10 +30,10 @@
   "programmingLanguage": "Blood",
   "codeRepository": "https://github.com/Levi1Queda/blood-wayland",
   "url": "https://levi1queda.github.io/blood-wayland/",
-  "license": "https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/LICENSE",
+  "license": "https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/LICENSE",
   "image": "https://levi1queda.github.io/blood-wayland/assets/card.png",
   "operatingSystem": "Linux",
-  "softwareVersion": "0.1.6",
+  "softwareVersion": "0.1.8",
   "applicationCategory": "DeveloperApplication",
   "author": {
     "@type": "Person",
@@ -48,12 +48,12 @@
     "https://context7.com/levi1queda/blood-wayland"
   ],
   "runtimePlatform": "Linux x86-64",
-  "releaseNotes": "https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/CHANGELOG.md",
+  "releaseNotes": "https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/CHANGELOG.md",
   "softwareHelp": {
     "@type": "CreativeWork",
     "url": "https://levi1queda.github.io/blood-wayland/llms.txt"
   },
-  "softwareRequirements": "Blood 0.0.26, Clang 16+, libwayland, wayland-protocols, Bash, Git and pkg-config",
+  "softwareRequirements": "Blood 0.0.28, Clang 16+, libwayland, wayland-protocols, Bash, Git and pkg-config",
   "hasPart": [
     {
       "@type": "TechArticle",
@@ -79,8 +79,8 @@
 <body>
 <main>
 <header>
-<div class="kicker"><span class="stamp">0.1.6</span><span>Desktop Bridge · Linux x86-64</span></div>
-<h1 class="sr-only">blood-wayland — Desktop Bridge · Wayland SDK for Blood</h1>
+<div class="kicker"><span class="stamp">0.1.8</span><span>GPU &amp; Diagnostics · Linux x86-64</span></div>
+<h1 class="sr-only">blood-wayland — GPU &amp; Diagnostics · Wayland SDK for Blood</h1>
 <img class="logo" src="assets/logo.png" alt="blood-wayland" width="620" height="96">
 <p class="lead"><strong>Write a Wayland app in 18 lines of Blood.</strong> Build the compositor that runs it, too. Control socket I/O directly or test a native window at three display scales on a private compositor.</p>
 <nav class="actions">
@@ -92,7 +92,7 @@
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="assets/desktop.png"><img src="assets/desktop.gif" width="800" height="450" alt="Notes and Paint move, a heart appears on the canvas and Wpet walks across Blood Desktop"></picture>
 <figcaption><span>Blood Desktop · four live surfaces · 8 seconds</span><a href="assets/desktop.png">1280 × 720 capture</a></figcaption>
 </figure>
-<p>Desktop Bridge · <a href="https://github.com/Levi1Queda/blood-wayland/tree/v0.1.6">Release v0.1.6</a> · <a href="llms.txt">llms.txt</a> · <a href="llms-full.txt">Full reference</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/skills/blood-wayland/SKILL.md">Agent skill</a></p>
+<p>GPU &amp; Diagnostics · <a href="https://github.com/Levi1Queda/blood-wayland/releases/tag/v0.1.8">Release v0.1.8</a> · <a href="llms.txt">llms.txt</a> · <a href="llms-full.txt">Full reference</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/skills/blood-wayland/SKILL.md">Agent skill</a></p>
 </header>
 <section>
 <h2>Choose a layer</h2>
@@ -102,15 +102,18 @@
 <div class="card"><h3>Bindings</h3><p>Generate wlgen and wlserver separately. Keep libwayland as the default or try the independent native wire transport.</p></div>
 <div class="card"><h3>Developer tools</h3><p>Start from six bwl templates. Generate bindings, compare protocol revisions and trace the probe’s own messages without argument payloads.</p></div>
 </div>
-<p><a href="wayland-libraries/">Compare the Wayland libraries for Blood</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/PROTOCOLS.md">Protocol coverage and limits</a></p>
+<p><a href="wayland-libraries/">Compare the Wayland libraries for Blood</a> · <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/PROTOCOLS.md">Protocol coverage and limits</a></p>
 </section>
 <section id="quick-start">
 <h2>Build a window</h2>
-<p>Use Linux x86-64 with Blood 0.0.26, Clang 16+, Git, Bash, pkg-config, wayland-protocols and the Wayland client and server development files.</p>
-<pre><code># In a Desktop Bridge checkout, with Python 3
+<p>Use Linux x86-64 with Blood 0.0.28, Clang 16+, Git, Bash, pkg-config, wayland-protocols and the Wayland client and server development files.</p>
+<pre><code># In a Blood Wayland checkout, with Python 3
 ./bwl init hello --template app
-./bwl -C hello build
+./bwl -C hello generate
+./bwl -C hello build --locked
+./bwl -C hello test --locked --headless --json
 ./hello/build/app</code></pre>
+<p>The headless test verifies the first window's pixels, keyboard focus, buffer release and close on a private compositor. <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/DEVTOOLS.md#verify-your-first-window">Read the window check guide</a>.</p>
 <p>For a private display without a desktop or GPU, run the low-level example or the <a href="wayland-libraries/#window">fractional scale test</a>.</p>
 <pre><code>./examples/window.sh --blood
 ./examples/headless-scale.sh</code></pre>
@@ -119,11 +122,18 @@
 <pre><code>./scripts/export-local-git.sh --example ./my-wayland tests/echo.xml
 ./my-wayland/app/run.sh</code></pre>
 </section>
+<section id="gpu">
+<h2>Check a blank window or a GPU frame</h2>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/DIAGNOSE.md">Diagnose a blank window</a> with a disposable XDG/SHM client. The probe traces its first frame and stops the client.</p>
+<p>On a supported GPU, <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/EXTERNAL-RENDERER.md">verify Vulkan and OpenGL ES presentation</a> with a private Cage output. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/EGL.md">NV12 test</a> checks two DMA-BUF planes and DRM syncobj timelines.</p>
+<pre><code>./examples/headless-gpu.sh
+./tests/planes.sh --release</code></pre>
+</section>
 <section id="desktop-bridge">
 <h2>Two windows on two virtual outputs</h2>
-<p>The optional <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/UI-ADAPTER.md">Blood UI adapter</a> runs a counter and a second window with independent state. Switch focus, verify 100 resizes and move the counter back when the second output powers off.</p>
+<p>The optional <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/UI-ADAPTER.md">Blood UI adapter</a> runs a counter and a second window with independent state. Switch focus, verify 100 resizes and move the counter back when the second output powers off.</p>
 <pre><code>./examples/desktop-bridge.sh --headless --verify</code></pre>
-<p>The command fetches pinned Blood UI sources. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/VIRTUAL-OUTPUTS.md">output tests</a> simulate two refresh rates. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/CLIENT-ABI.md">C compatibility experiment</a> runs separately.</p>
+<p>This separate demo requires Blood 0.0.26 and fetches pinned Blood UI sources. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/VIRTUAL-OUTPUTS.md">output tests</a> simulate two refresh rates. The <a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/CLIENT-ABI.md">C compatibility experiment</a> runs separately.</p>
 </section>
 <section id="tutorials">
 <h2>Wayland tutorials for Blood</h2>
@@ -136,13 +146,14 @@
 <section>
 <h2>Measurements</h2>
 <ul>
-<li><a href="wayland-libraries/#echo">1,296 echo measurements</a> in 0.1.6 cover six implementations. The packed native transport had the lowest median in both batch sizes. The default SDK trailed C.</li>
+<li><strong>7.4% lower median time per reply</strong> in 0.1.7 across 21 paired echo rounds with 32 requests in flight on the standard SDK.</li>
+<li><a href="wayland-libraries/#echo">648 echo measurements</a> in 0.1.8 cover six implementations. The packed native transport had the lowest median in both batch sizes. The default SDK trailed C.</li>
 <li><strong>100 concurrent clients</strong> in the 0.1.4 study completed 819,200 checked echoes after a shared start signal.</li>
 <li><strong>32.65% fewer Blood heap allocations</strong> in the owned dispatch test with 8,192 replies. The count excludes native allocations.</li>
 <li><strong>13.499 ms per 4K XRGB frame</strong> was the median for full transfer using an optional read-only mapping of a sealed pool. One of nine rounds exceeded 16.67 ms.</li>
 <li><strong>64 XML files</strong> matched 202 interfaces and 1,003 messages across three generator modes.</li>
 </ul>
-<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/PERFORMANCE.md">Workloads, comparison data and limitations</a></p>
+<p><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/PERFORMANCE.md">Workloads, comparison data and limitations</a></p>
 </section>
 <section>
 <h2>Built with blood-wayland</h2>
@@ -153,18 +164,18 @@
 <h2>Guides</h2>
 <ul>
 <li><a href="desktop-ready/">Run the Desktop Ready applications</a> and reproduce the showcase.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/MIGRATION.md">Migrate from 0.1.5</a> with existing bindings.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/COMPOSITOR.md">Create a compositor</a> with wlcompositor.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/BINDINGS.md">Bindings</a> cover typed calls, decoders, enums and constructors.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/LOOP.md">Client event loops</a> cover polling, deadlines and double or triple buffering.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/SERVER.md">Server integration</a> covers credentials, private globals and SHM pool tracking.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/COOKBOOK.md">The cookbook</a> includes tested recipes from registry to DMA-BUF.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/DISTRIBUTION.md">The distribution guide</a> shows how to pin the generated packages in your project.</li>
-<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.6/docs/TESTING.md">Compatibility and testing</a> list supported configurations and CI.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/MIGRATION.md">Migrate from 0.1.7</a> with existing bindings.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/COMPOSITOR.md">Create a compositor</a> with wlcompositor.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/BINDINGS.md">Bindings</a> cover typed calls, decoders, enums and constructors.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/LOOP.md">Client event loops</a> cover polling, deadlines and double or triple buffering.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/SERVER.md">Server integration</a> covers credentials, private globals and SHM pool tracking.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/COOKBOOK.md">The cookbook</a> includes tested recipes from registry to DMA-BUF.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/DISTRIBUTION.md">The distribution guide</a> shows how to pin the generated packages in your project.</li>
+<li><a href="https://github.com/Levi1Queda/blood-wayland/blob/v0.1.8/docs/TESTING.md">Compatibility and testing</a> list supported configurations and CI.</li>
 </ul>
 </section>
 <footer>
-<span>MIT license · 0.1.6 developer preview · Linux x86-64</span>
+<span>MIT license · 0.1.8 developer preview · Linux x86-64</span>
 <span><a href="https://madewithblood.com/p/levi1queda/blood-wayland">Made with Blood</a> · <a href="https://context7.com/levi1queda/blood-wayland">Context7</a> · <a href="https://github.com/Levi1Queda/blood-wayland">GitHub</a> · <a href="https://github.com/Levi1Queda/blood-wayland/issues">Issues</a></span>
 </footer>
 </main>
