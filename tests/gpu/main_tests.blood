@@ -108,20 +108,38 @@ priv fn exercise(r: wlegl.Renderer) needs { wlgen.Native, wlserver.Native, wlegl
     std.sys.Stdio.write_out("DMA-BUF through libwayland: ${r.device()}, fourcc=$fourcc modifier=$modifier, acquire/release sync_file, ${pixels.len()} bytes verified\n")?
 }
 
-pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlserver.Error, wlegl.Error, std.sys.IoError } {
-    provide { wlgen.Native, wlserver.Native, wlegl.Native } {
-        let vertices: Vec<f32> = [
-            -1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
-             3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
-            -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0
-        ]
-        let vert = "attribute vec3 a_position; void main(){gl_Position=vec4(a_position,1.0);}"
-        let frag = "precision mediump float; void main(){gl_FragColor=gl_FragCoord.y<90.0?vec4(1,0,0,1):vec4(0,0,1,1);}"
-        let r = wlegl.Renderer.open(320,180,vert,frag,vertices)?
-        defer r.close()
-        r.draw_gpu(0.0)?
+priv fn fences() needs { wlgen.Native, wlserver.Native, wlegl.Native, wlegl.Extensions, std.sys.Stdio }
+    fails { wlgen.Error, wlserver.Error, wlegl.Error, std.sys.IoError } {
+    let vertices: Vec<f32> = [
+        -1.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+         3.0,-1.0,0.0,0.0,0.0,0.0,0.0,0.0,
+        -1.0, 3.0,0.0,0.0,0.0,0.0,0.0,0.0
+    ]
+    let vert = "attribute vec3 a_position; void main(){gl_Position=vec4(a_position,1.0);}"
+    let frag = "precision mediump float; void main(){gl_FragColor=gl_FragCoord.y<90.0?vec4(1,0,0,1):vec4(0,0,1,1);}"
+    let r = wlegl.Renderer.open(320,180,vert,frag,vertices)?
+    defer r.close()
+    r.draw_gpu(0.0)?
+    exercise(r)?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio }
+    fails { wlgen.Error, wlserver.Error, wlegl.Error, wlsync.Error, std.sys.IoError } {
+    let mode = std.sys.Env.arg(0) ?? ""
+    // Only the hardware test runner authorizes the driver's indirect calls.
+    // Each case receives typed services. Only the NV12 case opens device FDs.
+    provide { wlgen.Native, wlegl.Native } {
         provide { std.Unsafe } {
-            provide { wlegl.Extensions } { exercise(r)? }
+            provide { wlegl.Extensions } {
+                match mode {
+                    "--window" | "--capture" => gpu_window.draw_window(mode == "--capture")?
+                    "--planes" => {
+                        provide { wlserver.Native, planes.Fixture, wlsync.Native } { planes.check_planes()? }
+                    }
+                    "--fences" => { provide { wlserver.Native } { fences()? } }
+                    _ => fail wlgen.Error.Argument
+                }
+            }
         }
     }
 }

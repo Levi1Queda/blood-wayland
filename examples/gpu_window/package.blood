@@ -1,7 +1,6 @@
 Package {
     name: "gpu_window"
-    entry: "gpu_window.main"
-    ffi: Ffi {}
+    version: "0.1.8"
     deps: [
         Dep { name: "wlgen", allow_ffi: true }
         Dep { name: "wlwindow" }

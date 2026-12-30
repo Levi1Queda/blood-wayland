@@ -1,12 +1,12 @@
 namespace planes
 
-priv extern service Fixture {
-    fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
-    fn close(fd: i32) -> i32 = "close"
-    fn control(fd: i32, request: u64, @ptr args: [u64]) -> i32 = "ioctl"
-    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
-    fn write(fd: i32, @ptr data: [u8], length: u64, offset: i64) -> i64 = "pwrite"
-    fn seal(fd: i32, cmd: i32, ...flags: i32) -> i32 = "fcntl"
+pub extern service Fixture {
+    priv fn open(path: std.ffi.CStr, flags: i32) -> i32 = "open"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn control(fd: i32, request: u64, @ptr args: [u64]) -> i32 = "ioctl"
+    priv fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    priv fn write(fd: i32, @ptr data: [u8], length: u64, offset: i64) -> i64 = "pwrite"
+    priv fn seal(fd: i32, cmd: i32, ...flags: i32) -> i32 = "fcntl"
 }
 
 priv fn device() -> std.os.Fd needs { Fixture } fails { wlsync.Error } {
@@ -78,7 +78,7 @@ priv fn receive(mut host: wlserver.Server, e: wlserver.Event, index: u32) -> wle
     wlegl.VideoPlane.adopt(move fd,arg_stride,arg_offset)?
 }
 
-priv fn run() needs { Fixture, wlgen.Native, wlserver.Native, wlsync.Native, wlegl.Native, wlegl.Extensions, std.sys.Stdio }
+pub fn check_planes() needs { Fixture, wlgen.Native, wlserver.Native, wlsync.Native, wlegl.Native, wlegl.Extensions, std.sys.Stdio }
     fails { wlgen.Error, wlserver.Error, wlsync.Error, wlegl.Error, std.sys.IoError } {
     let host = wlserver.Server.open()?
     defer host.close()
@@ -164,12 +164,4 @@ priv fn run() needs { Fixture, wlgen.Native, wlserver.Native, wlsync.Native, wle
     verify(y,uv,mut consumer,mut producer,release.value)?
     wlgen.wl_buffer_request_destroy_send(mut c,arg_buffer)?
     std.sys.Stdio.write_out("Wayland DRM syncobj acquire and release verified above 2^32\n")?
-}
-
-pub fn main() needs { std.sys.Stdio } fails { wlgen.Error, wlserver.Error, wlsync.Error, wlegl.Error, std.sys.IoError } {
-    provide { Fixture, wlgen.Native, wlserver.Native, wlsync.Native, wlegl.Native } {
-        provide { std.Unsafe } {
-            provide { wlegl.Extensions } { run()? }
-        }
-    }
 }

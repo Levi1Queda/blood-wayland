@@ -46,16 +46,23 @@ exports are unsuitable for measuring throughput.
 
 ### Present a buffer from Blood
 
-Build just the OpenGL ES example in a fresh directory.
+The example exports `gpu_window.draw_window(capture)`. The caller supplies
+the EGL extension service. Use `scripts/sdk.sh --client-only ./gpu-sdk gpu_window`
+for a client workspace. This adds `wlegl` and `wldmabuf`, without any test
+runner or device-opening fixture.
+
+To run the three-frame example on a selected Wayland display from this
+checkout, use the optional hardware test runner.
 
 ```sh
-scripts/sdk.sh --client-only ./gpu-sdk gpu_window
-(cd gpu-sdk && blood build gpu_window.main --dev -o ./gpu-window)
+tests/gpu-workspace.sh ./gpu-tests
+(cd gpu-tests && blood build gpu.main --dev -o ./gpu-check)
+./gpu-tests/gpu-check --window
 ```
 
-This adds the optional
-`wlegl` and `wldmabuf` packages and the required protocol bindings. The
-default SDK still builds without graphics libraries.
+The runner also supports `--capture` for the private output check,
+`--fences` for sync_file and `--planes` for NV12 and DRM syncobj.
+Only the last case opens the fixture devices. See [the native boundary](../SECURITY.md).
 
 Create the window with `external_renderer: true`. Render at `app.size(id)`,
 finish the writes and request an asynchronous import with `wldmabuf.create`.

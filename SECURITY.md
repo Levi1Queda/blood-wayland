@@ -74,9 +74,15 @@ The unsafe exception is isolated to tests and opt-in extensions:
   `std.Unsafe`, `wayland.C` and `wayland.Call`, so the adapter must provide
   `std.Unsafe`. It is not built into the SDK; the file holds the test that checks
   its batch argument.
-- `tests/gpu/main_tests.blood` checks DMA-BUF fences and pixels through
-  `wlegl.Extensions`; `tests/egl_snapshot/main_tests.blood` checks snapshot
-  export and import. Both are opt-in test programs, not shipped SDK code.
+- The [GPU runner](tests/gpu/main_tests.blood) provides `std.Unsafe`
+  once to wire `wlegl.Extensions` for the optional fence, GLES window and
+  NV12 tests. Blood requires this permission for indirect EGL calls.
+  The window and NV12 modules receive typed services and cannot select
+  arbitrary function addresses. Only the NV12 branch provides the device
+  fixture and DRM services. The runner is built in an isolated workspace
+  by `tests/gpu-workspace.sh`. Its binary still trusts the native driver.
+  `tests/egl_snapshot/main_tests.blood` separately checks snapshot import
+  and export.
 - `render/egl/dmabuf.blood` exposes the `wlegl.Extensions` service for callers
   that opt in to `eglGetProcAddress` and `@indirect`. Blood 0.0.23 requires the
   application to declare `ffi: Ffi {}` and provide `std.Unsafe` around that

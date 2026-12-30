@@ -15,13 +15,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export XDG_RUNTIME_DIR="$tmp"
 cc -std=c11 -Wall -Wextra -Werror -fPIC -shared tests/wsi-probe.c -o "$tmp/libwsi_probe.so" $(pkg-config --cflags --libs vulkan)
-scripts/sdk.sh --client-only "$tmp/sdk" gpu_window vulkan
+tests/gpu-workspace.sh "$tmp/sdk" vulkan
 (
     cd "$tmp/sdk"
     export LIBRARY_PATH="$tmp${LIBRARY_PATH:+:$LIBRARY_PATH}"
-    blood check
-    blood lint
-    blood build gpu_window.main --dev -o "$tmp/gles"
+    blood build gpu.main --dev -o "$tmp/gles"
     blood build vulkan.main --dev -o "$tmp/vulkan"
 )
 for client in vulkan gles; do

@@ -2,6 +2,12 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [the release policy](docs/VERSIONING.md): 0.x during the Blood 0.x series, 1.0 after Blood 1.0 and an API stability review.
 
+## Unreleased
+
+- Use the existing hardware test runner for the GLES window and NV12
+  checks. Both now receive typed EGL services from the runner. See the
+  [new build command](docs/EXTERNAL-RENDERER.md#present-a-buffer-from-blood).
+
 ## [0.1.8] - 2026-12-30 · GPU & Diagnostics
 
 - Import [two-plane linear NV12](docs/EGL.md#nv12-and-drm-syncobj-timelines)

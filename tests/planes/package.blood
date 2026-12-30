@@ -1,6 +1,6 @@
 Package {
     name: "planes"
-    entry: "planes.main"
+    version: "0.1.8"
     ffi: Ffi { symbols: ["open","ioctl","memfd_create","pwrite","fcntl","close"] }
     deps: [
         Dep { name: "wlgen", allow_ffi: true }
